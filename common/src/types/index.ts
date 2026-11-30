@@ -535,6 +535,7 @@ export interface ShopDraft {
   scopeId: string;
   revision: number;
   config: Record<string, Json>;
+  uiKey?: import('@common/management').ArkShopUiKey;
   updatedAt: string;
   publishedRevision: number | null;
 }
@@ -554,6 +555,11 @@ export interface ShopPublishPreview {
     progress: string;
     error: string | null;
     changes: ShopSectionChange[] | null;
+    hotkey?: {
+      current: import('@common/management').ArkShopUiKey | null;
+      target: import('@common/management').ArkShopUiKey;
+      skipped: boolean;
+    };
   }[];
 }
 export interface PlayerScope {
@@ -597,6 +603,7 @@ export interface EconomyLink {
   shopHash: string;
   checkedAt: string;
   config: Record<string, Json>;
+  shopUi?: import('@common/management').ArkShopUiSnapshot;
 }
 export interface AgentManagementTask extends ManagementTask {
   instance: AgentInstance;

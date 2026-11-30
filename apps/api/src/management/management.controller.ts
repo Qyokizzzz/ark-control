@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Inject, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import {
+  arkShopUiKeySchema,
   chatShopReceiptSchema,
   chatShopRequestSchema,
   independentCatalogSchema,
@@ -138,10 +139,11 @@ export class ManagementController {
         scopeId,
         revision: z.number().int().nonnegative(),
         config: z.record(z.string(), z.json()),
+        uiKey: arkShopUiKeySchema.optional(),
       }),
       body,
     );
-    return this.management.saveShop(input.scopeId, input.revision, input.config);
+    return this.management.saveShop(input.scopeId, input.revision, input.config, input.uiKey);
   }
   @Post('shop/mode') shopMode(@Body() body: unknown) {
     const input = parse(z.object({ scopeId, mode: shopModeSchema }), body);

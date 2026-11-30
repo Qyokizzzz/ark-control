@@ -1,6 +1,34 @@
+import { z } from 'zod';
 import type { GameBranch, Instance, Json, PlayerScope } from '@common/types';
 
 export * from './independent-shop';
+
+export const arkShopUiKeys = [
+  'F1',
+  'F2',
+  'F3',
+  'F4',
+  'F5',
+  'F6',
+  'F7',
+  'F8',
+  'F9',
+  'F10',
+  'F11',
+  'F12',
+] as const;
+export const arkShopUiKeySchema = z.enum(arkShopUiKeys);
+export type ArkShopUiKey = z.infer<typeof arkShopUiKeySchema>;
+export const arkShopUiSnapshotSchema = z.object({
+  installed: z.boolean(),
+  key: arkShopUiKeySchema.nullable(),
+  hash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
+  error: z.string().optional(),
+});
+export type ArkShopUiSnapshot = z.infer<typeof arkShopUiSnapshotSchema>;
 
 export const GAME_BRANCHES = [
   { value: 'public', label: '公开分支（361 系列，跟随 Steam 更新）' },

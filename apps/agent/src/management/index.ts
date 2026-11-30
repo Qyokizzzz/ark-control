@@ -7,6 +7,7 @@ import type {
   Json,
   PlayerPresence,
 } from '@ark-control/common';
+import { arkShopUiKeySchema } from '@ark-control/common';
 import { atomicJson, filesBelow, inside, readJson } from '@/files';
 import type { AgentClient } from '@/client';
 import type { AgentConfig } from '@/config';
@@ -111,6 +112,20 @@ export class ManagementRuntime {
         const current = await readShop(this.config.root, instance.id, this.config.hostId);
         if (current.shopHash !== task.payload.expectedHash)
           throw new Rejected('主机商店配置已改变，请先重新读取。');
+        const uiKey = arkShopUiKeySchema.safeParse(task.payload.uiKey);
+        const expectedUiHash = task.payload.expectedUiHash;
+        if (
+          task.payload.uiKey !== undefined &&
+          (!uiKey.success ||
+            !current.shopUi.installed ||
+            current.shopUi.error ||
+            current.shopUi.hash !== expectedUiHash)
+        )
+          throw new Rejected('ArkShopUI 配置已改变或不可用，请重新预检热键。');
+        const hotkey =
+          uiKey.success && (typeof expectedUiHash === 'string' || expectedUiHash === null)
+            ? { key: uiKey.data, expectedHash: expectedUiHash }
+            : undefined;
         await checkpoint();
         Object.assign(
           result,
@@ -121,6 +136,7 @@ export class ManagementRuntime {
             task.payload.config as Record<string, Json>,
             String(task.payload.expectedHash),
             this.config.hostId,
+            hotkey,
           ),
         );
         result.filePublished = true;

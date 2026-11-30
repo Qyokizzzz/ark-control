@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ManagementState, ShopDraft } from '@ark-control/common';
+import type { ArkShopUiKey, ManagementState, ShopDraft } from '@ark-control/common';
 import { request } from '@/api';
 
 interface State {
@@ -11,6 +11,7 @@ interface State {
   loading: boolean;
   error: string | null;
   draftText: string;
+  draftUiKey: ArkShopUiKey | null;
   draftRevision: number;
   dirty: boolean;
   select: (scopeId: string) => void;
@@ -19,6 +20,7 @@ interface State {
   setPage: (page: number) => void;
   load: () => Promise<void>;
   setDraft: (text: string) => void;
+  setDraftUiKey: (key: ArkShopUiKey) => void;
   saveDraft: () => Promise<void>;
   resetDraft: () => void;
   clear: () => void;
@@ -33,6 +35,7 @@ const initial = {
   loading: false,
   error: null,
   draftText: '',
+  draftUiKey: null,
   draftRevision: 0,
   dirty: false,
 };
@@ -40,7 +43,15 @@ export const useManagementStore = create<State>((set, get) => ({
   ...initial,
   select: (scopeId) => {
     generation++;
-    set({ scopeId, data: null, page: 1, draftText: '', draftRevision: 0, dirty: false });
+    set({
+      scopeId,
+      data: null,
+      page: 1,
+      draftText: '',
+      draftUiKey: null,
+      draftRevision: 0,
+      dirty: false,
+    });
     void get().load();
   },
   search: (query) => {
@@ -86,6 +97,7 @@ export const useManagementStore = create<State>((set, get) => ({
                 null,
                 2,
               ),
+              draftUiKey: data.shop?.uiKey ?? null,
               draftRevision: data.shop?.revision ?? 0,
             }
           : {}),
@@ -98,10 +110,12 @@ export const useManagementStore = create<State>((set, get) => ({
     }
   },
   setDraft: (draftText) => set({ draftText, dirty: true }),
+  setDraftUiKey: (draftUiKey) => set({ draftUiKey, dirty: true }),
   resetDraft: () => {
     const { data } = get();
     set({
       draftText: JSON.stringify(data?.shop?.config ?? {}, null, 2),
+      draftUiKey: data?.shop?.uiKey ?? null,
       draftRevision: data?.shop?.revision ?? 0,
       dirty: false,
     });
@@ -112,11 +126,19 @@ export const useManagementStore = create<State>((set, get) => ({
       scopeId: state.scopeId,
       revision: state.draftRevision,
       config: JSON.parse(state.draftText),
+      ...(state.draftUiKey ? { uiKey: state.draftUiKey } : {}),
     });
+    const current = get();
+    if (current.scopeId !== state.scopeId) return;
     set({
-      draftText: JSON.stringify(draft.config, null, 2),
       draftRevision: draft.revision,
-      dirty: false,
+      ...(current.draftText === state.draftText && current.draftUiKey === state.draftUiKey
+        ? {
+            draftText: JSON.stringify(draft.config, null, 2),
+            draftUiKey: draft.uiKey ?? null,
+            dirty: false,
+          }
+        : {}),
     });
     await get().load();
   },

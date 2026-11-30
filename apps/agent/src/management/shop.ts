@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { readFile, copyFile, writeFile, rename } from 'node:fs/promises';
+import { readFile, writeFile, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Json } from '@ark-control/common';
-import { publicShopConfig, validateShopConfig } from '@ark-control/common';
+import type { ArkShopUiKey, ArkShopUiSnapshot, Json } from '@ark-control/common';
+import { arkShopUiKeySchema, publicShopConfig, validateShopConfig } from '@ark-control/common';
 import { ensureSafeParent, inside } from '@/files';
 
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -42,6 +42,36 @@ export function databaseSignature(
   }
   return sha(JSON.stringify(descriptor));
 }
+async function readOptionalConfig(path: string) {
+  return readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+}
+
+async function readShopUi(root: string, id: string) {
+  const directory = pluginDirectory(root, id, 'ArkShopUI');
+  const dll = await stat(join(directory, 'ArkShopUI.dll')).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!dll?.isFile()) return null;
+  const path = join(directory, 'config.json');
+  await ensureSafeParent(root, path);
+  const text = await readOptionalConfig(path);
+  const config = text === null ? {} : parsePlugin(text, 'ArkShopUI');
+  return {
+    path,
+    text,
+    config,
+    snapshot: {
+      installed: true,
+      key: arkShopUiKeySchema.safeParse(config.UiKey).data ?? null,
+      hash: text === null ? null : sha(text),
+    },
+  };
+}
+
 export async function readShop(root: string, id: string, hostIdentity?: string) {
   const path = join(pluginDirectory(root, id, 'ArkShop'), 'config.json');
   await ensureSafeParent(root, path);
@@ -61,8 +91,17 @@ export async function readShop(root: string, id: string, hostIdentity?: string) 
     throw new Error('无法读取 Permissions 配置。');
   });
   const permissions = parsePlugin(permissionsText, 'Permissions');
+  const shopUi: ArkShopUiSnapshot = await readShopUi(root, id)
+    .then((file) => file?.snapshot ?? { installed: false, key: null, hash: null })
+    .catch((error: unknown) => ({
+      installed: true,
+      key: null,
+      hash: null,
+      error: error instanceof Error ? error.message : '无法读取 ArkShopUI 配置。',
+    }));
   return {
     shopHash: sha(text),
+    shopUi,
     config: publicShopConfig(config),
     shopDatabase: databaseSignature(config, 'ArkShop', hostIdentity),
     permissionsDatabase: databaseSignature(permissions, 'Permissions', hostIdentity),
@@ -75,6 +114,7 @@ export async function publishShop(
   input: Record<string, Json>,
   expectedHash: string,
   hostIdentity?: string,
+  hotkey?: { key: ArkShopUiKey; expectedHash: string | null },
 ) {
   const path = join(pluginDirectory(root, id, 'ArkShop'), 'config.json');
   await ensureSafeParent(root, path);
@@ -106,10 +146,58 @@ export async function publishShop(
     merged.General = general;
   }
   const backup = inside(root, 'shop-backups', id, `${operationId}.json`);
-  await ensureSafeParent(root, backup);
-  await copyFile(path, backup);
-  const temporary = `${path}.${operationId}.tmp`;
-  await writeFile(temporary, JSON.stringify(merged, null, 2), { mode: 0o600 });
-  await rename(temporary, path);
+  const files: { path: string; before: string | null; after: string; backup: string }[] = [
+    { path, before: text, after: JSON.stringify(merged, null, 2), backup },
+  ];
+  if (hotkey) {
+    const ui = await readShopUi(root, id);
+    if (!ui || ui.snapshot.hash !== hotkey.expectedHash)
+      throw new Error('ArkShopUI 配置已变化，请重新预检后发布。');
+    if (ui.snapshot.key !== hotkey.key)
+      files.push({
+        path: ui.path,
+        before: ui.text,
+        after: JSON.stringify({ ...ui.config, UiKey: hotkey.key }, null, 2),
+        backup: inside(root, 'shop-backups', id, `${operationId}-ArkShopUI.json`),
+      });
+  }
+
+  const staged = files.map((file) => ({ ...file, temporary: `${file.path}.${operationId}.tmp` }));
+  const applied: typeof staged = [];
+  try {
+    for (const file of staged) {
+      if (file.before !== null) {
+        await ensureSafeParent(root, file.backup);
+        await writeFile(file.backup, file.before, { mode: 0o600 });
+      }
+      await writeFile(file.temporary, file.after, { mode: 0o600 });
+    }
+    for (const file of staged)
+      if ((await readOptionalConfig(file.path)) !== file.before)
+        throw new Error('主机上的商店配置已变化，请重新预检后发布。');
+    for (const file of staged) {
+      await rename(file.temporary, file.path);
+      applied.push(file);
+    }
+  } catch (error) {
+    try {
+      for (const file of applied.reverse()) {
+        if ((await readOptionalConfig(file.path)) !== file.after)
+          throw new Error('配置文件已被其他操作修改。');
+        if (file.before === null) await rm(file.path);
+        else {
+          await writeFile(file.temporary, file.before, { mode: 0o600 });
+          await rename(file.temporary, file.path);
+        }
+      }
+    } catch {
+      throw new Error('部分商店配置已写入且回滚未完成，请核实地图配置和发布备份。', {
+        cause: error,
+      });
+    }
+    throw error;
+  } finally {
+    await Promise.allSettled(staged.map((file) => rm(file.temporary, { force: true })));
+  }
   return { ...(await readShop(root, id, hostIdentity)), backupPath: backup };
 }

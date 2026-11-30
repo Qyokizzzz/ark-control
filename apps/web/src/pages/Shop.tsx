@@ -13,8 +13,14 @@ import {
 } from '@mui/material';
 import { InfoIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
-import { instanceTarget, publicShopConfig, validateShopConfig } from '@ark-control/common';
-import type { Json, ShopMode } from '@ark-control/common';
+import {
+  arkShopUiKeys,
+  arkShopUiKeySchema,
+  instanceTarget,
+  publicShopConfig,
+  validateShopConfig,
+} from '@ark-control/common';
+import type { EconomyLink, Json, ShopMode } from '@ark-control/common';
 import { request } from '@/api';
 import { useManagementStore, useUiStore, useWorkspaceStore } from '@/store';
 import {
@@ -184,8 +190,19 @@ function parseConfig(text: string): Record<string, Json> {
 type Edit = { category: string; id: string; value: Record<string, Json> } | 'new' | null;
 function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   const { t } = useTranslation();
-  const { data, scopeId, draftText, draftRevision, dirty, load, setDraft, saveDraft, resetDraft } =
-    useManagementStore();
+  const {
+    data,
+    scopeId,
+    draftText,
+    draftUiKey,
+    draftRevision,
+    dirty,
+    load,
+    setDraft,
+    setDraftUiKey,
+    saveDraft,
+    resetDraft,
+  } = useManagementStore();
   const workspace = useWorkspaceStore((state) => state.data);
   const notify = useUiStore((state) => state.notify);
   const [edit, setEdit] = useState<Edit>(null);
@@ -205,6 +222,13 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   const change = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => setDraft(event.target.value),
     [setDraft],
+  );
+  const handleHotkey = useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>) => {
+      const key = arkShopUiKeySchema.safeParse(event.target.value);
+      if (key.success) setDraftUiKey(key.data);
+    },
+    [setDraftUiKey],
   );
   const importClick = useCallback(() => fileRef.current?.click(), []);
   const importFile = useCallback(
@@ -251,13 +275,21 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       setBusy(false);
     }
   }, [saveDraft, notify, t]);
+  const handlePublish = useCallback(async () => {
+    if (dirty) await save();
+    const current = useManagementStore.getState();
+    if (current.scopeId === scopeId && !current.dirty) setPublishing(true);
+  }, [dirty, save, scopeId]);
   const openItem = useCallback(
     (category: string, id: string, value: Record<string, Json>) => setEdit({ category, id, value }),
     [],
   );
   const loadHostConfig = useCallback(
-    (config: Record<string, Json>) => setDraft(JSON.stringify(config, null, 2)),
-    [setDraft],
+    (link: EconomyLink) => {
+      setDraft(JSON.stringify(link.config, null, 2));
+      if (link.shopUi?.key) setDraftUiKey(link.shopUi.key);
+    },
+    [setDraft, setDraftUiKey],
   );
   const removeItem = useCallback(
     (category: string, id: string) => {
@@ -313,6 +345,21 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center" sx={{ mb: 3 }}>
         <Chip label={`${t('草稿版本')} ${draftRevision}${dirty ? ' · ' + t('未保存') : ''}`} />
         <Chip label={`${t('已发布版本')} ${data?.shop?.publishedRevision ?? '—'}`} />
+        <TextField
+          select
+          size="small"
+          label={t('打开商店热键')}
+          value={draftUiKey ?? ''}
+          onChange={handleHotkey}
+          disabled={!canEdit || busy || !scopeId}
+          sx={{ minWidth: 144 }}
+        >
+          {arkShopUiKeys.map((key) => (
+            <MenuItem key={key} value={key}>
+              {key}
+            </MenuItem>
+          ))}
+        </TextField>
         <Button disabled={!canEdit} onClick={importClick}>
           {t('导入 JSON')}
         </Button>
@@ -325,8 +372,8 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
         </Button>
         <Button
           variant="contained"
-          disabled={!canEdit || busy || dirty || !scopeId || !!parseError}
-          onClick={() => setPublishing(true)}
+          disabled={!canEdit || busy || (dirty && !draftRevision) || !scopeId || !!parseError}
+          onClick={() => void handlePublish()}
         >
           {t('发布到组内地图')}
         </Button>
@@ -344,11 +391,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
           severity={link.shopDatabase ? 'success' : 'info'}
           sx={{ mb: 1 }}
           action={
-            <Button
-              size="small"
-              disabled={!canEdit || dirty}
-              onClick={() => loadHostConfig(link.config)}
-            >
+            <Button size="small" disabled={!canEdit || dirty} onClick={() => loadHostConfig(link)}>
               {t('载入此配置到草稿')}
             </Button>
           }
@@ -356,6 +399,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
           {workspace?.instances.find((instance) => instance.id === link.id)?.name ?? link.id} ·{' '}
           {t(link.shopDatabase ? '已读取共享数据库配置' : '未确认共享数据库')} ·{' '}
           {formatDate(link.checkedAt)}
+          {link.shopUi?.key && ` · ${t('商店热键 {{key}}', { key: link.shopUi.key })}`}
         </Alert>
       ))}
       {parseError && (

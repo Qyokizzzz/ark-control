@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   activeBan,
   activeManagement,
+  arkShopUiSnapshotSchema,
   emptyPlayer,
   isHostOnline,
   playerKey,
@@ -19,6 +20,8 @@ import {
 } from '@ark-control/common';
 import type {
   AgentManagementTask,
+  ArkShopUiKey,
+  EconomyLink,
   GameCommerceEvent,
   Instance,
   Json,
@@ -309,7 +312,12 @@ export class ManagementService {
       return { saved: true };
     });
   }
-  async saveShop(scopeId: string, revision: number, config: Record<string, Json>) {
+  async saveShop(
+    scopeId: string,
+    revision: number,
+    config: Record<string, Json>,
+    uiKey?: ArkShopUiKey,
+  ) {
     return this.db.transaction(async (connection) => {
       await requireGameAccess(this.db, 'shop.write', scopeId, connection);
       await this.scope(scopeId, connection);
@@ -326,6 +334,7 @@ export class ManagementService {
         scopeId,
         revision: revision + 1,
         config: safe,
+        uiKey: uiKey ?? previous?.uiKey,
         updatedAt: nowIso(),
         publishedRevision: previous?.publishedRevision ?? null,
       };
@@ -549,7 +558,8 @@ export class ManagementService {
         payload.ips = ban.targets.ips;
         payload.devices = ban.targets.devices;
       }
-      let reviewed: Map<string, string> | undefined;
+      let reviewed: Map<string, EconomyLink> | undefined;
+      let uiKey: ArkShopUiKey | undefined;
       if (input.kind === 'shop-publish') {
         const draft = await this.db.get('shop-drafts', input.scopeId, connection);
         if (!draft || draft.revision !== input.revision)
@@ -569,11 +579,12 @@ export class ManagementService {
               '发布预检已失效，请重新预检后确认发布。',
               409,
             );
-          reviewed = check.hashes;
+          reviewed = check.links;
           payload.preflightId = input.preflightId;
         }
         payload.config = draft.config;
         payload.revision = draft.revision;
+        uiKey = draft.uiKey;
         await this.db.put(
           'shop-history',
           { ...draft, id: input.idempotencyKey, operationId: input.idempotencyKey },
@@ -589,16 +600,24 @@ export class ManagementService {
             'AGENT_UPDATE_REQUIRED',
             '请更新并重启游戏电脑的主机助手，再使用用户与商店管理。',
           );
-        const expectedHash = reviewed
+        const link = reviewed
           ? reviewed.get(instance.id)
           : input.kind === 'shop-publish'
-            ? (await this.db.get('economy-links', instance.id, connection))?.shopHash
+            ? await this.db.get('economy-links', instance.id, connection)
             : undefined;
+        const expectedHash = link?.shopHash;
         if (input.kind === 'shop-publish' && !expectedHash)
           throw new BusinessError(
             'SHOP_READ_REQUIRED',
             `请先读取「${instance.name}」现有商店配置，再发布。`,
           );
+        if (uiKey && (!link?.shopUi || link.shopUi.error))
+          throw new BusinessError(
+            'SHOP_UI_READ_REQUIRED',
+            `「${instance.name}」${link?.shopUi?.error ?? '请更新主机助手并重新预检热键。'}`,
+          );
+        const hotkey: Record<string, Json> =
+          uiKey && link?.shopUi?.installed ? { uiKey, expectedUiHash: link.shopUi.hash } : {};
         const preflightError =
           input.preflightRevision === undefined
             ? null
@@ -614,7 +633,7 @@ export class ManagementService {
           instanceId: instance.id,
           steamId: input.steamId ?? null,
           kind: input.kind,
-          payload: { ...payload, ...(expectedHash ? { expectedHash } : {}) },
+          payload: { ...payload, ...(expectedHash ? { expectedHash } : {}), ...hotkey },
           status: preflightError ? 'failed' : 'queued',
           idempotencyKey: input.idempotencyKey,
           progress: preflightError
@@ -697,7 +716,7 @@ export class ManagementService {
       revision === (draft?.revision ?? 0) &&
       tasks.length === instances.length &&
       instances.every((instance) => byInstance.has(instance.id));
-    const hashes = new Map<string, string>();
+    const links = new Map<string, EconomyLink>();
     let pending = false;
     const maps = await Promise.all(
       instances.map(async (instance) => {
@@ -724,17 +743,26 @@ export class ManagementService {
         const link = await this.db.get('economy-links', instance.id, connection);
         if (typeof hash !== 'string' || !link || link.shopHash !== hash)
           return { ...result, error: '主机配置已有更新，请重新预检。' };
-        hashes.set(instance.id, hash);
-        return { ...result, changes: draft ? shopChanges(link.config, draft.config) : [] };
+        let hotkey: ShopPublishPreview['maps'][number]['hotkey'];
+        if (draft?.uiKey) {
+          const shopUi = arkShopUiSnapshotSchema.safeParse(task.result?.shopUi).data;
+          if (!shopUi) return { ...result, error: '请更新并重启主机助手后重新预检热键。' };
+          if (!isDeepStrictEqual(shopUi, link.shopUi))
+            return { ...result, error: 'ArkShopUI 配置已有更新，请重新预检。' };
+          if (shopUi.error) return { ...result, error: shopUi.error };
+          hotkey = { current: shopUi.key, target: draft.uiKey, skipped: !shopUi.installed };
+        }
+        links.set(instance.id, link);
+        return { ...result, changes: draft ? shopChanges(link.config, draft.config) : [], hotkey };
       }),
     );
     const view: ShopPublishPreview = {
       current,
       pending,
       maps,
-      ready: current && !!draft && hashes.size === instances.length,
+      ready: current && !!draft && links.size === instances.length,
     };
-    return { view, hashes };
+    return { view, links };
   }
   async poll(hostId: string): Promise<AgentManagementTask[]> {
     return this.db.transaction(async (connection) => {
@@ -823,6 +851,11 @@ export class ManagementService {
       const task = await this.db.get('management-tasks', id, connection);
       if (!task || task.hostId !== hostId)
         throw new BusinessError('TASK_FORBIDDEN', '任务不属于此主机。', 403);
+      if (task.kind === 'shop-publish' && task.payload.uiKey && input.status === 'succeeded') {
+        const shopUi = arkShopUiSnapshotSchema.safeParse(input.result?.shopUi).data;
+        if (!shopUi?.installed || shopUi.error || shopUi.key !== task.payload.uiKey)
+          input = { ...input, status: 'uncertain', error: '主机回执未确认 ArkShopUI 热键已同步。' };
+      }
       if (!['leased', 'executing'].includes(task.status)) {
         if (task.status === 'uncertain' && input.status !== 'executing')
           return this.finish(
@@ -930,6 +963,7 @@ export class ManagementService {
       !Array.isArray(result.config)
     ) {
       const safe = publicShopConfig(result.config as Record<string, Json>);
+      const shopUi = arkShopUiSnapshotSchema.safeParse(result.shopUi).data;
       await this.db.put(
         'economy-links',
         {
@@ -938,6 +972,7 @@ export class ManagementService {
           permissionsDatabase:
             typeof result.permissionsDatabase === 'string' ? result.permissionsDatabase : null,
           shopHash: result.shopHash,
+          shopUi,
           checkedAt: nowIso(),
           config: safe,
         },

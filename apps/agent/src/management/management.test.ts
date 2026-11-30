@@ -118,6 +118,104 @@ describe('ArkShop management execution', () => {
     expect((await restarted.runTask(task)).status).toBe('uncertain');
     expect(sends).toBe(1);
   });
+  it('publishes the hotkey and shop together before reloading a running map', async () => {
+    const { config, task, root } = await fixture();
+    const arkShopDir = pluginDirectory(root, task.instance.id, 'ArkShop');
+    const uiDir = pluginDirectory(root, task.instance.id, 'ArkShopUI');
+    const shopPath = join(arkShopDir, 'config.json');
+    const uiPath = join(uiDir, 'config.json');
+    const original = JSON.stringify({ ShopName: 'Fixture Shop', UiKey: 'F2', HideBuffIcon: true });
+
+    await mkdir(arkShopDir, { recursive: true });
+    await mkdir(uiDir, { recursive: true });
+    await writeFile(shopPath, JSON.stringify({ General: {}, ShopItems: {} }));
+    await writeFile(join(uiDir, 'ArkShopUI.dll'), 'fixture');
+    await writeFile(uiPath, original);
+    const current = await readShop(root, task.instance.id);
+    expect(current.shopUi).toMatchObject({ installed: true, key: 'F2' });
+
+    task.kind = 'shop-publish';
+    task.instance.status = 'running';
+    const nextShop = { General: { ItemsPerPage: 25 }, ShopItems: {} };
+    task.payload = {
+      config: nextShop,
+      expectedHash: current.shopHash,
+      uiKey: 'F12',
+      expectedUiHash: current.shopUi.hash,
+    };
+    const send = vi.fn(async (_instance: unknown, command: string) => {
+      expect(command).toBe('ArkShop.Reload');
+      expect(JSON.parse(await readFile(shopPath, 'utf8'))).toEqual(nextShop);
+      expect(JSON.parse(await readFile(uiPath, 'utf8'))).toEqual({
+        ShopName: 'Fixture Shop',
+        UiKey: 'F12',
+        HideBuffIcon: true,
+      });
+      return 'Successfully reloaded config';
+    });
+
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    const result = await runtime.runTask(task);
+    expect(result.status).toBe('succeeded');
+    expect(result.result.shopUi).toMatchObject({ installed: true, key: 'F12' });
+    expect(result.result.reloaded).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    const backupPath = join(root, 'shop-backups', task.instance.id, task.id + '-ArkShopUI.json');
+    expect(await readFile(backupPath, 'utf8')).toBe(original);
+  });
+  it('creates a hotkey config when the installed UI has no config file', async () => {
+    const { task, root } = await fixture();
+    const arkShopDir = pluginDirectory(root, task.instance.id, 'ArkShop');
+    const uiDir = pluginDirectory(root, task.instance.id, 'ArkShopUI');
+    await mkdir(arkShopDir, { recursive: true });
+    await writeFile(join(arkShopDir, 'config.json'), '{}');
+    expect((await readShop(root, task.instance.id)).shopUi.installed).toBe(false);
+    await mkdir(uiDir, { recursive: true });
+    await writeFile(join(uiDir, 'ArkShopUI.dll'), 'fixture');
+    const current = await readShop(root, task.instance.id);
+    expect(current.shopUi).toEqual({ installed: true, key: null, hash: null });
+    const result = await publishShop(
+      root,
+      task.instance.id,
+      task.id,
+      {},
+      current.shopHash,
+      undefined,
+      {
+        key: 'F1',
+        expectedHash: null,
+      },
+    );
+    expect(result.shopUi.key).toBe('F1');
+    expect(JSON.parse(await readFile(join(uiDir, 'config.json'), 'utf8'))).toEqual({ UiKey: 'F1' });
+  });
+  it('rejects a changed UI config before writing either file', async () => {
+    const { config, task, root } = await fixture();
+    const arkShopDir = pluginDirectory(root, task.instance.id, 'ArkShop');
+    const uiDir = pluginDirectory(root, task.instance.id, 'ArkShopUI');
+    const shopPath = join(arkShopDir, 'config.json');
+    const uiPath = join(uiDir, 'config.json');
+    await mkdir(arkShopDir, { recursive: true });
+    await mkdir(uiDir, { recursive: true });
+    await writeFile(shopPath, '{}');
+    await writeFile(join(uiDir, 'ArkShopUI.dll'), 'fixture');
+    await writeFile(uiPath, '{"UiKey":"F2"}');
+    const current = await readShop(root, task.instance.id);
+    await writeFile(uiPath, '{"UiKey":"F4"}');
+    task.kind = 'shop-publish';
+    task.payload = {
+      config: { General: { ItemsPerPage: 25 } },
+      expectedHash: current.shopHash,
+      uiKey: 'F12',
+      expectedUiHash: current.shopUi.hash,
+    };
+    const send = vi.fn(async () => 'Successfully reloaded config');
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    expect((await runtime.runTask(task)).status).toBe('failed');
+    expect(await readFile(shopPath, 'utf8')).toBe('{}');
+    expect(await readFile(uiPath, 'utf8')).toBe('{"UiKey":"F4"}');
+    expect(send).not.toHaveBeenCalled();
+  });
   it('treats a crash after the durable mutation checkpoint as uncertain', async () => {
     const { config, task, root } = await fixture();
     await mkdir(join(root, 'management-journal'));

@@ -150,9 +150,18 @@ export default function ShopPublishDialog({
                   })}
                 </Typography>
               ))}
-              {!!revision && map.changes?.length === 0 && (
-                <Typography variant="body2">{t('配置一致')}</Typography>
+              {map.hotkey && (
+                <Typography variant="body2">
+                  {map.hotkey.skipped
+                    ? t('未安装 ArkShopUI，将跳过热键同步')
+                    : `${t('打开商店热键')} · ${map.hotkey.current ?? t('模组默认')} → ${map.hotkey.target}`}
+                </Typography>
               )}
+              {!!revision &&
+                map.changes?.length === 0 &&
+                (!map.hotkey || map.hotkey.skipped || map.hotkey.current === map.hotkey.target) && (
+                  <Typography variant="body2">{t('配置一致')}</Typography>
+                )}
             </Stack>
           ))}
           {!revision && (
