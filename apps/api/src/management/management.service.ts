@@ -35,6 +35,7 @@ import { ControlService, activeCommand, nowIso } from '@/control';
 import { allowed, gameTarget, requireGameAccess } from '@/workspaces/access';
 import { workspaceContext } from '@/workspaces/context';
 import { IndependentShopService } from './independent-shop.service';
+import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './arkshop-players';
 
 export interface ManagementAction {
   scopeId: string;
@@ -127,6 +128,18 @@ export class ManagementService {
       !!target && (allowed('commerce.read', target) || allowed('commerce.write', target));
     const shopRead = !!target && (allowed('shop.read', target) || allowed('shop.write', target));
     const shopMode = commerce || shopRead ? await this.independent.mode(selected) : null;
+    const shop = shopMode === 'arkshop' ? await this.db.get('shop-drafts', selected) : null;
+    const links = (commerce || shopRead ? await this.db.list('economy-links') : []).filter((link) =>
+      scope?.instanceIds.includes(link.id),
+    );
+    const storedSettings = commerce ? await this.db.get('management-settings', selected) : null;
+    const settings =
+      commerce && shopMode === 'arkshop'
+        ? {
+            id: selected,
+            vipGroups: arkShopVipGroups(shop?.config, links, storedSettings?.vipGroups ?? ['VIP']),
+          }
+        : storedSettings;
     const wallets = new Map(
       (commerce && shopMode === 'independent'
         ? await this.db.listBy('independent-wallets', 'scopeId', selected)
@@ -224,16 +237,14 @@ export class ManagementService {
           ),
         })),
       ledger: commerce ? (await this.ledger(selected, 1, '', '', nowIso())).entries : [],
-      shop: shopRead && shopMode === 'arkshop' ? await this.db.get('shop-drafts', selected) : null,
+      shop: shopRead ? shop : null,
       shopMode,
       independentCatalog:
         shopRead && shopMode === 'independent'
           ? await this.db.get('independent-catalogs', selected)
           : null,
-      links: (commerce || shopRead ? await this.db.list('economy-links') : []).filter((link) =>
-        scope?.instanceIds.includes(link.id),
-      ),
-      settings: commerce ? await this.db.get('management-settings', selected) : null,
+      links,
+      settings,
       rollouts: (canReadRollout ? await this.db.list('branch-rollouts') : [])
         .filter(
           (item) =>
@@ -432,8 +443,16 @@ export class ManagementService {
             throw new BusinessError('AMOUNT_INVALID', '金币变动必须是非零整数，单次最多一亿。');
           payload.amount = input.amount;
         } else {
-          if (!input.group || !(settings?.vipGroups ?? ['VIP']).includes(input.group))
-            throw new BusinessError('VIP_GROUP_INVALID', '请选择后台已配置的 VIP 权限组。');
+          const shop = await this.db.get('shop-drafts', input.scopeId, connection);
+          const groups = arkShopVipGroups(shop?.config, links, settings?.vipGroups ?? ['VIP']);
+          const previouslyGranted =
+            input.kind === 'vip-revoke' && player?.vip.some((vip) => vip.group === input.group);
+          if (
+            !input.group ||
+            !isAssignableVipGroup(input.group) ||
+            (!groups.includes(input.group) && !previouslyGranted)
+          )
+            throw new BusinessError('VIP_GROUP_INVALID', '请选择此商店可用的 VIP 权限组。');
           payload.group = input.group;
           if (input.kind === 'vip-grant') {
             const existing = player?.vip.find((vip) => vip.group === input.group);
@@ -451,8 +470,15 @@ export class ManagementService {
       let targets = instances.filter((instance) =>
         input.instanceId ? instance.id === input.instanceId : true,
       );
-      if (!['ban', 'unban', 'shop-read', 'shop-publish'].includes(input.kind))
-        targets = targets.filter((instance) => instance.status === 'running').slice(0, 1);
+      if (ledgerKinds.some((kind) => kind === input.kind)) {
+        const running = targets.filter((instance) => instance.status === 'running');
+        const presence =
+          running.length > 1 && input.steamId
+            ? await this.db.list('player-presence', connection)
+            : [];
+        const preferred = preferredPlayerMap(running, presence, input.steamId);
+        targets = preferred ? [preferred] : [];
+      }
       if (!targets.length)
         throw new BusinessError(
           'RUNNING_REQUIRED',

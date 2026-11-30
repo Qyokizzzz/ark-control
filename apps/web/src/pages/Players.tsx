@@ -195,7 +195,11 @@ export default function Players() {
     },
     [dialog, scopeId, load, notify, t],
   );
-  const groups = data?.settings?.vipGroups ?? ['VIP'];
+  const groups = data?.settings?.vipGroups ?? (independentShop ? ['VIP'] : []);
+  const vipOptions =
+    dialog?.kind === 'vip-revoke' && !independentShop
+      ? [...new Set([...(dialog.player?.vip ?? []).map(({ group }) => group), ...groups])]
+      : groups;
   const fields: Field[] = !dialog
     ? []
     : dialog.kind === 'add'
@@ -216,9 +220,7 @@ export default function Players() {
                 label: '允许发放的 VIP 组',
                 kind: 'textarea',
                 required: true,
-                helper: independentShop
-                  ? '每行一个 VIP 组。有效 VIP 可享受独立商店的会员价。'
-                  : '每行一个现有 Permissions 组；请先在游戏插件中配置实际权益。',
+                helper: '每行一个 VIP 组。有效 VIP 可享受独立商店的会员价。',
               },
             ]
           : dialog.kind === 'resolve'
@@ -265,7 +267,7 @@ export default function Players() {
                         label: independentShop ? 'VIP 组' : 'VIP 权限组',
                         kind: 'select' as const,
                         required: true,
-                        options: groups.map((group) => ({ value: group, label: group })),
+                        options: vipOptions.map((group) => ({ value: group, label: group })),
                       },
                       ...(dialog.kind === 'vip-grant'
                         ? [
@@ -330,7 +332,7 @@ export default function Players() {
             ? { outcome: 'succeeded', evidence: '' }
             : {
                 amount: '100',
-                group: groups[0] ?? 'VIP',
+                group: vipOptions[0] ?? '',
                 hours: '24',
                 duration: '0',
                 ip: false,
@@ -345,9 +347,11 @@ export default function Players() {
         description="按互通组管理玩家、金币、VIP 与封禁，保留每次操作的结果。"
         action={
           <Stack direction="row" gap={1}>
-            <Button onClick={configure} disabled={!scopeId}>
-              {t('VIP 设置')}
-            </Button>
+            {independentShop && (
+              <Button onClick={configure} disabled={!scopeId}>
+                {t('VIP 设置')}
+              </Button>
+            )}
             <Button variant="contained" startIcon={<PlusIcon />} onClick={add} disabled={!scopeId}>
               {t('添加玩家')}
             </Button>
@@ -401,6 +405,11 @@ export default function Players() {
                 : 'IP 与设备标识仅在采集到后显示；设备标识来自玩家同意绑定的客户端，可能被更换。金币为空表示尚未从 ArkShop 读取。',
             )}
           </Alert>
+          {data?.shopMode === 'arkshop' && !groups.length && (
+            <Alert severity="info" sx={{ mb: 3 }}>
+              {t('请在商店管理的定时奖励配置中添加可发放的 VIP 权限组。')}
+            </Alert>
+          )}
           {!data?.players.length ? (
             <Empty
               title="暂无玩家"
@@ -503,7 +512,15 @@ export default function Players() {
                           ? ['coins', 'vip-grant', 'vip-revoke']
                           : ['sync', 'coins', 'vip-grant', 'vip-revoke']
                         ).map((kind) => (
-                          <Button size="small" key={kind} onClick={() => action(kind, player)}>
+                          <Button
+                            size="small"
+                            key={kind}
+                            disabled={
+                              (kind === 'vip-grant' && !groups.length) ||
+                              (kind === 'vip-revoke' && !groups.length && !player.vip.length)
+                            }
+                            onClick={() => action(kind, player)}
+                          >
                             {t(taskLabels[kind]!)}
                           </Button>
                         ))}

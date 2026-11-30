@@ -57,7 +57,7 @@ describe('ArkShop management execution', () => {
       },
     );
     const send = async (_instance: unknown, command: string) => {
-      if (command.startsWith('GetPlayerPoints')) return 'Player has 100 points';
+      if (command.startsWith('GetPlayerPoints')) return `Player has ${100 + 50 * mutations} points`;
       mutations++;
       return 'Successfully set points';
     };
@@ -89,6 +89,20 @@ describe('ArkShop management execution', () => {
     expect(first.status).toBe('succeeded');
     expect(first.result.balance).toBe(150);
     expect(commands.filter((command) => command.startsWith('ChangePoints'))).toHaveLength(1);
+  });
+  it('marks an unchanged balance after a successful reply as uncertain without replaying', async () => {
+    const { config, task } = await fixture();
+    const send = vi.fn(async (_instance: unknown, command: string) =>
+      command.startsWith('GetPlayerPoints') ? 'Player has 100 points' : 'Successfully set points',
+    );
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    const first = await runtime.runTask(task);
+    expect(first.status).toBe('uncertain');
+    expect(first.result).toMatchObject({ before: 100, amount: 50, balance: 100 });
+    expect(await runtime.runTask(task)).toEqual(first);
+    expect(
+      send.mock.calls.filter(([, command]) => command.startsWith('ChangePoints')),
+    ).toHaveLength(1);
   });
   it('never retries a mutation after a timeout, including after an agent restart', async () => {
     const { config, task } = await fixture();

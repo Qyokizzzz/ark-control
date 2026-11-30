@@ -150,6 +150,8 @@ export class ManagementRuntime {
         expectSuccess(String(result.reply), /^Successfully set points$/i);
         result.amount = amount;
         result.balance = parsePoints(await ask(`GetPlayerPoints ${steam}`));
+        if (result.balance === before)
+          throw new Error(`ArkShop 回执为成功，读回余额仍为 ${before} 金币，请核实游戏内余额。`);
       } else if (task.kind === 'vip-grant' || task.kind === 'vip-revoke') {
         const group = String(task.payload.group);
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(group) || /admin|default|everyone/i.test(group))
