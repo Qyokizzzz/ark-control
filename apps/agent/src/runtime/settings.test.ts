@@ -194,7 +194,7 @@ describe('managed RCON startup settings', () => {
     const args = await launchArguments(root, undefined, instance);
     expect(args[0]).toContain('?SessionName=岛屿 PVE');
     expect(args[0]).toContain('?MaxPlayers=35');
-    expect(args).toContain('-automanagedmods');
+    expect(args).not.toContain('-automanagedmods');
   });
 
   it('keeps literal URL delimiters in the INI without adding launch options', async () => {

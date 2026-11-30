@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gameConfigSchema } from '@ark-control/common';
 import type { AgentCommand, AgentInstance } from '@ark-control/common';
 import { AgentClient } from '@/client';
 import { GameRuntime } from './runtime';
+import { serverExecutable } from './install';
+import * as program from '@/program';
 import * as processes from '@/runtime/processes';
 import * as rconModule from '@/rcon';
 
@@ -200,6 +202,40 @@ describe('stopped map deletion checkpoint', () => {
     expect(
       JSON.parse(await readFile(join(item.root, 'processes.json'), 'utf8')),
     ).not.toHaveProperty(item.instance.id);
+  });
+});
+
+describe('Workshop preflight', () => {
+  it('reports the missing mod and stops before spawning the server when the download fails', async () => {
+    const item = await fixture();
+    const modId = '2693727499';
+    item.instance.config.modIds = [modId];
+    item.instance.installed = true;
+    const executable = serverExecutable(item.root, item.instance.id);
+    const steam = join(item.root, 'tools', 'steamcmd');
+    await mkdir(dirname(executable), { recursive: true });
+    await mkdir(steam, { recursive: true });
+    await writeFile(executable, '');
+    await writeFile(join(steam, process.platform === 'win32' ? 'steamcmd.exe' : 'steamcmd.sh'), '');
+    vi.spyOn(program, 'runSteamCmd').mockImplementation(
+      async (_executable, _args, _report, _signal, options) => {
+        options?.onOutput?.(`ERROR! Download item ${modId} failed (Timeout).\n`);
+      },
+    );
+    const progress = vi.fn();
+    await expect(
+      item.runtime.execute(
+        { ...item.command, kind: 'start' },
+        new AbortController().signal,
+        progress,
+      ),
+    ).rejects.toThrow(`Workshop 模组 ${modId} 安装失败`);
+    expect(progress).not.toHaveBeenCalledWith('正在创建游戏进程。');
+    expect((await item.runtime.reports([item.instance]))[0]).toMatchObject({
+      status: 'error',
+      pid: null,
+      startup: { stage: 'failed', message: expect.stringContaining(modId) },
+    });
   });
 });
 

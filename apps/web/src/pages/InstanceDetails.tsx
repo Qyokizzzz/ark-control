@@ -508,8 +508,8 @@ export default function InstanceDetails() {
             </Stack>
           </Stack>
           <Alert severity="info" sx={{ mb: 3 }}>
-            按列表从上到下加载，前面的模组优先。服务端启动时使用 ASE
-            自动模组管理；加载结果请查看运行日志。
+            按列表从上到下加载。启动前检查并安装缺失的模组，停服后可点击「更新模组」获取新版本。
+            加载结果请查看运行日志。
           </Alert>
           {config.modIds.length ? (
             config.modIds.map((mod, index) => (

@@ -1,11 +1,11 @@
-import { mkdir, chmod, copyFile, access } from 'node:fs/promises';
+import { mkdir, chmod, access } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import * as tar from 'tar';
 import type { AgentInstance } from '@ark-control/common';
-import { STEAM_APP_ID, STEAM_WORKSHOP_APP_ID, gameBranch, workshopMods } from '@ark-control/common';
+import { STEAM_APP_ID, gameBranch } from '@ark-control/common';
 import { extractZip, inside } from '@/files';
 import { runSteamCmd } from '@/program';
 import { markInstalledBranch } from '@/runtime/branches';
@@ -112,50 +112,8 @@ export async function installServer(
   if (!(await exists(serverExecutableAt(directory))))
     throw new Error('SteamCMD 未生成服务端程序，请检查下载日志和网络。');
   if (process.platform !== 'win32') await chmod(serverExecutableAt(directory), 0o755);
-  if (process.platform === 'win32') {
-    const modTool = join(directory, 'Engine', 'Binaries', 'ThirdParty', 'SteamCMD', 'Win64');
-    await mkdir(modTool, { recursive: true });
-    await copyFile(executable, join(modTool, 'steamcmd.exe'));
-  }
   await markInstalledBranch(directory, gameBranch(instance.branch));
   report('服务端文件已安装。首次启动仍需确认系统运行库和游戏端口可达。');
-}
-export async function updateMods(
-  root: string,
-  instance: AgentInstance,
-  report: (text: string) => void,
-  signal?: AbortSignal,
-  logFile?: string,
-) {
-  const executable = await steamCmd(root, report, signal);
-  for (const id of workshopMods(instance.config)) {
-    report(`正在获取 Workshop 模组 ${id}。`);
-    await runSteamCmd(
-      executable,
-      [
-        '+login',
-        'anonymous',
-        '+workshop_download_item',
-        STEAM_WORKSHOP_APP_ID,
-        id,
-        'validate',
-        '+quit',
-      ],
-      report,
-      signal,
-      {
-        label: `SteamCMD 下载模组 ${id}`,
-        logFile,
-        diagnosticFiles: [
-          join(dirname(executable), 'logs', 'bootstrap_log.txt'),
-          join(dirname(executable), 'logs', 'stderr.txt'),
-        ],
-      },
-    );
-  }
-  report(
-    'Workshop 下载任务完成；模组解包与加载由下一次启动的 ASE 自动模组管理执行，请检查启动日志。',
-  );
 }
 export function serverExecutable(root: string, id: string) {
   return serverExecutableAt(inside(root, 'instances', id));

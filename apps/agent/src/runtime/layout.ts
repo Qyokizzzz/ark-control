@@ -285,12 +285,7 @@ async function seedRuntime(root: string, source: string, target: string, item: L
   }
 }
 
-export async function prepareView(
-  root: string,
-  instanceId: string,
-  assetId: string,
-  withMods = false,
-) {
+export async function prepareView(root: string, instanceId: string, assetId: string) {
   const source = managedPath(root, 'maps', assetId);
   const target = managedPath(root, 'instances', instanceId);
   await ownedDirectory(root, source);
@@ -324,25 +319,6 @@ export async function prepareView(
   const existing = new Set(links.map((item) => item.name));
   if (previous?.links.some((item) => !existing.has(item.name)))
     await detachView(root, instanceId, assetId);
-  if (withMods && process.platform === 'win32') {
-    const mods = inside(target, 'ShooterGame', 'Content', 'Mods');
-    if (!(await ownedDirectory(root, mods, true))) await mkdir(mods);
-    // Workshop's embedded SteamCMD can self-update; keep its writable bootstrap per instance.
-    const rel = 'Engine/Binaries/ThirdParty/SteamCMD/Win64/steamcmd.exe';
-    const dest = inside(target, rel);
-    await ensureSafeParent(root, dest);
-    if (!(await info(dest))) {
-      for (const candidate of [
-        inside(source, rel),
-        inside(root, 'tools', 'steamcmd', 'steamcmd.exe'),
-      ]) {
-        if (!(await info(candidate))?.isFile()) continue;
-        await ensureSafeParent(root, candidate);
-        await copyFile(candidate, dest, constants.COPYFILE_EXCL);
-        break;
-      }
-    }
-  }
   if (privatePdb) {
     const backup = inside(root, 'recycle', `${instanceId}-pdb-${randomUUID()}`, serverPdb);
     await ensureSafeParent(root, backup);

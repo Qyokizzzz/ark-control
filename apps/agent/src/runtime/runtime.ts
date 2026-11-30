@@ -10,7 +10,7 @@ import type {
   Player,
   StartupProgress,
 } from '@ark-control/common';
-import { effectiveGameConfig } from '@ark-control/common';
+import { effectiveGameConfig, workshopMods } from '@ark-control/common';
 import type { AgentConfig } from '@/config';
 import type { AgentClient } from '@/client';
 import type { FileLibrary } from '@/server-files';
@@ -20,10 +20,11 @@ import { redactText } from '@/privacy';
 import { checkIndependentShop } from '@/management';
 import { createBackup, restoreBackup } from '@/backups';
 import { delay, forceStop, pidInUse, processMatches, processMetrics } from '@/runtime/processes';
-import { exists, installServer, serverExecutable, updateMods } from '@/runtime/install';
+import { exists, installServer, serverExecutable } from '@/runtime/install';
 import { launchArguments, writeSettings } from '@/runtime/settings';
 import { removeManagedInstance } from '@/runtime/cleanup';
 import { PluginRuntime } from '@/server-plugins';
+import { prepareWorkshopMods } from '@/runtime/workshop';
 import {
   STARTUP_TIMEOUT_MS,
   StartupLogReader,
@@ -255,6 +256,21 @@ export class GameRuntime {
     if (this.files) await this.files.prepareLaunch(instance, report, signal);
     const executable = serverExecutable(this.config.root, instance.id);
     if (!(await exists(executable))) throw new Error('服务端程序不存在，请先安装。');
+    const progress = this.state[instance.id]!.startup!;
+    if (workshopMods(instance.config).length) {
+      progress.message = '正在检查 Workshop 模组，缺失的模组将自动下载安装。';
+      progress.updatedAt = new Date().toISOString();
+      report(progress.message);
+      await this.withSteamLock(
+        () =>
+          prepareWorkshopMods(this.config.root, instance, report, {
+            update: false,
+            signal,
+            logFile: inside(this.config.root, 'logs', 'steamcmd', `${commandId}.log`),
+          }),
+        signal,
+      );
+    }
     if (instance.useClusterAdminPassword) {
       signal.throwIfAborted();
       const credential = await this.client.request<{ rconPassword: string; revision: string }>(
@@ -266,7 +282,6 @@ export class GameRuntime {
       this.maskLaunchPassword?.(instance.id, credential.rconPassword);
       signal.throwIfAborted();
     }
-    const progress = this.state[instance.id]!.startup!;
     const reader = new StartupLogReader(progress.logPaths, [
       instance.rconPassword,
       instance.config.serverPassword,
@@ -653,18 +668,16 @@ export class GameRuntime {
           await writeSettings(root, instance);
           await this.withSteamLock(
             () =>
-              updateMods(
-                root,
-                instance,
-                output,
+              prepareWorkshopMods(root, instance, output, {
+                update: true,
                 signal,
-                inside(root, 'logs', 'steamcmd', `${command.id}.log`),
-              ),
+                logFile: inside(root, 'logs', 'steamcmd', `${command.id}.log`),
+              }),
             signal,
           );
           if (this.state[instance.id]) this.state[instance.id]!.lastError = null;
           await this.persist();
-          return { downloaded: true, requiresStartupValidation: true };
+          return { downloaded: true, installed: true, requiresStartupValidation: true };
         }
       }
     } catch (error) {

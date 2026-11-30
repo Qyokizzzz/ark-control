@@ -32,7 +32,7 @@ import {
   prepareView,
   restorePackagedAssets,
 } from '@/runtime/layout';
-import { gameBranch, workshopMods } from '@ark-control/common';
+import { gameBranch } from '@ark-control/common';
 
 const now = () => new Date().toISOString();
 async function* tree(
@@ -584,12 +584,7 @@ export class FileLibrary {
           throw new Error(
             'SteamCMD 校验后仍缺少 ShooterGameServer.pdb，无法完成 ArkApi 安装。请检查同分支服务端文件。',
           );
-        await prepareView(
-          this.config.root,
-          instance.id,
-          assetId,
-          workshopMods(instance.config).length > 0,
-        );
+        await prepareView(this.config.root, instance.id, assetId);
         report('服务端已准备；各地图的配置、存档与日志独立。');
         return { reused, fileId: assetId };
       });
@@ -618,7 +613,7 @@ export class FileLibrary {
       report('正在检查共享文件和此地图的运行目录。');
       const repaired = await this.repairLegacyLayout(assetId, id, report);
       if (repaired?.lastError) throw new Error(repaired.lastError);
-      await prepareView(this.config.root, id, assetId, workshopMods(instance.config).length > 0);
+      await prepareView(this.config.root, id, assetId);
       await assertProjectDescriptor(this.config.root, id);
     });
   }

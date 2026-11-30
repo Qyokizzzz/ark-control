@@ -9,7 +9,6 @@ import {
   iniAddress,
   iniEntries,
   mergeIni,
-  workshopMods,
 } from '@ark-control/common';
 import type { AgentInstance, IniFile } from '@ark-control/common';
 import { ensureSafeParent, inside } from '@/files';
@@ -213,7 +212,6 @@ export async function launchArguments(
     '-servergamelogincludetribelogs',
     '-ServerRCONOutputTribeLogs',
   ];
-  if (workshopMods(instance.config).length) args.push('-automanagedmods');
   const clusterId = instance.runtimeClusterId ?? instance.clusterId;
   if (clusterId) {
     const directory = clusterRoot
