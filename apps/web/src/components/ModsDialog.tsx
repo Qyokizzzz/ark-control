@@ -13,16 +13,18 @@ import {
   IconButton,
   InputLabel,
   ListItemText,
+  ListSubheader,
   MenuItem,
   Select,
   Stack,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import type { SelectChangeEvent } from '@mui/material';
 import { ArrowDownIcon, ArrowUpIcon, XIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
-import { workshopById, workshopCatalog } from '@/game-config/workshop';
+import { workshopById, workshopGroups } from '@/game-config/workshop';
 import ClusterPresetActions from './ClusterPresetActions';
 
 const maxMods = 60;
@@ -176,12 +178,29 @@ export default function ModsDialog({
                 renderValue={(values) => values.map((id) => workshopById.get(id)?.name).join('、')}
                 MenuProps={{ slotProps: { paper: { sx: { maxHeight: 320 } } } }}
               >
-                {workshopCatalog.map(({ id, name, category }) => (
-                  <MenuItem key={id} value={id}>
-                    <Checkbox checked={selected.includes(id)} />
-                    <ListItemText primary={name} secondary={`${t(category)} · ${id}`} />
-                  </MenuItem>
-                ))}
+                {workshopGroups.flatMap(({ label, mods }) => [
+                  <ListSubheader key={label}>{t(label)}</ListSubheader>,
+                  ...mods.map(({ id, name, category, description }) => (
+                    <MenuItem key={id} value={id} aria-description={t(description)} sx={{ p: 0 }}>
+                      <Tooltip
+                        title={t(description)}
+                        placement="right"
+                        arrow
+                        describeChild
+                        disableInteractive
+                      >
+                        <Box sx={{ display: 'flex', alignItems: 'center', width: '100%', px: 1 }}>
+                          <Checkbox checked={selected.includes(id)} tabIndex={-1} />
+                          <ListItemText
+                            primary={name}
+                            secondary={`${t(category)} · ${id}`}
+                            sx={{ whiteSpace: 'normal' }}
+                          />
+                        </Box>
+                      </Tooltip>
+                    </MenuItem>
+                  )),
+                ])}
               </Select>
             </FormControl>
             <Typography variant="body2" color="text.secondary">
@@ -233,14 +252,22 @@ export default function ModsDialog({
                   sx={{ py: 0.5, borderBottom: 1, borderColor: 'divider' }}
                 >
                   <Typography color="text.secondary">{index + 1}</Typography>
-                  <Box sx={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-                    <Typography>{label}</Typography>
-                    {mod && (
-                      <Typography variant="caption" color="text.secondary">
-                        {id}
-                      </Typography>
-                    )}
-                  </Box>
+                  <Tooltip
+                    title={mod ? t(mod.description) : ''}
+                    placement="right"
+                    arrow
+                    describeChild
+                    disableInteractive
+                  >
+                    <Box sx={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+                      <Typography>{label}</Typography>
+                      {mod && (
+                        <Typography variant="caption" color="text.secondary">
+                          {id}
+                        </Typography>
+                      )}
+                    </Box>
+                  </Tooltip>
                   <IconButton
                     aria-label={`${t('上移')} ${label}`}
                     size="small"

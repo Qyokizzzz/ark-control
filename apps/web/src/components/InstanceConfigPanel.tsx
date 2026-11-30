@@ -55,6 +55,7 @@ import {
   saveGameForm,
 } from '@/game-config';
 import type { DraftEntry, GameFormResetScope } from '@/game-config';
+import { applyPublicGamePreset } from '@/game-config/public-presets';
 import AdvancedIniFields, { IniOverride } from './AdvancedIniFields';
 import ClusterPresetActions from './ClusterPresetActions';
 import FormField from './FormField';
@@ -324,6 +325,7 @@ export default function InstanceConfigPanel(props: MapConfigProps | PresetConfig
             <ClusterPresetActions
               clusterId={instance.clusterId}
               disabled={blocked}
+              allowPublicGamePresets
               getDraft={(mode) => ({
                 kind: 'game',
                 config: (mode === 'save' ? saveGameForm : draftConfig)(
@@ -335,7 +337,7 @@ export default function InstanceConfigPanel(props: MapConfigProps | PresetConfig
               })}
               onError={setError}
               onLoad={(preset) => {
-                if (preset.kind !== 'game') return;
+                if (preset.kind === 'mods') return;
                 setDraft((current) => {
                   const config = draftConfig(
                     instance.config,
@@ -343,7 +345,11 @@ export default function InstanceConfigPanel(props: MapConfigProps | PresetConfig
                     current.advanced,
                     current.manual,
                   );
-                  const next = readGameForm(applyClusterPreset(config, preset));
+                  const next = readGameForm(
+                    preset.kind === 'public-game'
+                      ? applyPublicGamePreset(config, preset.preset)
+                      : applyClusterPreset(config, preset),
+                  );
                   return { ...next, basic: { ...current.basic, ...next.basic } };
                 });
                 setDirty(true);
