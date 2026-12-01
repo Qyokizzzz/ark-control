@@ -10,6 +10,7 @@ export interface IniOption {
   defaultValue: number | boolean | string | null;
   kind: IniKind;
   hint?: string;
+  min?: number;
 }
 
 type Row = [
@@ -18,10 +19,11 @@ type Row = [
   defaultValue: IniOption['defaultValue'],
   kind: IniKind,
   hint?: string,
+  min?: number,
 ];
 
 function section(file: IniFile, name: string, rows: Row[]): IniOption[] {
-  return rows.map(([key, label, defaultValue, kind, hint]) => ({
+  return rows.map(([key, label, defaultValue, kind, hint, min]) => ({
     file,
     section: name,
     key,
@@ -29,6 +31,7 @@ function section(file: IniFile, name: string, rows: Row[]): IniOption[] {
     defaultValue,
     kind,
     hint,
+    min,
   }));
 }
 
@@ -615,7 +618,7 @@ export const advancedGroups = [
     title: '玩家每级属性',
     options: [
       ...section('game', '/script/shootergame.shootergamemode', [
-        ['PerLevelStatsMultiplier_Player[0]', '生命 · 玩家每级属性', 1, 'number'],
+        ['PerLevelStatsMultiplier_Player[0]', '生命 · 玩家每级属性', 1, 'number', undefined, 0],
         ['PerLevelStatsMultiplier_Player[1]', '耐力 · 玩家每级属性', 1, 'number'],
         ['PerLevelStatsMultiplier_Player[2]', '眩晕 · 玩家每级属性', 1, 'number'],
         ['PerLevelStatsMultiplier_Player[3]', '氧气 · 玩家每级属性', 1, 'number'],

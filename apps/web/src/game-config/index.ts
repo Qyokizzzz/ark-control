@@ -225,6 +225,8 @@ function validateOption(entry: DraftEntry) {
     throw new Error(`「${option?.label ?? entry.key}」的值需要写在一行。`);
   if (entry.modifier || !option || !['integer', 'number'].includes(option.kind)) return;
   const value = Number(entry.value);
+  if (option.min !== undefined && value < option.min)
+    throw new Error(`「${option.label}」不能小于 ${option.min}。`);
   if (
     !entry.value.trim() ||
     !Number.isFinite(value) ||

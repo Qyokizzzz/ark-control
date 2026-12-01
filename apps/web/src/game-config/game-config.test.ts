@@ -123,6 +123,21 @@ describe('the instance INI form', () => {
     expect(validCustomKey('settings', 'ExampleMod', 'ExampleStats[1]')).toBeUndefined();
   });
 
+  it('allows zero and rejects negative player health gain per level', () => {
+    const health = { ...turret, key: 'PerLevelStatsMultiplier_Player[0]' };
+    const id = optionId(health);
+    const current = gameConfigSchema.parse({});
+    const draft = readGameForm(current);
+    const save = () => saveGameForm(current, draft.basic, draft.advanced, draft.manual);
+
+    expect(advancedById.get(id)?.min).toBe(0);
+    draft.advanced.set(id, [{ ...health, modifier: '', value: '-0.1' }]);
+    expect(save).toThrow('「生命 · 玩家每级属性」不能小于 0。');
+
+    draft.advanced.set(id, [{ ...health, modifier: '', value: '0' }]);
+    expect(save().advancedIni?.game).toContain('PerLevelStatsMultiplier_Player[0]=0');
+  });
+
   it('validates entered numbers and calculates imprinting from effective INI values', () => {
     const current = gameConfigSchema.parse({ babyMature: 10 });
     const draft = readGameForm(current);

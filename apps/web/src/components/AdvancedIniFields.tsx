@@ -145,7 +145,7 @@ function IniControl({
             key,
             label,
             kind: kind === 'integer' || kind === 'number' ? 'number' : kind,
-            min: key === 'LimitTurretsNum' ? 1 : onBasicChange ? 0.1 : undefined,
+            min: option.min ?? (key === 'LimitTurretsNum' ? 1 : onBasicChange ? 0.1 : undefined),
             max: key === 'LimitTurretsNum' ? 2147483647 : onBasicChange ? 1000 : undefined,
             step: kind === 'integer' ? '1' : 'any',
             required: !!onBasicChange,
