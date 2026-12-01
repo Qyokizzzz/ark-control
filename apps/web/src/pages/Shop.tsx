@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
   Alert,
   Box,
   Button,
   Chip,
-  Divider,
   IconButton,
   MenuItem,
   Stack,
@@ -26,6 +25,7 @@ import type { EconomyLink, Json, ShopMode } from '@ark-control/common';
 import { request } from '@/api';
 import { useManagementStore, useUiStore, useWorkspaceStore } from '@/store';
 import {
+  ArkShopEntryList,
   ConfirmDialog,
   FormDialog,
   IndependentCatalogEditor,
@@ -214,14 +214,15 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const [publishing, setPublishing] = useState(false);
-  let config: Record<string, Json> = {};
-  let parseError = '';
-  try {
-    config = parseConfig(draftText || '{}');
-    parseError = validateShopConfig(config).join('\n');
-  } catch (failure) {
-    parseError = failure instanceof Error ? failure.message : t('配置无效。');
-  }
+  const { config, parseError } = useMemo(() => {
+    let config: Record<string, Json> = {};
+    try {
+      config = parseConfig(draftText || '{}');
+      return { config, parseError: validateShopConfig(config).join('\n') };
+    } catch (failure) {
+      return { config, parseError: failure instanceof Error ? failure.message : t('配置无效。') };
+    }
+  }, [draftText, t]);
   const close = useCallback(() => setEdit(null), []);
   const add = useCallback(() => setEdit('new'), []);
   const handleToggleList = useCallback((category: ShopCategory) => {
@@ -417,7 +418,6 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       )}
       <Stack gap={3} sx={{ mt: 3 }}>
         {categories.map((category) => {
-          const entries = config[category];
           const collapsed = collapsedLists[category] === true;
           const label = t(labels[category]);
           const listId = `${listPrefix}-${category}`;
@@ -446,49 +446,14 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
                   </Stack>
                 </Stack>
                 <Box id={listId} hidden={collapsed}>
-                  {!collapsed &&
-                    entries &&
-                    typeof entries === 'object' &&
-                    !Array.isArray(entries) &&
-                    Object.entries(entries).map(([id, value]) =>
-                      value && typeof value === 'object' && !Array.isArray(value) ? (
-                        <Box key={id} sx={{ pt: 2 }}>
-                          <Divider sx={{ mb: 2 }} />
-                          <Stack
-                            direction={{ xs: 'column', sm: 'row' }}
-                            justifyContent="space-between"
-                            gap={1}
-                          >
-                            <Box>
-                              <Typography fontWeight={650}>
-                                {String(value.Description || id)}
-                              </Typography>
-                              <Typography variant="body2" color="text.secondary">
-                                {id} · {t('价格')} {String(value.Price ?? '—')} ·{' '}
-                                {String(value.Type ?? category)}
-                              </Typography>
-                            </Box>
-                            <Stack direction="row">
-                              <Button
-                                size="small"
-                                disabled={!canEdit}
-                                onClick={() => openItem(category, id, value)}
-                              >
-                                {t('编辑')}
-                              </Button>
-                              <Button
-                                size="small"
-                                color="error"
-                                disabled={!canEdit}
-                                onClick={() => removeItem(category, id)}
-                              >
-                                {t('删除草稿条目')}
-                              </Button>
-                            </Stack>
-                          </Stack>
-                        </Box>
-                      ) : null,
-                    )}
+                  <ArkShopEntryList
+                    category={category}
+                    entries={config[category]}
+                    collapsed={collapsed}
+                    canEdit={canEdit}
+                    onEdit={openItem}
+                    onRemove={removeItem}
+                  />
                 </Box>
               </Box>
             </Surface>

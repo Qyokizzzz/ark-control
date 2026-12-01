@@ -47,6 +47,8 @@ const en: Record<string, string> = {
   同一互通组共享用户和经济: 'Maps in the same cluster share players and economy',
   '互通组 / 独立服': 'Cluster / Standalone server',
   商店模式: 'Shop mode',
+  '搜索商品名称或 ID': 'Search by product name or ID',
+  '未找到匹配的商品。': 'No matching products.',
   独立商店订单: 'Independent shop orders',
   返回商品管理: 'Back to products',
   终止启动: 'Terminate startup',

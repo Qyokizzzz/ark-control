@@ -15,6 +15,7 @@ export { default as InstanceActions } from './InstanceActions';
 export { default as InstanceConfigPanel } from './InstanceConfigPanel';
 export { default as StartupStatus } from './StartupStatus';
 export { default as ManagementScope } from './ManagementScope';
+export { default as ArkShopEntryList } from './ArkShopEntryList';
 export { default as ShopPublishDialog } from './ShopPublishDialog';
 export { default as ModsDialog } from './ModsDialog';
 export { default as IndependentCatalogEditor } from './IndependentCatalogEditor';
