@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
   Alert,
@@ -6,12 +6,14 @@ import {
   Button,
   Chip,
   Divider,
+  IconButton,
   MenuItem,
   Stack,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
-import { InfoIcon } from '@phosphor-icons/react';
+import { CaretDownIcon, CaretUpIcon, InfoIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import {
   arkShopUiKeys,
@@ -164,7 +166,8 @@ export default function Shop() {
 }
 
 const categories = ['ShopItems', 'Kits', 'SellItems'] as const;
-const labels: Record<string, string> = { ShopItems: '商品', Kits: '礼包', SellItems: '回收' };
+type ShopCategory = (typeof categories)[number];
+const labels: Record<ShopCategory, string> = { ShopItems: '商品', Kits: '礼包', SellItems: '回收' };
 const sample = JSON.stringify(
   {
     Type: 'item',
@@ -206,6 +209,8 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   const workspace = useWorkspaceStore((state) => state.data);
   const notify = useUiStore((state) => state.notify);
   const [edit, setEdit] = useState<Edit>(null);
+  const [collapsedLists, setCollapsedLists] = useState<Partial<Record<ShopCategory, boolean>>>({});
+  const listPrefix = useId();
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const [publishing, setPublishing] = useState(false);
@@ -219,6 +224,9 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   }
   const close = useCallback(() => setEdit(null), []);
   const add = useCallback(() => setEdit('new'), []);
+  const handleToggleList = useCallback((category: ShopCategory) => {
+    setCollapsedLists((current) => ({ ...current, [category]: !current[category] }));
+  }, []);
   const change = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => setDraft(event.target.value),
     [setDraft],
@@ -410,57 +418,78 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       <Stack gap={3} sx={{ mt: 3 }}>
         {categories.map((category) => {
           const entries = config[category];
+          const collapsed = collapsedLists[category] === true;
+          const label = t(labels[category]);
+          const listId = `${listPrefix}-${category}`;
           return (
             <Surface key={category}>
               <Box sx={{ p: 3 }}>
-                <Stack direction="row" justifyContent="space-between" alignItems="center">
-                  <Typography variant="h5">{t(labels[category]!)}</Typography>
-                  <Button onClick={add} disabled={!canEdit || !!parseError}>
-                    {t('新增条目')}
-                  </Button>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
+                  <Typography variant="h5">{label}</Typography>
+                  <Stack direction="row" alignItems="center" gap={0.5}>
+                    <Button onClick={add} disabled={!canEdit || !!parseError}>
+                      {t('新增条目')}
+                    </Button>
+                    <Tooltip title={t(collapsed ? '展开列表' : '收起列表')}>
+                      <IconButton
+                        size="small"
+                        aria-label={t(collapsed ? '展开{{label}}列表' : '收起{{label}}列表', {
+                          label,
+                        })}
+                        aria-expanded={!collapsed}
+                        aria-controls={listId}
+                        onClick={() => handleToggleList(category)}
+                      >
+                        {collapsed ? <CaretDownIcon size={18} /> : <CaretUpIcon size={18} />}
+                      </IconButton>
+                    </Tooltip>
+                  </Stack>
                 </Stack>
-                {entries &&
-                  typeof entries === 'object' &&
-                  !Array.isArray(entries) &&
-                  Object.entries(entries).map(([id, value]) =>
-                    value && typeof value === 'object' && !Array.isArray(value) ? (
-                      <Box key={id} sx={{ pt: 2 }}>
-                        <Divider sx={{ mb: 2 }} />
-                        <Stack
-                          direction={{ xs: 'column', sm: 'row' }}
-                          justifyContent="space-between"
-                          gap={1}
-                        >
-                          <Box>
-                            <Typography fontWeight={650}>
-                              {String(value.Description || id)}
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary">
-                              {id} · {t('价格')} {String(value.Price ?? '—')} ·{' '}
-                              {String(value.Type ?? category)}
-                            </Typography>
-                          </Box>
-                          <Stack direction="row">
-                            <Button
-                              size="small"
-                              disabled={!canEdit}
-                              onClick={() => openItem(category, id, value)}
-                            >
-                              {t('编辑')}
-                            </Button>
-                            <Button
-                              size="small"
-                              color="error"
-                              disabled={!canEdit}
-                              onClick={() => removeItem(category, id)}
-                            >
-                              {t('删除草稿条目')}
-                            </Button>
+                <Box id={listId} hidden={collapsed}>
+                  {!collapsed &&
+                    entries &&
+                    typeof entries === 'object' &&
+                    !Array.isArray(entries) &&
+                    Object.entries(entries).map(([id, value]) =>
+                      value && typeof value === 'object' && !Array.isArray(value) ? (
+                        <Box key={id} sx={{ pt: 2 }}>
+                          <Divider sx={{ mb: 2 }} />
+                          <Stack
+                            direction={{ xs: 'column', sm: 'row' }}
+                            justifyContent="space-between"
+                            gap={1}
+                          >
+                            <Box>
+                              <Typography fontWeight={650}>
+                                {String(value.Description || id)}
+                              </Typography>
+                              <Typography variant="body2" color="text.secondary">
+                                {id} · {t('价格')} {String(value.Price ?? '—')} ·{' '}
+                                {String(value.Type ?? category)}
+                              </Typography>
+                            </Box>
+                            <Stack direction="row">
+                              <Button
+                                size="small"
+                                disabled={!canEdit}
+                                onClick={() => openItem(category, id, value)}
+                              >
+                                {t('编辑')}
+                              </Button>
+                              <Button
+                                size="small"
+                                color="error"
+                                disabled={!canEdit}
+                                onClick={() => removeItem(category, id)}
+                              >
+                                {t('删除草稿条目')}
+                              </Button>
+                            </Stack>
                           </Stack>
-                        </Stack>
-                      </Box>
-                    ) : null,
-                  )}
+                        </Box>
+                      ) : null,
+                    )}
+                </Box>
               </Box>
             </Surface>
           );
@@ -512,7 +541,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
               label: '类别',
               kind: 'select',
               required: true,
-              options: categories.map((value) => ({ value, label: labels[value]! })),
+              options: categories.map((value) => ({ value, label: labels[value] })),
             },
             { key: 'id', label: '条目 ID', required: true },
             { key: 'description', label: '描述', required: true },
