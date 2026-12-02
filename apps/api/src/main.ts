@@ -48,6 +48,11 @@ import {
   IndependentShopService,
 } from '@/management';
 import {
+  AgentDinoGrantsController,
+  DinoGrantsController,
+  DinoGrantsService,
+} from '@/management/dino-grants';
+import {
   ServerFilesService,
   ServerFilesController,
   AgentFileTasksController,
@@ -77,6 +82,8 @@ class HealthController {
     PlatformWorkspacesController,
     ManagementController,
     AgentManagementController,
+    DinoGrantsController,
+    AgentDinoGrantsController,
     ServerFilesController,
     AgentFileTasksController,
     ServerPluginsController,
@@ -99,6 +106,7 @@ class HealthController {
   providers: [
     WorkspacesService,
     ManagementService,
+    DinoGrantsService,
     IndependentShopService,
     BranchUpdatesService,
     ServerFilesService,

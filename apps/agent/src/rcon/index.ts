@@ -16,6 +16,7 @@ export async function rcon(
   password: string,
   command: string,
   timeout = 10000,
+  accepts?: (response: string) => boolean,
 ): Promise<string> {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('RCON 端口无效。');
   return new Promise<string>((resolve, reject) => {
@@ -89,6 +90,14 @@ export async function rcon(
             socket.write(packet(commandId, 2, command));
           }
         } else if (authenticated && id === commandId) {
+          if (accepts) {
+            if (accepts(text.trim())) {
+              response = text;
+              finish();
+              return;
+            }
+            continue;
+          }
           response += text;
           if (settle) clearTimeout(settle);
           settle = setTimeout(() => finish(), 200);

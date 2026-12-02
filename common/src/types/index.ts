@@ -587,6 +587,8 @@ export interface ClusterAdminSettings {
 export interface ManagementState {
   scopes: PlayerScope[];
   players: ManagedPlayer[];
+  dinoGrants?: import('@common/management').DinoGrantView[];
+  dinoGrantPluginInstalled?: boolean;
   total: number;
   page: number;
   bans: PlayerBan[];

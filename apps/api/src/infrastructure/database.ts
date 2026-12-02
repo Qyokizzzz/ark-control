@@ -40,6 +40,7 @@ import type {
   Workspace,
   WorkspaceGrant,
   PluginPackage,
+  DinoGrant,
   ClusterPreset,
 } from '@ark-control/common';
 import { config } from '@/infrastructure/config';
@@ -106,6 +107,7 @@ export interface Session {
 export interface RecordMap {
   'managed-players': ManagedPlayer;
   'player-presence': PlayerPresence & { id: string };
+  'dino-grants': DinoGrant;
   'player-bans': PlayerBan;
   'management-tasks': ManagementTask;
   ledger: LedgerEntry;

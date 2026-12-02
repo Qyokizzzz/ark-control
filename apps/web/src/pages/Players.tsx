@@ -15,12 +15,18 @@ import {
 } from '@mui/material';
 import { PlusIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
-import { activeBan, createOperationId } from '@ark-control/common';
+import {
+  activeBan,
+  createOperationId,
+  dinoGrantOutcomeLabels,
+  getDinoGrantSpecies,
+} from '@ark-control/common';
 import type { ManagedPlayer, ManagementTask, PlayerBan, LedgerEntry } from '@ark-control/common';
 import { request } from '@/api';
 import { useManagementStore, useUiStore, useWorkspaceStore } from '@/store';
 import { Empty, FormDialog, PageHeading, Surface, formatDate, ManagementScope } from '@/components';
 import type { Field, FormValues } from '@/components';
+import DinoGrantDialog from '@/components/DinoGrantDialog';
 
 const taskLabels: Record<string, string> = {
   sync: '同步余额与权限',
@@ -57,8 +63,15 @@ export default function Players() {
   const notify = useUiStore((state) => state.notify);
   const [tab, setTab] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [dinoPlayer, setDinoPlayer] = useState<ManagedPlayer | null>(null);
   const [exporting, setExporting] = useState(false);
   const independentShop = data?.shopMode === 'independent';
+  const latestDinoGrants = new Map(data?.dinoGrants?.map((grant) => [grant.steamId, grant]));
+  const dinoQueued = () => {
+    setDinoPlayer(null);
+    notify(t('恐龙发放任务已提交。'));
+    void load();
+  };
   useEffect(() => {
     void load();
     const timer = setInterval(() => void load(), 8000);
@@ -418,6 +431,7 @@ export default function Players() {
           ) : (
             <Stack gap={2}>
               {data.players.map((player) => {
+                const grant = latestDinoGrants.get(player.steamId);
                 const ban = data.bans.find(
                   (item) => item.steamId === player.steamId && activeBan(item),
                 );
@@ -532,6 +546,11 @@ export default function Players() {
                         <Button size="small" onClick={() => action('note', player)}>
                           {t('备注')}
                         </Button>
+                        {data.dinoGrants && (
+                          <Button size="small" onClick={() => setDinoPlayer(player)}>
+                            {t('添加恐龙')}
+                          </Button>
+                        )}
                         <Button
                           size="small"
                           color={ban ? 'primary' : 'error'}
@@ -540,6 +559,28 @@ export default function Players() {
                           {t(ban ? '解除封禁' : '封禁用户')}
                         </Button>
                       </Stack>
+                      {grant && (
+                        <Typography
+                          role="status"
+                          variant="body2"
+                          color={
+                            grant.status === 'failed' || grant.status === 'uncertain'
+                              ? 'error'
+                              : 'text.secondary'
+                          }
+                          sx={{ mt: 1 }}
+                        >
+                          {getDinoGrantSpecies(grant.speciesId)?.name ?? grant.speciesId} · Lv.
+                          {grant.level} ·{' '}
+                          {t(
+                            grant.outcome
+                              ? dinoGrantOutcomeLabels[grant.outcome]
+                              : grant.status === 'queued' && !player.onlineMaps.length
+                                ? '等待玩家上线'
+                                : states[grant.status]!,
+                          )}
+                        </Typography>
+                      )}
                       {economyTask && (
                         <Typography
                           role="status"
@@ -707,6 +748,15 @@ export default function Players() {
             </Surface>
           ))}
         </Stack>
+      )}
+      {dinoPlayer?.scopeId === scopeId && data?.dinoGrants && (
+        <DinoGrantDialog
+          key={dinoPlayer.id}
+          player={dinoPlayer}
+          installed={Boolean(data.dinoGrantPluginInstalled)}
+          onClose={() => setDinoPlayer(null)}
+          onQueued={dinoQueued}
+        />
       )}
       {dialog && (
         <FormDialog

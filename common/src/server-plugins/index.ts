@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ShopMode } from '@common/management';
+import { DINO_GRANT_FEATURE, DINO_GRANT_PLUGIN } from '@common/management/dino-grants';
 import type { Command, GameBranch, PlayerScope } from '@common/types';
 
 export const SERVER_PLUGINS_FEATURE = 'server-plugins-v1';
@@ -18,6 +19,7 @@ export const pluginIdSchema = z.enum([
   'arkshop-ui',
   'ark-control-shop',
   'improved-commands',
+  DINO_GRANT_PLUGIN,
 ]);
 export const pluginBranchSchema = z.enum(['public', 'preaquatica']);
 export type ServerPluginId = z.infer<typeof pluginIdSchema>;
@@ -54,6 +56,11 @@ export const serverPlugins: Record<
     name: '独立商店插件',
     folder: 'ArkControlShop',
     dll: 'ArkControlShop.dll',
+  },
+  [DINO_GRANT_PLUGIN]: {
+    name: '恐龙发放插件',
+    folder: 'ArkControlDinoGrant',
+    dll: 'ArkControlDinoGrant.dll',
   },
   'improved-commands': {
     name: 'ImprovedCommands',
@@ -100,6 +107,7 @@ export function pluginName(id: PluginKey) {
 const pluginFeatures: Partial<Record<PluginKey, string>> = {
   'arkshop-ui': ARKSHOP_UI_PLUGIN_FEATURE,
   'improved-commands': IMPROVED_COMMANDS_PLUGIN_FEATURE,
+  [DINO_GRANT_PLUGIN]: DINO_GRANT_FEATURE,
 };
 
 export function unsupportedPlugin(ids: readonly PluginKey[], features: readonly string[] = []) {

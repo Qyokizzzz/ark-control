@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { GameBranch, Instance, Json, PlayerScope } from '@common/types';
 
 export * from './independent-shop';
+export * from './dino-grants';
 
 export const arkShopUiKeys = [
   'F1',

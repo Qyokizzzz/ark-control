@@ -6,6 +6,7 @@ import {
   ARKSHOP_UI_PLUGIN_FEATURE,
   CLUSTER_ADMIN_PASSWORD_FEATURE,
   CONFIG_SYNC_FEATURE,
+  DINO_GRANT_FEATURE,
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
@@ -36,6 +37,7 @@ import { LogReader } from '@/logs';
 import { ConnectionRuntime } from '@/connections';
 import { FileLibrary } from '@/server-files';
 import { IndependentShopBridge, ManagementRuntime } from '@/management';
+import { DinoGrantRuntime } from '@/management/dino-grants';
 import { queryBranchBuilds } from '@/runtime/branches';
 import { steamCmd } from '@/runtime/install';
 import { redactText } from '@/privacy';
@@ -126,6 +128,7 @@ async function main() {
     privateValues.set(id, [password, ...(privateValues.get(id) ?? [])]);
   });
   const management = new ManagementRuntime(config, client, activeMaps);
+  const dinoGrants = new DinoGrantRuntime(config.root, client, activeMaps);
   const independentShop = new IndependentShopBridge(config.root, client);
   await runtime.initialize();
   const reader = new LogReader(
@@ -258,6 +261,11 @@ async function main() {
       library.sync(instances);
       if (!data.disconnectRequested) {
         void independentShop.cycle(instances);
+        void dinoGrants
+          .cycle(instances)
+          .catch((error: unknown) =>
+            console.error('恐龙发放：', error instanceof Error ? error.message : '任务服务异常。'),
+          );
         void management
           .cycle(instances)
           .catch((error: unknown) =>
@@ -356,6 +364,7 @@ async function main() {
             SERVER_PLUGIN_LIBRARY_FEATURE,
             CLUSTER_ADMIN_PASSWORD_FEATURE,
             'management-v1',
+            DINO_GRANT_FEATURE,
             independentShopFeature,
             'steam-branches-v1',
           ],

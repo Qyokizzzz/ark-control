@@ -48,6 +48,7 @@ export const workspacePermissions = [
   ['hosts.connections', '允许主机承载好友联机控制入口', 'host'],
   ['plugins.install', '安装服务端插件', 'map'],
   ['clusters.admin-password', '设置互通组游戏管理员密码', 'cluster'],
+  ['players.dino-grant', '向玩家发放低温舱恐龙', 'game'],
 ] as const;
 
 export type WorkspacePermission = (typeof workspacePermissions)[number][0];

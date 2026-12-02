@@ -174,11 +174,16 @@ export class AgentsService {
         item.completedAt = now;
         await this.db.put('commands', item, connection);
       }
-      const managed = new Set(
-        (await this.db.inStates('management-tasks', ['leased', 'executing'], connection)).map(
-          (task) => task.instanceId,
-        ),
-      );
+      const [managementTasks, dinoGrants] = await Promise.all([
+        this.db.inStates('management-tasks', ['leased', 'executing'], connection),
+        this.db.inStates('dino-grants', ['executing'], connection),
+      ]);
+      const managed = new Set([
+        ...managementTasks.map(({ instanceId }) => instanceId),
+        ...dinoGrants
+          .filter((grant) => grant.instanceId && grant.leaseUntil && grant.leaseUntil > now)
+          .map(({ instanceId }) => instanceId!),
+      ]);
       let candidate = all
         .filter(
           (item) =>

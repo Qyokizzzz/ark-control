@@ -1,0 +1,7 @@
+{
+  "FullName": "ArkControlDinoGrant",
+  "Description": "Deliver a configured ARK: Survival Evolved creature to a player in a vanilla Cryopod.",
+  "Version": 1,
+  "MinApiVersion": 3.55,
+  "Dependencies": []
+}

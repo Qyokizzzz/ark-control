@@ -2,6 +2,7 @@ import type { ApiEnvelope, PluginKey } from '@ark-control/common';
 import {
   ARKSHOP_UI_PLUGIN_FEATURE,
   CONFIG_SYNC_FEATURE,
+  DINO_GRANT_FEATURE,
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
@@ -70,6 +71,7 @@ export class AgentClient {
           SERVER_PLUGINS_FEATURE,
           ARKSHOP_UI_PLUGIN_FEATURE,
           IMPROVED_COMMANDS_PLUGIN_FEATURE,
+          DINO_GRANT_FEATURE,
           SERVER_PLUGIN_LIBRARY_FEATURE,
         ].join(','),
       },
