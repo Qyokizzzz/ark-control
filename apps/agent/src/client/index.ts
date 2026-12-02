@@ -1,8 +1,10 @@
-import type { ApiEnvelope } from '@ark-control/common';
+import type { ApiEnvelope, PluginKey } from '@ark-control/common';
 import {
   ARKSHOP_UI_PLUGIN_FEATURE,
   CONFIG_SYNC_FEATURE,
+  IMPROVED_COMMANDS_PLUGIN_FEATURE,
   SERVER_PLUGINS_FEATURE,
+  SERVER_PLUGIN_LIBRARY_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   independentShopFeature,
 } from '@ark-control/common';
@@ -67,6 +69,8 @@ export class AgentClient {
           independentShopFeature,
           SERVER_PLUGINS_FEATURE,
           ARKSHOP_UI_PLUGIN_FEATURE,
+          IMPROVED_COMMANDS_PLUGIN_FEATURE,
+          SERVER_PLUGIN_LIBRARY_FEATURE,
         ].join(','),
       },
       body: data === undefined ? undefined : JSON.stringify(data),
@@ -120,13 +124,13 @@ export class AgentClient {
 
   async downloadPlugin(
     commandId: string,
-    pluginId: string,
+    pluginId: PluginKey,
     target: string,
     size: number,
     signal: AbortSignal,
   ) {
     const response = await fetch(
-      `${this.config.apiUrl}/api/agent/server-plugins/tasks/${commandId}/${pluginId}`,
+      `${this.config.apiUrl}/api/agent/server-plugins/tasks/${commandId}/${encodeURIComponent(pluginId)}`,
       {
         headers: { Authorization: `Bearer ${this.config.hostId}.${this.config.token}` },
         redirect: 'error',

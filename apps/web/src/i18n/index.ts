@@ -2,6 +2,43 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const en: Record<string, string> = {
+  上传插件包: 'Upload plugin package',
+  服务端插件列表: 'Server plugins',
+  自定义: 'Custom',
+  官方下载: 'Official download',
+  删除插件安装包: 'Delete plugin package',
+  '确认删除后台里的「{{plugin}}」安装包？': 'Delete the {{plugin}} package from the library?',
+  '已删除插件安装包。': 'Plugin package deleted.',
+  '安装插件「{{plugin}}」': 'Install {{plugin}}',
+  暂无插件安装包: 'No plugin packages',
+  '通过上传插件包添加 ASE 服务端插件。': 'Upload a package to add an ASE server plugin.',
+  '从服务端插件列表选择要安装的插件。': 'Select a plugin from the list to install it.',
+  '添加地图或获取相应权限后可选择安装目标。':
+    'Add a map or obtain permissions to select installation targets.',
+  安装包与地图的游戏分支不同: 'The package targets a different game branch.',
+  这张地图已安装此插件: 'This map already has the plugin.',
+  请先切换互通组的商店模式: 'Change the cluster’s shop mode first.',
+  等待主机助手检测前置插件: 'Waiting for the host agent to check prerequisites.',
+  '缺少前置插件：{{plugins}}': 'Missing prerequisites: {{plugins}}',
+  'ArkShopUI 需要官方 ArkShop 3.02+，目标地图还需启用模组 {{id}}。':
+    'ArkShopUI requires official ArkShop 3.02+ and the enabled Workshop mod {{id}} on the target map.',
+  上传: 'Upload',
+  插件: 'Plugin',
+  游戏分支: 'Game branch',
+  'ZIP 安装包': 'ZIP package',
+  'ZIP 安装包最多 64 MiB。': 'ZIP packages can be up to 64 MiB.',
+  '请选择 ZIP 安装包。': 'Choose a ZIP package.',
+  '请选择不超过 64 MiB 的 ZIP。': 'Choose a ZIP package up to 64 MiB.',
+  '已上传 {{plugin}}。选择地图后可安装。': '{{plugin}} uploaded. Select maps to install it.',
+  '请先上传所选地图需要的安装包。': 'Upload the packages required by the selected maps.',
+  '按游戏分支上传 ZIP，安装后可查看 DLL 加载状态。':
+    'Upload a ZIP for the game branch. After installation, check the DLL load status.',
+  '请更新并重启主机助手以安装 ImprovedCommands':
+    'Update and restart the host agent to install ImprovedCommands',
+  '尚未上传 ZIP': 'No ZIP uploaded',
+  '上传 ZIP': 'Upload ZIP',
+  '更换 ZIP': 'Replace ZIP',
+  正在上传: 'Uploading',
   互通组设置: 'Cluster settings',
   设置互通组游戏管理员密码: 'Set the cluster game admin password',
   游戏管理员密码: 'Game admin password',

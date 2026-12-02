@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Inject,
   Injectable,
@@ -12,20 +13,25 @@ import {
 } from '@nestjs/common';
 import {
   ARKSHOP_UI_PLUGIN_FEATURE,
+  IMPROVED_COMMANDS_PLUGIN_FEATURE,
   defaultShopMode,
   gameBranch,
   instanceTarget,
   isHostOnline,
   PLUGIN_ARCHIVE_LIMIT,
+  defaultPluginDependencies,
   playerScope,
   playerScopes,
   pluginBranchSchema,
   pluginIdSchema,
   pluginInstallSchema,
+  pluginKeySchema,
+  pluginName,
   pluginPlanSchema,
   requiredPlugins,
   SERVER_PLUGINS_FEATURE,
-  serverPlugins,
+  SERVER_PLUGIN_LIBRARY_FEATURE,
+  unsupportedPlugin,
 } from '@ark-control/common';
 import type {
   Command,
@@ -35,6 +41,7 @@ import type {
   Instance,
   PluginArchive,
   PluginInstallRequest,
+  PluginKey,
   PluginMap,
   PluginPackage,
   PluginPlan,
@@ -57,10 +64,11 @@ import { newInstanceCommand } from '@/control/lifecycle';
 import { BusinessError, Database, dataDir, parse } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
 import { allowed, gameTarget, requireAccess, requireMapAccess } from '@/workspaces/access';
+import { inspectPluginPackage } from './archive';
 
 const activeStates = ['queued', 'leased', 'executing', 'cancelling'];
 const builtinName = 'ArkControlShop-Windows-x64.zip';
-const packageKey = (branch: GameBranch, pluginId: ServerPluginId) => `${branch}:${pluginId}`;
+const packageKey = (branch: GameBranch, pluginId: PluginKey) => `${branch}:${pluginId}`;
 const archiveAction = 'plugins.install';
 
 function affectsFiles(task: FileTask, map: Instance) {
@@ -178,6 +186,8 @@ export class ServerPluginsService {
         branch: gameBranch(map.branch),
         running: isHostOnline(host) && map.pid !== null,
         arkShopUiSupported: !!host?.features?.includes(ARKSHOP_UI_PLUGIN_FEATURE),
+        improvedCommandsSupported: !!host?.features?.includes(IMPROVED_COMMANDS_PLUGIN_FEATURE),
+        pluginLibrarySupported: !!host?.features?.includes(SERVER_PLUGIN_LIBRARY_FEATURE),
         blocked: allowed(archiveAction, instanceTarget(map))
           ? snapshot.blocked(map)
           : '没有此地图的插件安装权限',
@@ -203,21 +213,58 @@ export class ServerPluginsService {
         ...scope,
         mode: byScope.get(scope.id) ?? defaultShopMode,
       })),
-      packages: packages.map(({ pluginId, branch, name, uploadedAt }) => ({
-        pluginId,
-        branch,
-        name,
-        uploadedAt,
-      })),
+      packages: packages.map(
+        ({ pluginId, pluginName, dependencies, branch, name, uploadedAt }) => ({
+          pluginId,
+          pluginName,
+          dependencies,
+          branch,
+          name,
+          uploadedAt,
+        }),
+      ),
       builtinShop: !!builtin,
       canUpload: allowed(archiveAction),
     };
   }
 
-  async upload(branch: GameBranch, pluginId: ServerPluginId, name: string, request: Request) {
+  private async assertArchiveUnused(archiveId: string, connection: Connection) {
+    const commands = await this.db.inStates('commands', activeStates, connection);
+    const inUse = commands.some((task) => {
+      if (task.kind !== 'install-plugins') return false;
+      const plan = pluginPlanSchema.safeParse(task.payload);
+      return plan.success && plan.data.items.some(({ archive }) => archive?.id === archiveId);
+    });
+    if (inUse)
+      throw new BusinessError(
+        'PLUGIN_PACKAGE_IN_USE',
+        '有地图正在使用此安装包，请等待任务完成。',
+        409,
+      );
+  }
+
+  async removePackage(branch: GameBranch, pluginId: PluginKey) {
     requireAccess(archiveAction);
-    if (!serverPlugins[pluginId].officialUrl)
-      throw new BusinessError('PLUGIN_BUILTIN_ONLY', '独立商店插件由后台自带。');
+    const id = packageKey(branch, pluginId);
+    const record = await this.db.transaction(async (connection) => {
+      const existing = await this.db.get('plugin-packages', id, connection);
+      if (!existing) return null;
+      await this.assertArchiveUnused(existing.archive.id, connection);
+      await this.db.remove('plugin-packages', id, connection);
+      await this.control.audit('删除服务端插件安装包', id, existing.name, connection);
+      return existing;
+    });
+    if (record) await unlink(this.archivePath(record.archive.id)).catch(() => undefined);
+    return { removed: !!record };
+  }
+
+  async upload(
+    branch: GameBranch,
+    selection: ServerPluginId | 'custom',
+    name: string,
+    request: Request,
+  ) {
+    requireAccess(archiveAction);
     const length = Number(request.headers['content-length']);
     if (!request.is('application/octet-stream') || !/\.zip$/i.test(name))
       throw new BusinessError('PLUGIN_ZIP_REQUIRED', '请选择 ZIP 格式的插件安装包。');
@@ -247,9 +294,15 @@ export class ServerPluginsService {
       await pipeline(request, meter, createWriteStream(path, { flags: 'wx', mode: 0o600 }));
       if (head.length < 4 || head.readUInt32LE(0) !== 0x04034b50)
         throw new BusinessError('PLUGIN_ZIP_REQUIRED', '文件内容不是有效的 ZIP 安装包。');
+      const metadata = await inspectPluginPackage(path, selection).catch((error: unknown) => {
+        throw new BusinessError(
+          'PLUGIN_ZIP_INVALID',
+          error instanceof Error ? error.message : '无法读取插件 ZIP 安装包。',
+        );
+      });
       const record: PluginPackage = {
-        id: packageKey(branch, pluginId),
-        pluginId,
+        id: packageKey(branch, metadata.pluginId),
+        ...metadata,
         branch,
         name,
         uploadedAt: new Date().toISOString(),
@@ -257,30 +310,14 @@ export class ServerPluginsService {
       };
       const previous = await this.db.transaction(async (connection) => {
         const existing = await this.db.get('plugin-packages', record.id, connection);
-        if (existing) {
-          const commands = await this.db.inStates('commands', activeStates, connection);
-          const inUse = commands.some((task) => {
-            if (task.kind !== 'install-plugins') return false;
-            const plan = pluginPlanSchema.safeParse(task.payload);
-            return (
-              plan.success &&
-              plan.data.items.some(({ archive }) => archive?.id === existing.archive.id)
-            );
-          });
-          if (inUse)
-            throw new BusinessError(
-              'PLUGIN_PACKAGE_IN_USE',
-              '有地图正在使用此安装包，请等待任务完成。',
-              409,
-            );
-        }
+        if (existing) await this.assertArchiveUnused(existing.archive.id, connection);
         await this.db.put('plugin-packages', record, connection);
         await this.control.audit('导入服务端插件', record.id, name, connection);
         return existing;
       });
       saved = true;
       if (previous) await unlink(this.archivePath(previous.archive.id)).catch(() => undefined);
-      return { pluginId, branch, name, uploadedAt: record.uploadedAt };
+      return { ...metadata, branch, name, uploadedAt: record.uploadedAt };
     } finally {
       if (!saved) await unlink(path).catch(() => undefined);
     }
@@ -288,8 +325,10 @@ export class ServerPluginsService {
 
   async enqueue(input: PluginInstallRequest) {
     const ids = [...new Set(input.mapIds)].sort();
-    const plugins = requiredPlugins(input.pluginIds);
-    const fingerprint = JSON.stringify([input.scopeId, ids, plugins]);
+    const target = 'package' in input ? input.package : undefined;
+    const plugins =
+      'pluginIds' in input ? requiredPlugins(input.pluginIds) : [input.package.pluginId];
+    const fingerprint = JSON.stringify([input.scopeId, ids, target ?? plugins]);
     return this.db.transaction(async (connection) => {
       const selected = [];
       for (const id of ids) {
@@ -316,34 +355,65 @@ export class ServerPluginsService {
       const snapshot = await this.snapshot(connection);
       const packages = await this.db.list('plugin-packages', connection);
       const builtin = plugins.includes('ark-control-shop') ? await this.builtinPackage() : null;
+      const packageRecord = target
+        ? packages.find(({ id }) => id === packageKey(target.branch, target.pluginId))
+        : undefined;
       const commands: Command[] = [];
       for (const map of selected) {
         const blocked = snapshot.blocked(map);
         if (blocked) throw new BusinessError('PLUGIN_MAP_BUSY', `「${map.name}」${blocked}。`, 409);
-        if (
-          plugins.includes('arkshop-ui') &&
-          !snapshot.byHost.get(map.hostId)?.features?.includes(ARKSHOP_UI_PLUGIN_FEATURE)
-        )
+        const features = snapshot.byHost.get(map.hostId)?.features ?? [];
+        const unsupported = unsupportedPlugin(plugins, features);
+        if (unsupported || (target && !features.includes(SERVER_PLUGIN_LIBRARY_FEATURE)))
           throw new BusinessError(
             'PLUGIN_AGENT_OUTDATED',
-            `请更新「${map.name}」的主机助手后安装 ArkShopUI。`,
+            `请更新「${map.name}」的主机助手后安装插件。`,
             409,
           );
         const branch = gameBranch(map.branch);
-        const items = plugins.map((pluginId) => {
-          const archive =
-            (pluginId === 'ark-control-shop'
-              ? builtin?.archive
-              : packages.find((item) => item.id === packageKey(branch, pluginId))?.archive) ?? null;
-          if (!archive && !map.plugins?.installed.includes(pluginId))
+        let plan: PluginPlan;
+        if (target) {
+          if (branch !== target.branch)
             throw new BusinessError(
-              'PLUGIN_PACKAGE_MISSING',
-              `「${map.name}」缺少 ${serverPlugins[pluginId].name} 的对应分支安装包。`,
+              'PLUGIN_BRANCH_MISMATCH',
+              `「${map.name}」与安装包的游戏分支不同。`,
               409,
             );
-          return { pluginId, archive };
-        });
-        const plan: PluginPlan = { branch, items };
+          const archive =
+            packageRecord?.archive ??
+            (target.pluginId === 'ark-control-shop' ? builtin?.archive : undefined);
+          if (!archive)
+            throw new BusinessError(
+              'PLUGIN_PACKAGE_MISSING',
+              '安装包已移除，请刷新插件列表。',
+              409,
+            );
+          const dependencies =
+            packageRecord?.dependencies ?? defaultPluginDependencies(target.pluginId);
+          const missing = dependencies.filter((id) => !map.plugins?.installed.includes(id));
+          if (missing.length)
+            throw new BusinessError(
+              'PLUGIN_DEPENDENCIES_MISSING',
+              `「${map.name}」缺少前置插件：${missing.map(pluginName).join('、')}。`,
+              409,
+            );
+          plan = { branch, dependencies, items: [{ pluginId: target.pluginId, archive }] };
+        } else {
+          const items = plugins.map((pluginId) => {
+            const archive =
+              packages.find((item) => item.id === packageKey(branch, pluginId))?.archive ??
+              (pluginId === 'ark-control-shop' ? builtin?.archive : undefined) ??
+              null;
+            if (!archive && !map.plugins?.installed.includes(pluginId))
+              throw new BusinessError(
+                'PLUGIN_PACKAGE_MISSING',
+                `「${map.name}」缺少 ${pluginName(pluginId)} 的对应分支安装包。`,
+                409,
+              );
+            return { pluginId, archive };
+          });
+          plan = { branch, items };
+        }
         commands.push(
           newInstanceCommand(
             map,
@@ -362,14 +432,14 @@ export class ServerPluginsService {
       await this.control.audit(
         '安装服务端插件',
         input.scopeId,
-        `${plugins.map((id) => serverPlugins[id].name).join('、')} → ${selected.map(({ name }) => name).join('、')}`,
+        `${packageRecord?.pluginName ?? plugins.map(pluginName).join('、')} → ${selected.map(({ name }) => name).join('、')}`,
         connection,
       );
       return { commandIds };
     });
   }
 
-  async download(hostId: string, commandId: string, pluginId: ServerPluginId, response: Response) {
+  async download(hostId: string, commandId: string, pluginId: PluginKey, response: Response) {
     const task = await this.db.get('commands', commandId);
     if (task?.hostId !== hostId || task.kind !== 'install-plugins' || task.status !== 'executing')
       throw new BusinessError('PLUGIN_TASK_NOT_FOUND', '没有可下载的插件任务。', 404);
@@ -435,9 +505,19 @@ export class ServerPluginsController {
     );
     return this.plugins.upload(
       parse(pluginBranchSchema, branch),
-      parse(pluginIdSchema, pluginId),
+      parse(z.union([pluginIdSchema, z.literal('custom')]), pluginId),
       name,
       request,
+    );
+  }
+
+  @Delete('packages/:branch/:pluginId') remove(
+    @Param('branch') branch: string,
+    @Param('pluginId') pluginId: string,
+  ) {
+    return this.plugins.removePackage(
+      parse(pluginBranchSchema, branch),
+      parse(pluginKeySchema, pluginId),
     );
   }
 }
@@ -457,7 +537,7 @@ export class AgentServerPluginsController {
     return this.plugins.download(
       request.agentHostId,
       parse(z.uuid(), id),
-      parse(pluginIdSchema, pluginId),
+      parse(pluginKeySchema, pluginId),
       response,
     );
   }

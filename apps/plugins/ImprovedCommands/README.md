@@ -27,19 +27,18 @@
 
 ### 从源码编译
 
-使用 Windows x64 MSVC 和 CMake。以下命令会生成供游戏主机安装的 `ImprovedCommands` 目录。
-
-- `ARKAPI_SDK` 指向 [ASE ArkApi SDK](https://github.com/ServersHub/Framework-ArkServerApi/tree/d9d1497a540d7edf33d573edffe7656404a09682)。
-- `ARKPLUGINLIBRARY_SOURCE` 指向 [ArkPluginLibrary](https://github.com/ark-mod/ArkPluginLibrary/tree/91cd8eb2cf820e692d35aa6483b1a255472ca531)。
-- `ASE_PLUGINS_SOURCE` 指向含 ArkShop 和 Permissions 头文件及导入库的 [ASE 插件仓库](https://github.com/Michidu/Ark-Server-Plugins/tree/65ada1d42ac1d8ef0340ea1d2368ef232edf8292)。
+使用 Windows x64 MSVC 和 CMake。在项目根目录执行以下命令。首次配置时，CMake 会用 Git 从 GitHub 获取缺失的固定版本依赖，并缓存到构建目录的 `_deps` 中。
 
 ```powershell
-cmake -S apps/plugins/ImprovedCommands -B apps/plugins/ImprovedCommands/build -A x64 -T v143 -DARKAPI_SDK=C:/deps/Framework-ArkServerApi -DARKPLUGINLIBRARY_SOURCE=C:/deps/ArkPluginLibrary -DASE_PLUGINS_SOURCE=C:/deps/Ark-Server-Plugins
+cmake -S apps/plugins/ImprovedCommands -B apps/plugins/ImprovedCommands/build -A x64 -T v143
 cmake --build apps/plugins/ImprovedCommands/build --config Release
 cmake --install apps/plugins/ImprovedCommands/build --config Release --prefix apps/plugins/ImprovedCommands/build/package
+Compress-Archive -Path apps/plugins/ImprovedCommands/build/package/ImprovedCommands -DestinationPath apps/plugins/ImprovedCommands/build/ImprovedCommands-Windows-x64.zip -Force
 ```
 
-将生成的 `ImprovedCommands` 目录放入目标地图实际运行目录下的 `ShooterGame\Binaries\Win64\ArkApi\Plugins`。配置改好后重启地图。
+已有本地依赖时，可通过 `ARKAPI_SDK`、`ARKPLUGINLIBRARY_SOURCE` 和 `ASE_PLUGINS_SOURCE` 指定实际路径。ASE ArkApi SDK 应包含 `API/ARK/Ark.h` 和 `ArkApi.lib`，游戏服已安装的运行时 DLL 只用于加载插件。
+
+在后台打开「服务端插件」，点击「上传插件包」。选择 ImprovedCommands 和目标地图的游戏分支，上传生成的 ZIP。选择已停止的地图并提交安装，主机助手会把插件写入地图的 `ShooterGame\Binaries\Win64\ArkApi\Plugins`。启动地图后可在同一页查看加载状态。
 
 ## Upstream documentation
 
@@ -52,82 +51,86 @@ This plugin needs a new primary maintainer. If anyone wants to volunteer just le
 Adds additional commands to ARK Survival Evolved servers using ARK Server API.
 
 ### Chat
-* **/MyDinoStats**: Prints the base levels, and optionally base stats, of an owned and tamed dino in-front of the player.
-* **/DestroyMyDino**: Deletes the owned and tamed dino in-front of the player from the ARK.
-* **/Suicide**: Kill your own character (to get unstuck etc.)
+
+- **/MyDinoStats**: Prints the base levels, and optionally base stats, of an owned and tamed dino in-front of the player.
+- **/DestroyMyDino**: Deletes the owned and tamed dino in-front of the player from the ARK.
+- **/Suicide**: Kill your own character (to get unstuck etc.)
 
 ### Rcon and Console
-* **DinoId**: Get the dino IDs for the targeted dino (console only).
 
-* **DoRespec `<steam id>`**: Force respec (mindwipe) of a character.
-Example: `DoRespec 12345678912345678`
+- **DinoId**: Get the dino IDs for the targeted dino (console only).
 
-* **DoRespecDino `[<dino_id1> <dino_id2>]`**: Force respec of a tamed dino.
-  * **`DoRespecDino  123456789 123456789`**: Respec the given tamed dino.
+- **DoRespec `<steam id>`**: Force respec (mindwipe) of a character.
+  Example: `DoRespec 12345678912345678`
 
-  * **`DoRespecDino`**: Respec the targeted tamed dino (console only).
+- **DoRespecDino `[<dino_id1> <dino_id2>]`**: Force respec of a tamed dino.
+  - **`DoRespecDino  123456789 123456789`**: Respec the given tamed dino.
 
-* **DestroyAllStructuresForTeamId `<team id>`**: Destroys all structures owned by a player or team.
-Example: `DestroyAllStructuresForTeamId 123456789`
+  - **`DoRespecDino`**: Respec the targeted tamed dino (console only).
 
-* **DestroyStructuresForTeamIdAtPosition `<team id>` `<x>` `<y>` `<radius>` `<rafts>`**: Destroys all structures owned by a player or team within a given range from a position (optionally including rafts).
-Example: `DestroyStructuresForTeamIdAtPosition 1234567890 85000.0 275000.0 1000 1`
+- **DestroyAllStructuresForTeamId `<team id>`**: Destroys all structures owned by a player or team.
+  Example: `DestroyAllStructuresForTeamId 123456789`
 
-* **DestroyDinosForTeamId `<team id>`**: Destroys all tamed dinos owned by a player or team.
-Example: `DestroyDinosForTeamId 123456789`
+- **DestroyStructuresForTeamIdAtPosition `<team id>` `<x>` `<y>` `<radius>` `<rafts>`**: Destroys all structures owned by a player or team within a given range from a position (optionally including rafts).
+  Example: `DestroyStructuresForTeamIdAtPosition 1234567890 85000.0 275000.0 1000 1`
 
-* **DroppedEggs `<action>`**: List or destroy fertilized eggs on the map.
-  * **`DroppedEggs  list`**: List eggs.
+- **DestroyDinosForTeamId `<team id>`**: Destroys all tamed dinos owned by a player or team.
+  Example: `DestroyDinosForTeamId 123456789`
 
-  * **`DroppedEggs  destroy_spoiled`**: Destroy spoiled eggs.
+- **DroppedEggs `<action>`**: List or destroy fertilized eggs on the map.
+  - **`DroppedEggs  list`**: List eggs.
 
-  * **`DroppedEggs  destroy_spoiled_including_dropped_by_player`**: Destroy spoiled eggs, even ones that have been dropped by a player.
+  - **`DroppedEggs  destroy_spoiled`**: Destroy spoiled eggs.
 
-  * **`DroppedEggs  destroy_all`**: Destroy all eggs.
+  - **`DroppedEggs  destroy_spoiled_including_dropped_by_player`**: Destroy spoiled eggs, even ones that have been dropped by a player.
 
-  * **`DroppedEggs  destroy_all_including_dropped_by_player`**: Destroy all eggs, even ones that have been dropped by a player.
+  - **`DroppedEggs  destroy_all`**: Destroy all eggs.
 
-* **FeedDinosForTeamId `<team id>`**: Feed all dinos owned by a player or team.
-Example: `FeedDinosForTeamId 123456789`
+  - **`DroppedEggs  destroy_all_including_dropped_by_player`**: Destroy all eggs, even ones that have been dropped by a player.
 
-* **ImprintOn `[<steam id>]`**: Imprint yourself or another player on the targeted tamed dino.
-  * **`ImprintOn`**: Imprint on yourself.
+- **FeedDinosForTeamId `<team id>`**: Feed all dinos owned by a player or team.
+  Example: `FeedDinosForTeamId 123456789`
 
-  * **`ImprintOn 12345678912345678`**: Imprint on another player.
+- **ImprintOn `[<steam id>]`**: Imprint yourself or another player on the targeted tamed dino.
+  - **`ImprintOn`**: Imprint on yourself.
 
-* **NextImprint `[reroll [pet, food, walk]]`**: Immediately unlock the next imprint on the targeted tamed baby dino.
-  * **`NextImprint`**: Unlock next imprint.
+  - **`ImprintOn 12345678912345678`**: Imprint on another player.
 
-  * **`NextImprint reroll`**: Reroll the current imprint and unlock it immediately.
-  
-  * **`NextImprint reroll food`**: Reroll the current imprint as feed kibble and unlock it immediately.
+- **NextImprint `[reroll [pet, food, walk]]`**: Immediately unlock the next imprint on the targeted tamed baby dino.
+  - **`NextImprint`**: Unlock next imprint.
 
+  - **`NextImprint reroll`**: Reroll the current imprint and unlock it immediately.
 
-##  Installation
+  - **`NextImprint reroll food`**: Reroll the current imprint as feed kibble and unlock it immediately.
+
+## Installation
 
 1. Install ARK Server API (http://arkserverapi.com).
 2. Download and extract ImprovedCommands into `ShooterGame\Binaries\Win64\ArkApi\Plugins`.
 3. Optionally configure the plugin in `config.json`.
 
-##  Configuration
+## Configuration
 
 In the configuration file `config.json` you may do the following
-* Enable/disable individual commands.
-* Change the name of individual commands.
-* Enable/disable the ARK Server API permission system for individual chat commands.
+
+- Enable/disable individual commands.
+- Change the name of individual commands.
+- Enable/disable the ARK Server API permission system for individual chat commands.
 
 #### DroppedEggs configuration
-* ClassNames: Type(s) of dropped eggs the command will consider.
+
+- ClassNames: Type(s) of dropped eggs the command will consider.
 
 #### DestroyMyDino configuration
-* Method: The method used when destroying a creature ("destroy" or "suicide").
+
+- Method: The method used when destroying a creature ("destroy" or "suicide").
 
 #### MyDinoStats configuration
-* BaseStats
-  * Show: Enable/disable calculation and output of base stats (in addition to base levels).
-  * ImprintCalc: Imprinting quality used in calculation ("none" => 0%, "current" => from dino, "best" => 100%)
-  * TamingEfficiencyCalc: Taming Efficiency used in calculation ("current" => from dino, "best" => 100%)
 
+- BaseStats
+  - Show: Enable/disable calculation and output of base stats (in addition to base levels).
+  - ImprintCalc: Imprinting quality used in calculation ("none" => 0%, "current" => from dino, "best" => 100%)
+  - TamingEfficiencyCalc: Taming Efficiency used in calculation ("current" => from dino, "best" => 100%)
 
 ## Acknowledgements
 

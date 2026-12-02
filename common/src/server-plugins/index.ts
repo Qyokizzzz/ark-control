@@ -3,15 +3,21 @@ import type { ShopMode } from '@common/management';
 import type { Command, GameBranch, PlayerScope } from '@common/types';
 
 export const SERVER_PLUGINS_FEATURE = 'server-plugins-v1';
+export const SERVER_PLUGIN_LIBRARY_FEATURE = 'server-plugin-library-v1';
 export const ARKSHOP_UI_PLUGIN_FEATURE = 'arkshop-ui-plugin-v1';
+export const IMPROVED_COMMANDS_PLUGIN_FEATURE = 'improved-commands-plugin-v1';
 export const ARKSHOP_UI_WORKSHOP_ID = '2693727499';
 export const PLUGIN_ARCHIVE_LIMIT = 64 * 1024 ** 2;
+export const PLUGIN_EXPANDED_LIMIT = 256 * 1024 ** 2;
+export const PLUGIN_ARCHIVE_ENTRIES = 2500;
+export const PLUGIN_REPORT_LIMIT = 256;
 export const pluginIdSchema = z.enum([
   'arkapi',
   'permissions',
   'arkshop',
   'arkshop-ui',
   'ark-control-shop',
+  'improved-commands',
 ]);
 export const pluginBranchSchema = z.enum(['public', 'preaquatica']);
 export type ServerPluginId = z.infer<typeof pluginIdSchema>;
@@ -24,49 +30,157 @@ export const serverPlugins: Record<
     name: 'ASE ArkApi',
     folder: 'ArkApi',
     dll: 'version.dll',
-    officialUrl: 'https://forum.ark-server-api.com/resources/ase-server-api.32/',
+    officialUrl: 'https://ark-server-api.com/resources/ase-server-api.32/',
   },
   permissions: {
     name: 'Permissions',
     folder: 'Permissions',
     dll: 'Permissions.dll',
-    officialUrl: 'https://forum.ark-server-api.com/resources/ase-permissions.35/',
+    officialUrl: 'https://ark-server-api.com/resources/ase-permissions.35/',
   },
   arkshop: {
     name: 'ArkShop',
     folder: 'ArkShop',
     dll: 'ArkShop.dll',
-    officialUrl: 'https://forum.ark-server-api.com/resources/ase-arkshop.36/',
+    officialUrl: 'https://ark-server-api.com/resources/ase-arkshop.36/',
   },
   'arkshop-ui': {
     name: 'ArkShopUI',
     folder: 'ArkShopUI',
     dll: 'ArkShopUI.dll',
-    officialUrl: 'https://forum.ark-server-api.com/resources/arkshopui.28/',
+    officialUrl: 'https://ark-server-api.com/resources/arkshopui.28/',
   },
   'ark-control-shop': {
     name: '独立商店插件',
     folder: 'ArkControlShop',
     dll: 'ArkControlShop.dll',
   },
+  'improved-commands': {
+    name: 'ImprovedCommands',
+    folder: 'ImprovedCommands',
+    dll: 'ImprovedCommands.dll',
+    officialUrl: 'https://github.com/ark-mod/ImprovedCommands/releases',
+  },
 };
+
+export function safePluginPathPart(name: string) {
+  return (
+    !!name &&
+    !/[<>:"/\\|?*\p{C}]|[ .]$/u.test(name) &&
+    !/^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/iu.test(name)
+  );
+}
+
+export type PluginKey = ServerPluginId | `custom:${string}`;
+const customPluginKey = z.custom<`custom:${string}`>(
+  (value) =>
+    typeof value === 'string' &&
+    value.startsWith('custom:') &&
+    value.length <= 71 &&
+    value === value.toLowerCase() &&
+    safePluginPathPart(value.slice(7)),
+);
+export const pluginKeySchema = z.union([pluginIdSchema, customPluginKey]);
+
+export function pluginKeyFromFolder(folder: string): PluginKey | undefined {
+  const name = folder.toLowerCase();
+  const preset = pluginIdSchema.options.find(
+    (id) => id !== 'arkapi' && serverPlugins[id].folder.toLowerCase() === name,
+  );
+  if (preset) return preset;
+  const parsed = customPluginKey.safeParse(`custom:${name}`);
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function pluginName(id: PluginKey) {
+  if (id.startsWith('custom:')) return id.slice(7);
+  return serverPlugins[id as ServerPluginId].name;
+}
+
+const pluginFeatures: Partial<Record<PluginKey, string>> = {
+  'arkshop-ui': ARKSHOP_UI_PLUGIN_FEATURE,
+  'improved-commands': IMPROVED_COMMANDS_PLUGIN_FEATURE,
+};
+
+export function unsupportedPlugin(ids: readonly PluginKey[], features: readonly string[] = []) {
+  return ids.find((id) => {
+    const feature = id.startsWith('custom:') ? SERVER_PLUGIN_LIBRARY_FEATURE : pluginFeatures[id];
+    return feature !== undefined && !features.includes(feature);
+  });
+}
 
 export const shopPluginIds = (mode: ShopMode): ServerPluginId[] =>
   mode === 'arkshop' ? ['arkapi', 'permissions', 'arkshop'] : ['arkapi', 'ark-control-shop'];
 
 export function requiredPlugins(selection: readonly ServerPluginId[]) {
   const ids = new Set(selection);
-  if (ids.has('arkshop-ui')) ids.add('arkshop');
+  if (ids.has('arkshop-ui') || ids.has('improved-commands')) ids.add('arkshop');
   if (ids.has('arkshop')) ids.add('permissions');
   if (ids.size) ids.add('arkapi');
   return pluginIdSchema.options.filter((id) => ids.has(id));
 }
 
+export function defaultPluginDependencies(id: PluginKey): PluginKey[] {
+  const preset = pluginIdSchema.safeParse(id);
+  return preset.success ? requiredPlugins([preset.data]).filter((item) => item !== id) : ['arkapi'];
+}
+
+type PluginEntry = { id: PluginKey; folder: string; marker: string; manifest?: string };
+
+export function pluginEntryPoint(
+  paths: readonly string[],
+  selection: PluginKey | 'custom',
+): PluginEntry {
+  const manifests = new Map<string, string>();
+  for (const path of paths) {
+    const separator = path.lastIndexOf('/');
+    if (path.slice(separator + 1).toLowerCase() === 'plugininfo.json')
+      manifests.set(separator < 0 ? '' : path.slice(0, separator), path);
+  }
+  const entries: PluginEntry[] = [];
+  const matchingFolders: PluginEntry[] = [];
+  for (const marker of paths) {
+    const separator = marker.lastIndexOf('/');
+    const dll = marker.slice(separator + 1);
+    if (!/\.dll$/i.test(dll)) continue;
+    if (selection === 'arkapi') {
+      if (dll.toLowerCase() === 'version.dll') entries.push({ id: selection, folder: '', marker });
+      continue;
+    }
+    const parent = separator < 0 ? '' : marker.slice(0, separator);
+    const manifest = manifests.get(parent);
+    const stem = dll.slice(0, -4);
+    const folderName = parent.slice(parent.lastIndexOf('/') + 1);
+    const sameFolder = folderName.toLowerCase() === stem.toLowerCase();
+    const id = pluginKeyFromFolder(stem);
+    if (!manifest || !id || (selection !== 'custom' && selection !== id)) continue;
+    const preset = pluginIdSchema.safeParse(id);
+    const folder = preset.success
+      ? serverPlugins[preset.data].folder
+      : sameFolder
+        ? folderName
+        : stem;
+    const entry = { id, folder, marker, manifest };
+    entries.push(entry);
+    if (sameFolder) matchingFolders.push(entry);
+  }
+  const candidates = matchingFolders.length ? matchingFolders : entries;
+  if (candidates.length !== 1) {
+    if (selection === 'arkapi') throw new Error('ASE ArkApi ZIP 应包含一份 version.dll。');
+    if (selection === 'custom')
+      throw new Error('ZIP 应包含一个可识别的服务端插件，DLL 需与 PluginInfo.json 放在同一目录。');
+    const preset = pluginIdSchema.safeParse(selection);
+    const dll = preset.success ? serverPlugins[preset.data].dll : `${pluginName(selection)}.dll`;
+    throw new Error(`ZIP 应包含一份 ${dll} 和同目录的 PluginInfo.json。`);
+  }
+  return candidates[0]!;
+}
+
 export const pluginReportSchema = z.object({
   checkedAt: z.string().datetime(),
   pid: z.number().int().positive().nullable(),
-  installed: z.array(pluginIdSchema).max(pluginIdSchema.options.length),
-  loaded: z.array(pluginIdSchema).max(pluginIdSchema.options.length).nullable(),
+  installed: z.array(pluginKeySchema).max(PLUGIN_REPORT_LIMIT),
+  loaded: z.array(pluginKeySchema).max(PLUGIN_REPORT_LIMIT).nullable(),
 });
 export type PluginReport = z.infer<typeof pluginReportSchema>;
 
@@ -78,7 +192,9 @@ export const pluginArchiveSchema = z.object({
 export type PluginArchive = z.infer<typeof pluginArchiveSchema>;
 export type PluginPackage = {
   id: string;
-  pluginId: ServerPluginId;
+  pluginId: PluginKey;
+  pluginName?: string;
+  dependencies?: PluginKey[];
   branch: GameBranch;
   name: string;
   uploadedAt: string;
@@ -86,21 +202,37 @@ export type PluginPackage = {
 };
 
 const pluginIdsSchema = z.array(pluginIdSchema).min(1).max(pluginIdSchema.options.length);
-export const pluginInstallSchema = z.object({
+const installTargetSchema = z.object({
   scopeId: z.string().min(1).max(112),
   mapIds: z.array(z.uuid()).min(1).max(200),
-  pluginIds: pluginIdsSchema,
   idempotencyKey: z.uuid(),
 });
+export const pluginInstallSchema = z.union([
+  installTargetSchema.extend({
+    package: z.object({ pluginId: pluginKeySchema, branch: pluginBranchSchema }),
+  }),
+  installTargetSchema.extend({ pluginIds: pluginIdsSchema }),
+]);
 export type PluginInstallRequest = z.infer<typeof pluginInstallSchema>;
 
-export const pluginPlanSchema = z.object({
-  branch: pluginBranchSchema,
-  items: z
-    .array(z.object({ pluginId: pluginIdSchema, archive: pluginArchiveSchema.nullable() }))
-    .min(1)
-    .max(pluginIdSchema.options.length),
-});
+export const pluginPlanSchema = z
+  .object({
+    branch: pluginBranchSchema,
+    dependencies: z.array(pluginKeySchema).max(PLUGIN_REPORT_LIMIT).optional(),
+    items: z
+      .array(z.object({ pluginId: pluginKeySchema, archive: pluginArchiveSchema.nullable() }))
+      .min(1)
+      .max(pluginIdSchema.options.length),
+  })
+  .refine(
+    ({ items, dependencies }) =>
+      dependencies === undefined
+        ? items.every(({ pluginId }) => pluginIdSchema.safeParse(pluginId).success)
+        : items.length === 1 &&
+          items[0]?.archive != null &&
+          !dependencies.includes(items[0].pluginId),
+    { message: '插件安装计划无效。' },
+  );
 export type PluginPlan = z.infer<typeof pluginPlanSchema>;
 
 export interface PluginMap {
@@ -112,6 +244,8 @@ export interface PluginMap {
   running: boolean;
   blocked: string | null;
   arkShopUiSupported?: boolean;
+  improvedCommandsSupported?: boolean;
+  pluginLibrarySupported?: boolean;
   report: PluginReport | null;
   task: Pick<Command, 'id' | 'status' | 'progress' | 'error' | 'createdAt'> | null;
 }
@@ -119,7 +253,7 @@ export interface PluginMap {
 export interface ServerPluginsView {
   scopes: (PlayerScope & { mode: ShopMode })[];
   maps: PluginMap[];
-  packages: Pick<PluginPackage, 'pluginId' | 'branch' | 'name' | 'uploadedAt'>[];
+  packages: Omit<PluginPackage, 'id' | 'archive'>[];
   builtinShop: boolean;
   canUpload: boolean;
 }

@@ -1,12 +1,19 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, open, realpath, rm, unlink } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, open, readdir, realpath, rm, unlink } from 'node:fs/promises';
 import { basename, dirname, relative } from 'node:path';
 import { promisify } from 'node:util';
 import {
+  PLUGIN_ARCHIVE_ENTRIES,
+  PLUGIN_EXPANDED_LIMIT,
+  PLUGIN_REPORT_LIMIT,
+  defaultPluginDependencies,
   defaultShopMode,
   gameBranch,
+  pluginEntryPoint,
   pluginIdSchema,
+  pluginKeyFromFolder,
+  pluginName,
   pluginPlanSchema,
   requiredPlugins,
   serverPlugins,
@@ -14,6 +21,7 @@ import {
 import type {
   AgentCommand,
   InstanceReport,
+  PluginKey,
   PluginReport,
   ServerPluginId,
 } from '@ark-control/common';
@@ -68,24 +76,37 @@ async function installedDia(win64: string) {
 }
 
 async function installedPlugins(win64: string) {
-  const installed = await Promise.all(
-    pluginIdSchema.options.map(async (id) => {
-      const path = dllPath(win64, id);
-      if (!(await regularFile(path)) || !(await isWindowsDll(path))) return null;
-      if (id === 'arkapi') {
-        const apiFolder = inside(win64, 'ArkApi');
-        const folder = await info(apiFolder);
-        return folder?.isDirectory() &&
-          !folder.isSymbolicLink() &&
-          !relative(apiFolder, await realpath(apiFolder)) &&
-          (await installedDia(win64))
-          ? id
-          : null;
-      }
-      return (await regularFile(inside(directory(win64, id), 'PluginInfo.json'))) ? id : null;
-    }),
-  );
-  return installed.filter((id): id is ServerPluginId => id !== null);
+  const installed = new Map<PluginKey, string>();
+  const apiFolder = inside(win64, 'ArkApi');
+  const apiInfo = await info(apiFolder);
+  if (
+    !apiInfo?.isDirectory() ||
+    apiInfo.isSymbolicLink() ||
+    relative(apiFolder, await realpath(apiFolder))
+  )
+    return installed;
+  const api = dllPath(win64, 'arkapi');
+  if ((await regularFile(api)) && (await isWindowsDll(api)) && (await installedDia(win64)))
+    installed.set('arkapi', api);
+  const plugins = inside(apiFolder, 'Plugins');
+  const pluginsInfo = await info(plugins);
+  if (!pluginsInfo?.isDirectory() || pluginsInfo.isSymbolicLink()) return installed;
+  const folders = await readdir(plugins, { withFileTypes: true });
+  for (const folder of folders) {
+    if (installed.size >= PLUGIN_REPORT_LIMIT) break;
+    if (!folder.isDirectory() || folder.isSymbolicLink()) continue;
+    const id = pluginKeyFromFolder(folder.name);
+    if (!id) continue;
+    const path = inside(plugins, folder.name);
+    const dll = inside(path, `${folder.name}.dll`);
+    if (
+      (await regularFile(dll)) &&
+      (await regularFile(inside(path, 'PluginInfo.json'))) &&
+      (await isWindowsDll(dll))
+    )
+      installed.set(id, dll);
+  }
+  return installed;
 }
 
 async function isWindowsDll(path: string) {
@@ -112,21 +133,22 @@ async function isWindowsDll(path: string) {
 }
 
 type PluginFile = { source: string; target: string; marker: boolean };
-async function packageFiles(win64: string, extracted: string, id: ServerPluginId) {
-  const { name, dll } = serverPlugins[id];
+async function packageFiles(win64: string, extracted: string, id: PluginKey) {
   const files = await filesBelow(extracted);
-  const markers = files.filter((path) => basename(path).toLowerCase() === dll.toLowerCase());
-  if (markers.length !== 1) throw new Error(`${name} 安装包应包含一份 ${dll}。`);
-  const marker = markers[0]!;
-  if (!(await isWindowsDll(marker))) throw new Error(`${name} 安装包没有有效的 Windows x64 DLL。`);
+  const entry = pluginEntryPoint(
+    files.map((path) => relative(extracted, path).replaceAll('\\', '/')),
+    id,
+  );
+  const marker = inside(extracted, entry.marker);
+  if (!(await isWindowsDll(marker)))
+    throw new Error(`${pluginName(id)} 安装包没有有效的 Windows x64 DLL。`);
   const base = dirname(marker);
-  if (id !== 'arkapi') {
-    const manifest = files.find(
-      (path) => dirname(path) === base && basename(path).toLowerCase() === 'plugininfo.json',
-    );
-    if (!manifest) throw new Error(`${name} 安装包缺少 PluginInfo.json。`);
-  }
-  const targetDirectory = directory(win64, id);
+  const targetDirectory =
+    id === 'arkapi' ? win64 : inside(win64, 'ArkApi', 'Plugins', entry.folder);
+  const targetDll = inside(
+    targetDirectory,
+    id === 'arkapi' ? serverPlugins.arkapi.dll : `${entry.folder}.dll`,
+  );
   const selected = files.flatMap((source): PluginFile[] => {
     const name = relative(base, source).replaceAll('\\', '/');
     if (name.startsWith('../') || !name || name.includes(':')) return [];
@@ -139,7 +161,7 @@ async function packageFiles(win64: string, extracted: string, id: ServerPluginId
     return [
       {
         source,
-        target: source === marker ? dllPath(win64, id) : inside(targetDirectory, name),
+        target: source === marker ? targetDll : inside(targetDirectory, name),
         marker: source === marker,
       },
     ];
@@ -230,7 +252,8 @@ export class PluginRuntime {
   private async inspect(id: string, pid: number | null): Promise<PluginReport> {
     const checkedAt = new Date().toISOString();
     const bin = this.win64(id);
-    const installed = await installedPlugins(bin);
+    const paths = await installedPlugins(bin);
+    const installed = [...paths.keys()];
     const modules =
       pid && Number.isSafeInteger(pid) && pid > 0 && installed.length
         ? await powershell(
@@ -238,7 +261,7 @@ export class PluginRuntime {
           ).catch(() => null)
         : null;
     const loaded = modules?.length
-      ? installed.filter((id) => modules.some((path) => !relative(dllPath(bin, id), path)))
+      ? installed.filter((id) => modules.some((path) => !relative(paths.get(id)!, path)))
       : null;
     return { checkedAt, pid, installed, loaded };
   }
@@ -281,11 +304,21 @@ export class PluginRuntime {
     const { instance } = command;
     const plan = pluginPlanSchema.parse(command.payload);
     const selection = plan.items.map(({ pluginId }) => pluginId);
-    if (
-      plan.branch !== gameBranch(instance.branch) ||
-      requiredPlugins(selection).join() !== selection.join()
-    )
-      throw new Error('地图分支或插件依赖已变化，请重新提交安装。');
+    const dependencies = plan.dependencies;
+    if (plan.branch !== gameBranch(instance.branch))
+      throw new Error('地图分支已变化，请重新提交安装。');
+    if (dependencies) {
+      if (
+        selection.length !== 1 ||
+        !plan.items[0]?.archive ||
+        !defaultPluginDependencies(selection[0]!).every((id) => dependencies.includes(id))
+      )
+        throw new Error('安装包或前置插件信息已变化，请重新提交安装。');
+    } else {
+      const presets = selection.map((id) => pluginIdSchema.parse(id));
+      if (requiredPlugins(presets).join() !== presets.join())
+        throw new Error('插件依赖已变化，请重新提交安装。');
+    }
     if (!managedId.test(command.id)) throw new Error('安装任务标识无效。');
     const win64 = this.win64(instance.id);
     const instanceDirectory = managedPath(this.root, 'instances', instance.id);
@@ -311,21 +344,27 @@ export class PluginRuntime {
     if (selection.some((id) => ['arkshop', 'ark-control-shop'].includes(id) && id !== shop))
       throw new Error('地图的商店模式已更换，请刷新后重新安装。');
     const existing = await installedPlugins(win64);
+    const missing = dependencies?.filter((id) => !existing.has(id)) ?? [];
+    if (missing.length)
+      throw new Error(`请先安装前置插件：${missing.map(pluginName).join('、')}。`);
     const prefix = inside(this.root, 'plugin-staging', `${command.id}-`);
     await ensureSafeParent(this.root, prefix);
     const staging = await mkdtemp(prefix);
     try {
       const files: PluginFile[] = [];
-      for (const { pluginId, archive } of plan.items) {
-        if (existing.includes(pluginId)) continue;
-        const { name } = serverPlugins[pluginId];
+      for (const [index, { pluginId, archive }] of plan.items.entries()) {
+        if (!dependencies && existing.has(pluginId)) continue;
+        const name = pluginName(pluginId);
         if (!archive) throw new Error(`${name} 已从地图移除，请导入对应分支的安装包后重试。`);
         output(`正在准备 ${name}`);
-        const zip = inside(staging, `${pluginId}.zip`);
+        const zip = inside(staging, `${index}.zip`);
         await this.client.downloadPlugin(command.id, pluginId, zip, archive.size, signal);
         if ((await checksum(zip)) !== archive.sha256) throw new Error(`${name} 安装包校验失败。`);
-        const extracted = inside(staging, pluginId);
-        await extractZip(zip, extracted, 256 * 1024 ** 2, { signal, maxEntries: 2500 });
+        const extracted = inside(staging, String(index));
+        await extractZip(zip, extracted, PLUGIN_EXPANDED_LIMIT, {
+          signal,
+          maxEntries: PLUGIN_ARCHIVE_ENTRIES,
+        });
         files.push(...(await packageFiles(win64, extracted, pluginId)));
       }
       await confirmStopped();
@@ -349,7 +388,7 @@ export class PluginRuntime {
       const written = await copyNewFiles(win64, backup, files, signal, confirmStopped);
       try {
         const plugins = await this.inspect(instance.id, null);
-        if (!selection.every((id) => plugins.installed.includes(id)))
+        if (![...selection, ...(dependencies ?? [])].every((id) => plugins.installed.includes(id)))
           throw new Error('回读未确认所有选定的插件文件。');
         this.reports.set(instance.id, plugins);
         output('安装完成，启动地图后可验证 DLL 是否加载');

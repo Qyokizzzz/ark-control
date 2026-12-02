@@ -6,7 +6,9 @@ import {
   ARKSHOP_UI_PLUGIN_FEATURE,
   CLUSTER_ADMIN_PASSWORD_FEATURE,
   CONFIG_SYNC_FEATURE,
+  IMPROVED_COMMANDS_PLUGIN_FEATURE,
   SERVER_PLUGINS_FEATURE,
+  SERVER_PLUGIN_LIBRARY_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   independentShopFeature,
 } from '@ark-control/common';
@@ -350,6 +352,8 @@ async function main() {
             CONFIG_SYNC_FEATURE,
             SERVER_PLUGINS_FEATURE,
             ARKSHOP_UI_PLUGIN_FEATURE,
+            IMPROVED_COMMANDS_PLUGIN_FEATURE,
+            SERVER_PLUGIN_LIBRARY_FEATURE,
             CLUSTER_ADMIN_PASSWORD_FEATURE,
             'management-v1',
             independentShopFeature,

@@ -9,7 +9,6 @@ import {
   Divider,
   FormControlLabel,
   LinearProgress,
-  Link as MuiLink,
   MenuItem,
   Stack,
   TextField,
@@ -19,22 +18,32 @@ import { ArrowLeftIcon, ArrowSquareOutIcon, UploadSimpleIcon } from '@phosphor-i
 import { useTranslation } from 'react-i18next';
 import {
   ARKSHOP_UI_WORKSHOP_ID,
-  createOperationId,
   PLUGIN_ARCHIVE_LIMIT,
+  createOperationId,
+  defaultPluginDependencies,
+  pluginBranchSchema,
   pluginIdSchema,
-  requiredPlugins,
+  pluginName,
   serverPlugins,
-  shopPluginIds,
 } from '@ark-control/common';
 import type {
+  ApiEnvelope,
   GameBranch,
   PluginInstallRequest,
+  PluginKey,
   PluginMap,
-  ServerPluginId,
   ServerPluginsView,
 } from '@ark-control/common';
 import { http, request } from '@/api';
-import { Empty, PageHeading, Status, Surface, formatDate } from '@/components';
+import {
+  ConfirmDialog,
+  Empty,
+  FormDialog,
+  PageHeading,
+  Status,
+  Surface,
+  formatDate,
+} from '@/components';
 import { useWorkspaceSelection } from '@/store/workspace-selection';
 
 const branches: Record<GameBranch, string> = {
@@ -44,7 +53,7 @@ const branches: Record<GameBranch, string> = {
 const taskActive = (status: string) =>
   ['queued', 'leased', 'executing', 'cancelling'].includes(status);
 
-function pluginStatus(map: PluginMap, id: ServerPluginId) {
+function pluginStatus(map: PluginMap, id: PluginKey) {
   if (!map.report) return { label: '待检测', color: 'default' } as const;
   if (map.report.loaded?.includes(id)) return { label: 'DLL 已加载', color: 'success' } as const;
   if (!map.report.installed.includes(id)) return { label: '未安装', color: 'default' } as const;
@@ -53,17 +62,27 @@ function pluginStatus(map: PluginMap, id: ServerPluginId) {
   return { label: '已安装，未检测到加载', color: 'warning' } as const;
 }
 
+type PackageEntry = ServerPluginsView['packages'][number];
+const packageKey = ({ pluginId, branch }: Pick<PackageEntry, 'pluginId' | 'branch'>) =>
+  `${branch}:${pluginId}`;
+
 function PluginMapRow({
   map,
   plugins,
+  missing,
+  blocked,
   checked,
-  busy,
+  disabled,
+  names,
   onToggle,
 }: {
   map: PluginMap;
-  plugins: ServerPluginId[];
+  plugins: PluginKey[];
+  missing: PluginKey[];
+  blocked: string | null;
   checked: boolean;
-  busy: boolean;
+  disabled: boolean;
+  names: (id: PluginKey) => string;
   onToggle: (id: string, checked: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -77,18 +96,13 @@ function PluginMapRow({
           <FormControlLabel
             sx={{
               m: 0,
-              alignItems: 'flex-start',
-              '& .MuiFormControlLabel-label': {
-                overflowWrap: 'anywhere',
-                pt: 0.65,
-                fontWeight: 650,
-              },
+              '& .MuiFormControlLabel-label': { overflowWrap: 'anywhere', fontWeight: 650 },
             }}
             control={
               <Checkbox
                 size="small"
                 checked={checked}
-                disabled={busy || !!map.blocked}
+                disabled={disabled}
                 onChange={(_, next) => onToggle(map.id, next)}
               />
             }
@@ -105,10 +119,9 @@ function PluginMapRow({
         {map.task && <Status value={map.task.status} />}
       </Stack>
       <Stack sx={{ ml: { xs: 0, sm: 4.5 }, mt: 1 }} gap={1} aria-label={t('插件状态')}>
-        <Stack direction="row" flexWrap="wrap" gap={0.75}>
-          {pluginIdSchema.options
-            .filter((id) => plugins.includes(id) || map.report?.installed.includes(id))
-            .map((id) => {
+        {plugins.length > 0 && (
+          <Stack direction="row" flexWrap="wrap" gap={0.75}>
+            {plugins.map((id) => {
               const { label, color } = pluginStatus(map, id);
               return (
                 <Chip
@@ -116,11 +129,17 @@ function PluginMapRow({
                   size="small"
                   variant="outlined"
                   color={color}
-                  label={`${t(serverPlugins[id].name)} · ${t(label)}`}
+                  label={`${names(id)} · ${t(label)}`}
                 />
               );
             })}
-        </Stack>
+          </Stack>
+        )}
+        {missing.length > 0 && (
+          <Typography variant="body2" color="warning.main" sx={{ overflowWrap: 'anywhere' }}>
+            {t('缺少前置插件：{{plugins}}', { plugins: missing.map(names).join('、') })}
+          </Typography>
+        )}
         {map.task && (
           <Box role="status">
             {taskActive(map.task.status) && <LinearProgress sx={{ mb: 0.5 }} />}
@@ -136,13 +155,145 @@ function PluginMapRow({
             </Typography>
           </Box>
         )}
-        {map.blocked && (
+        {blocked && (
           <Typography variant="body2" color="text.secondary">
-            {t(map.blocked)}
+            {t(blocked)}
           </Typography>
         )}
       </Stack>
     </Box>
+  );
+}
+
+function PluginUploadDialog({
+  branch,
+  onClose,
+  onUploaded,
+}: {
+  branch: GameBranch;
+  onClose: () => void;
+  onUploaded: (item: PackageEntry) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [file, setFile] = useState<File | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const invalid =
+    !!file && (!file.size || file.size > PLUGIN_ARCHIVE_LIMIT || !/\.zip$/i.test(file.name));
+  return (
+    <FormDialog
+      title="上传插件包"
+      submitLabel="上传"
+      submitDisabled={!file || invalid}
+      initial={{ pluginId: 'custom', branch }}
+      fields={[
+        {
+          key: 'pluginId',
+          label: '插件',
+          kind: 'select',
+          required: true,
+          options: [
+            { value: 'custom', label: '自定义' },
+            ...pluginIdSchema.options
+              .filter((id) => id !== 'ark-control-shop')
+              .map((id) => ({ value: id, label: serverPlugins[id].name })),
+          ],
+        },
+        {
+          key: 'branch',
+          label: '游戏分支',
+          kind: 'select',
+          required: true,
+          options: pluginBranchSchema.options.map((value) => ({
+            value,
+            label: branches[value],
+          })),
+        },
+        { key: 'file', label: '上传 ZIP' },
+      ]}
+      renderField={(field, values, _change, busy) => {
+        if (field.key !== 'file') return undefined;
+        const preset = pluginIdSchema.safeParse(values.pluginId);
+        const officialUrl = preset.success ? serverPlugins[preset.data].officialUrl : undefined;
+        return (
+          <Stack gap={1}>
+            <Box
+              sx={(theme) => ({
+                display: 'grid',
+                gridTemplateColumns: officialUrl ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)',
+                gap: 1,
+                '& > .MuiButton-root': {
+                  // Match the line box and vertical padding of the outlined selects above.
+                  height: `calc(${theme.typography.body1.fontSize} * 1.4375 + 33px)`,
+                  minWidth: 0,
+                },
+              })}
+            >
+              <Button
+                variant="outlined"
+                color="inherit"
+                size="small"
+                disabled={busy}
+                onClick={() => fileInput.current?.click()}
+                startIcon={<UploadSimpleIcon size={16} />}
+              >
+                {t('上传 ZIP')}
+              </Button>
+              <input
+                ref={fileInput}
+                type="file"
+                hidden
+                disabled={busy}
+                accept=".zip,application/zip"
+                onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+              />
+              {officialUrl && (
+                <Button
+                  variant="outlined"
+                  color="inherit"
+                  href={officialUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  size="small"
+                  endIcon={<ArrowSquareOutIcon size={15} aria-hidden />}
+                >
+                  {t('官方下载')}
+                </Button>
+              )}
+            </Box>
+            <Typography
+              variant="caption"
+              color={invalid ? 'error.main' : 'text.secondary'}
+              sx={{ overflowWrap: 'anywhere' }}
+            >
+              {invalid
+                ? t('请选择不超过 64 MiB 的 ZIP。')
+                : (file?.name ?? t('ZIP 安装包最多 64 MiB。'))}
+            </Typography>
+            {values.pluginId === 'arkshop-ui' && (
+              <Typography variant="caption" color="text.secondary">
+                {t('ArkShopUI 需要官方 ArkShop 3.02+，目标地图还需启用模组 {{id}}。', {
+                  id: ARKSHOP_UI_WORKSHOP_ID,
+                })}
+              </Typography>
+            )}
+          </Stack>
+        );
+      }}
+      onClose={onClose}
+      onSubmit={async (values) => {
+        if (!file || invalid) throw new Error(t('请选择不超过 64 MiB 的 ZIP。'));
+        const preset = pluginIdSchema.safeParse(values.pluginId);
+        const plugin = preset.success ? preset.data : 'custom';
+        const selectedBranch = pluginBranchSchema.parse(values.branch);
+        const query = new URLSearchParams({ name: file.name });
+        const response = await http.post<ApiEnvelope<PackageEntry>>(
+          `/server-plugins/packages/${selectedBranch}/${plugin}?${query}`,
+          file,
+          { headers: { 'Content-Type': 'application/octet-stream' }, timeout: 300000 },
+        );
+        await onUploaded(response.data.data);
+      }}
+    />
   );
 }
 
@@ -152,87 +303,77 @@ function PluginInstallation({
   refresh,
 }: {
   data: ServerPluginsView;
-  scope: ServerPluginsView['scopes'][number];
+  scope?: ServerPluginsView['scopes'][number];
   refresh: () => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [deselected, setDeselected] = useState<string[]>([]);
-  const [selection, setSelection] = useState<ServerPluginId[]>(() => shopPluginIds(scope.mode));
+  const [selectedPackage, setSelectedPackage] = useState('');
+  const [showUpload, setShowUpload] = useState(false);
+  const [deleting, setDeleting] = useState<PackageEntry>();
   const [busy, setBusy] = useState(false);
-  const [uploading, setUploading] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const attempt = useRef({ key: '', fingerprint: '' });
-  const maps = data.maps.filter(({ scopeId }) => scope.id === scopeId);
-  const pluginIds = requiredPlugins(selection);
-  const installMaps = maps.map((map) =>
-    pluginIds.includes('arkshop-ui') && !map.arkShopUiSupported && !map.blocked
-      ? { ...map, blocked: '请更新并重启主机助手以安装 ArkShopUI' }
-      : map,
+  const maps = data.maps.filter(({ scopeId }) => scope?.id === scopeId);
+  const { packages } = data;
+  const active = packages.find((item) => packageKey(item) === selectedPackage);
+  const dependencies =
+    active?.dependencies ?? (active ? defaultPluginDependencies(active.pluginId) : []);
+  const title = (item: PackageEntry) => item.pluginName ?? t(pluginName(item.pluginId));
+  const packageTitles = new Map(packages.map((item) => [packageKey(item), title(item)]));
+  const nameInBranch = (pluginId: PluginKey, branch: GameBranch) =>
+    packageTitles.get(packageKey({ pluginId, branch })) ?? t(pluginName(pluginId));
+
+  const mapRows = maps.map((map) => {
+    const sameBranch = active?.branch === map.branch;
+    const missing =
+      sameBranch && map.report
+        ? dependencies.filter((id) => !map.report?.installed.includes(id))
+        : [];
+    let blocked = map.blocked;
+    if (!blocked && active) {
+      if (!sameBranch) blocked = '安装包与地图的游戏分支不同';
+      else if (!map.pluginLibrarySupported) blocked = '请更新并重启主机助手';
+      else if (active.pluginId === (scope?.mode === 'arkshop' ? 'ark-control-shop' : 'arkshop'))
+        blocked = '请先切换互通组的商店模式';
+      else if (map.report?.installed.includes(active.pluginId)) blocked = '这张地图已安装此插件';
+      else if (dependencies.length && !map.report) blocked = '等待主机助手检测前置插件';
+    }
+    const plugins = new Set(map.report?.installed ?? []);
+    if (active && sameBranch) plugins.add(active.pluginId);
+    return { map, blocked, missing, plugins: [...plugins] };
+  });
+  const eligible = mapRows.filter(
+    ({ blocked, missing }) => !!active && !blocked && !missing.length,
   );
-  const eligible = installMaps.filter((map) => !map.blocked);
-  const selected = eligible.filter(({ id }) => !deselected.includes(id));
-  const branchList = [...new Set(maps.map(({ branch }) => branch))];
-  const allowedIds = pluginIdSchema.options.filter((id) =>
-    scope.mode === 'arkshop' ? id !== 'ark-control-shop' : !['arkshop', 'arkshop-ui'].includes(id),
-  );
-  const archive = (branch: GameBranch, pluginId: ServerPluginId) =>
-    data.packages.find((item) => item.branch === branch && item.pluginId === pluginId);
-  const missing = [
-    ...new Set(
-      selected.flatMap((map) =>
-        pluginIds
-          .filter(
-            (id) =>
-              !map.report?.installed.includes(id) &&
-              (id === 'ark-control-shop' ? !data.builtinShop : !archive(map.branch, id)),
-          )
-          .map((id) => `${t(serverPlugins[id].name)} · ${t(branches[map.branch])}`),
-      ),
-    ),
-  ];
+  const selected = eligible.filter(({ map }) => !deselected.includes(map.id));
   const toggleMap = (id: string, checked: boolean) =>
     setDeselected((current) =>
       checked ? current.filter((item) => item !== id) : [...current, id],
     );
-  const togglePlugin = (id: ServerPluginId, checked: boolean) => {
-    setSelection((current) => (checked ? [...current, id] : current.filter((item) => item !== id)));
-    setError('');
-    setNotice('');
-  };
 
-  async function upload(branch: GameBranch, id: ServerPluginId, file: File) {
+  function choose(item: PackageEntry) {
+    const key = packageKey(item);
+    if (key !== selectedPackage) {
+      setSelectedPackage(key);
+      setDeselected([]);
+    }
     setError('');
     setNotice('');
-    if (file.size > PLUGIN_ARCHIVE_LIMIT || !/\.zip$/i.test(file.name)) {
-      setError(t('请选择不超过 64 MiB 的 ZIP。'));
-      return;
-    }
-    setUploading(`${branch}:${id}`);
-    try {
-      const query = new URLSearchParams({ name: file.name });
-      await http.post(`/server-plugins/packages/${branch}/${id}?${query}`, file, {
-        headers: { 'Content-Type': 'application/octet-stream' },
-        timeout: 300000,
-      });
-      await refresh();
-      setNotice(t('已导入 {{plugin}}。', { plugin: t(serverPlugins[id].name) }));
-    } catch (error) {
-      setError(error instanceof Error ? error.message : t('导入安装包失败。'));
-    } finally {
-      setUploading('');
-    }
   }
 
   async function install() {
-    const mapIds = selected.map(({ id }) => id).sort();
-    const fingerprint = JSON.stringify([scope.id, mapIds, pluginIds]);
+    if (!scope || !active || !selected.length) return;
+    const mapIds = selected.map(({ map }) => map.id).sort();
+    const target = { branch: active.branch, pluginId: active.pluginId };
+    const fingerprint = JSON.stringify([scope.id, mapIds, target, active.uploadedAt]);
     if (attempt.current.fingerprint !== fingerprint)
       attempt.current = { fingerprint, key: createOperationId() };
     const input: PluginInstallRequest = {
       scopeId: scope.id,
       mapIds,
-      pluginIds,
+      package: target,
       idempotencyKey: attempt.current.key,
     };
     setBusy(true);
@@ -258,192 +399,197 @@ function PluginInstallation({
     <Stack gap={2}>
       {error && <Alert severity="error">{error}</Alert>}
       {notice && <Alert severity="success">{notice}</Alert>}
+      {showUpload && (
+        <PluginUploadDialog
+          branch={active?.branch ?? maps[0]?.branch ?? 'public'}
+          onClose={() => setShowUpload(false)}
+          onUploaded={async (item) => {
+            choose(item);
+            setNotice(t('已上传 {{plugin}}。选择地图后可安装。', { plugin: title(item) }));
+            await refresh();
+          }}
+        />
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title="删除插件安装包"
+          message={t('确认删除后台里的「{{plugin}}」安装包？', { plugin: title(deleting) })}
+          destructive
+          onClose={() => setDeleting(undefined)}
+          onConfirm={async () => {
+            await request(
+              `/server-plugins/packages/${deleting.branch}/${encodeURIComponent(deleting.pluginId)}`,
+              'DELETE',
+            );
+            if (packageKey(deleting) === selectedPackage) setSelectedPackage('');
+            setError('');
+            setNotice(t('已删除插件安装包。'));
+            await refresh();
+          }}
+        />
+      )}
       <Box
         sx={{
           display: 'grid',
           gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1.2fr) minmax(0, 1fr)' },
+          gridTemplateAreas: { xs: '"library" "maps"', lg: '"maps library"' },
           gap: 2,
           alignItems: 'start',
         }}
       >
-        <Surface sx={{ p: { xs: 2, sm: 3 } }}>
+        <Surface sx={{ gridArea: 'library', p: { xs: 2, sm: 3 } }}>
           <Stack
             direction="row"
             alignItems="center"
             justifyContent="space-between"
-            gap={1}
             flexWrap="wrap"
+            gap={1}
           >
-            <Typography variant="h4">{t('目标地图')}</Typography>
-            <FormControlLabel
-              sx={{ m: 0 }}
-              control={
-                <Checkbox
-                  size="small"
-                  checked={!!eligible.length && selected.length === eligible.length}
-                  indeterminate={selected.length > 0 && selected.length < eligible.length}
-                  disabled={busy || !eligible.length}
-                  onChange={(_, checked) =>
-                    setDeselected(checked ? [] : eligible.map(({ id }) => id))
-                  }
-                />
-              }
-              label={t('全选可安装地图')}
-            />
+            <Typography variant="h4">{t('服务端插件列表')}</Typography>
+            {data.canUpload && (
+              <Button
+                variant="outlined"
+                color="inherit"
+                size="small"
+                disabled={busy}
+                onClick={() => setShowUpload(true)}
+                startIcon={<UploadSimpleIcon size={16} />}
+              >
+                {t('上传插件包')}
+              </Button>
+            )}
           </Stack>
-          <Box component="ul" sx={{ p: 0, mt: 0, mb: 2 }}>
-            {installMaps.map((map) => (
-              <PluginMapRow
-                key={map.id}
-                map={map}
-                plugins={pluginIds}
-                checked={
-                  (!map.blocked || (!!map.task && taskActive(map.task.status))) &&
-                  !deselected.includes(map.id)
-                }
-                busy={busy}
-                onToggle={toggleMap}
-              />
-            ))}
-          </Box>
-          {missing.length > 0 && (
-            <Alert severity="warning" sx={{ mb: 2 }}>
-              {t('请先导入所选地图需要的安装包。')} {missing.join('、')}
-            </Alert>
-          )}
-          <Button
-            variant="contained"
-            fullWidth
-            disabled={
-              busy || !!uploading || !selected.length || !pluginIds.length || !!missing.length
-            }
-            onClick={() => void install()}
-          >
-            {t('为 {{count}} 张地图安装', { count: selected.length })}
-          </Button>
-        </Surface>
-        <Surface sx={{ p: { xs: 2, sm: 3 } }}>
-          <Typography variant="h4" sx={{ mb: 1 }}>
-            {t('常用服务端插件')}
-          </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            {t('按游戏分支导入官方 ZIP。已有插件和配置会保留，启动地图后检查加载状态。')}
-          </Typography>
-          <Stack divider={<Divider />}>
-            {allowedIds.map((id) => {
-              const plugin = serverPlugins[id];
-              return (
-                <Box key={id} sx={{ py: 1.5 }}>
+          {packages.length ? (
+            <Stack component="ul" divider={<Divider component="li" />} sx={{ p: 0, mb: 0 }}>
+              {packages.map((item) => {
+                const key = packageKey(item);
+                const isSelected = key === selectedPackage;
+                return (
                   <Stack
+                    component="li"
+                    key={key}
                     direction="row"
                     alignItems="center"
                     justifyContent="space-between"
                     flexWrap="wrap"
                     gap={1}
+                    sx={{
+                      py: 1.5,
+                      px: 1,
+                      borderRadius: 1.5,
+                      bgcolor: isSelected ? 'action.selected' : undefined,
+                    }}
                   >
-                    <FormControlLabel
-                      sx={{ m: 0 }}
-                      control={
-                        <Checkbox
+                    <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                      <Typography variant="body2" sx={{ fontWeight: 650 }}>
+                        {title(item)}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        {t(branches[item.branch])} · {item.name}
+                      </Typography>
+                    </Box>
+                    <Stack direction="row" gap={0.5}>
+                      <Button
+                        size="small"
+                        variant={isSelected ? 'outlined' : 'text'}
+                        aria-pressed={isSelected}
+                        disabled={busy || !maps.length}
+                        onClick={() => choose(item)}
+                      >
+                        {t('安装')}
+                      </Button>
+                      {data.canUpload && (
+                        <Button
                           size="small"
-                          checked={pluginIds.includes(id)}
-                          disabled={
-                            busy ||
-                            (pluginIds.includes(id) &&
-                              requiredPlugins(selection.filter((item) => item !== id)).includes(id))
-                          }
-                          onChange={(_, checked) => togglePlugin(id, checked)}
-                        />
-                      }
-                      label={t(plugin.name)}
-                    />
-                    {plugin.officialUrl && (
-                      <MuiLink
-                        href={plugin.officialUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        variant="body2"
-                        sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}
-                      >
-                        {t('官方下载')} <ArrowSquareOutIcon size={14} aria-hidden />
-                      </MuiLink>
-                    )}
-                  </Stack>
-                  <Stack gap={0.75} sx={{ ml: 4.5, mt: 0.5 }}>
-                    {id === 'arkshop-ui' && (
-                      <Typography variant="body2" color="text.secondary">
-                        {t(
-                          '需要 ASE ArkApi 3.51+、官方 ArkShop 3.02+ 和 Visual C++ 2022 运行库。请在目标地图启用创意工坊模组。',
-                        )}{' '}
-                        <MuiLink
-                          href={`https://steamcommunity.com/sharedfiles/filedetails/?id=${ARKSHOP_UI_WORKSHOP_ID}`}
-                          target="_blank"
-                          rel="noreferrer"
+                          color="error"
+                          disabled={busy}
+                          onClick={() => setDeleting(item)}
                         >
-                          MX-E Ark Shop UI ({ARKSHOP_UI_WORKSHOP_ID})
-                        </MuiLink>
-                      </Typography>
-                    )}
-                    {id === 'ark-control-shop' ? (
-                      <Typography
-                        variant="body2"
-                        color={data.builtinShop ? 'text.secondary' : 'error.main'}
-                      >
-                        {t(data.builtinShop ? '后台自带安装包' : '后台缺少独立商店安装包')}
-                      </Typography>
-                    ) : (
-                      branchList.map((branch) => {
-                        const imported = archive(branch, id);
-                        const uploadingThis = uploading === `${branch}:${id}`;
-                        return (
-                          <Stack
-                            key={branch}
-                            direction={{ xs: 'column', sm: 'row', lg: 'column', xl: 'row' }}
-                            alignItems={{ sm: 'flex-start', xl: 'center' }}
-                            justifyContent="space-between"
-                            gap={0.75}
-                          >
-                            <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                              <Typography variant="body2">{t(branches[branch])}</Typography>
-                              <Typography
-                                variant="caption"
-                                color="text.secondary"
-                                title={imported?.name}
-                              >
-                                {imported?.name ?? t('尚未导入 ZIP')}
-                              </Typography>
-                            </Box>
-                            {data.canUpload && (
-                              <Button
-                                component="label"
-                                size="small"
-                                disabled={busy || !!uploading}
-                                startIcon={<UploadSimpleIcon size={15} />}
-                              >
-                                {t(uploadingThis ? '正在导入' : imported ? '更换 ZIP' : '导入 ZIP')}
-                                <input
-                                  type="file"
-                                  hidden
-                                  accept=".zip,application/zip"
-                                  disabled={busy || !!uploading}
-                                  aria-label={`${t(plugin.name)} ${t(branches[branch])} ${t('导入 ZIP')}`}
-                                  onChange={(event) => {
-                                    const file = event.currentTarget.files?.[0];
-                                    event.currentTarget.value = '';
-                                    if (file) void upload(branch, id, file);
-                                  }}
-                                />
-                              </Button>
-                            )}
-                          </Stack>
-                        );
-                      })
-                    )}
+                          {t('删除')}
+                        </Button>
+                      )}
+                    </Stack>
                   </Stack>
-                </Box>
-              );
-            })}
+                );
+              })}
+            </Stack>
+          ) : (
+            <Empty
+              title="暂无插件安装包"
+              description={data.canUpload ? '通过上传插件包添加 ASE 服务端插件。' : undefined}
+            />
+          )}
+        </Surface>
+        <Surface sx={{ gridArea: 'maps', p: { xs: 2, sm: 3 } }}>
+          <Stack
+            direction="row"
+            alignItems="center"
+            justifyContent="space-between"
+            flexWrap="wrap"
+            gap={1}
+          >
+            <Typography variant="h4">{t('目标地图')}</Typography>
+            {maps.length > 0 && (
+              <FormControlLabel
+                sx={{ m: 0 }}
+                control={
+                  <Checkbox
+                    size="small"
+                    checked={!!eligible.length && selected.length === eligible.length}
+                    indeterminate={selected.length > 0 && selected.length < eligible.length}
+                    disabled={busy || !eligible.length}
+                    onChange={(_, checked) =>
+                      setDeselected(checked ? [] : eligible.map(({ map }) => map.id))
+                    }
+                  />
+                }
+                label={t('全选可安装地图')}
+              />
+            )}
           </Stack>
+          {active && (
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              {t('安装插件「{{plugin}}」', { plugin: title(active) })} ·{' '}
+              {t(branches[active.branch])}
+            </Typography>
+          )}
+          {maps.length ? (
+            <>
+              {!active && (
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                  {t('从服务端插件列表选择要安装的插件。')}
+                </Typography>
+              )}
+              <Box component="ul" sx={{ p: 0, mt: 0, mb: 2 }}>
+                {mapRows.map(({ map, plugins, missing, blocked }) => (
+                  <PluginMapRow
+                    key={map.id}
+                    map={map}
+                    plugins={plugins}
+                    missing={missing}
+                    blocked={blocked}
+                    checked={selected.some((item) => item.map.id === map.id)}
+                    disabled={!active || busy || !!blocked || !!missing.length}
+                    names={(id) => nameInBranch(id, map.branch)}
+                    onToggle={toggleMap}
+                  />
+                ))}
+              </Box>
+              <Button
+                variant="contained"
+                fullWidth
+                disabled={busy || !selected.length}
+                onClick={() => void install()}
+              >
+                {t('为 {{count}} 张地图安装', { count: selected.length })}
+              </Button>
+            </>
+          ) : (
+            <Empty
+              title="暂无可查看的地图"
+              description="添加地图或获取相应权限后可选择安装目标。"
+            />
+          )}
         </Surface>
       </Box>
     </Stack>
@@ -504,39 +650,31 @@ function PluginWorkspace({ scopeId }: { scopeId?: string }) {
         </Alert>
       )}
       {!data && !error && <LinearProgress />}
-      {data &&
-        (scope ? (
-          <Stack gap={2}>
-            {!scopeId && (
-              <TextField
-                select
-                label={t('互通组 / 独立服')}
-                value={scope.id}
-                onChange={(event) => setParams({ scopeId: event.target.value })}
-                sx={{ width: { xs: '100%', sm: 360 } }}
-              >
-                {data.scopes.map(({ id, name }) => (
-                  <MenuItem key={id} value={id}>
-                    {name}
-                  </MenuItem>
-                ))}
-              </TextField>
-            )}
-            <PluginInstallation
-              key={`${scope.id}:${scope.mode}`}
-              data={data}
-              scope={scope}
-              refresh={refresh}
-            />
-          </Stack>
-        ) : (
-          <Surface>
-            <Empty
-              title="暂无可查看的地图"
-              description="添加地图或获取地图、商店权限后可查看插件。"
-            />
-          </Surface>
-        ))}
+      {data && (
+        <Stack gap={2}>
+          {!scopeId && scope && (
+            <TextField
+              select
+              label={t('互通组 / 独立服')}
+              value={scope.id}
+              onChange={(event) => setParams({ scopeId: event.target.value })}
+              sx={{ width: { xs: '100%', sm: 360 } }}
+            >
+              {data.scopes.map(({ id, name }) => (
+                <MenuItem key={id} value={id}>
+                  {name}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
+          <PluginInstallation
+            key={`${scope?.id ?? ''}:${scope?.mode ?? ''}`}
+            data={data}
+            scope={scope}
+            refresh={refresh}
+          />
+        </Stack>
+      )}
     </>
   );
 }

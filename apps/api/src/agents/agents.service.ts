@@ -1,14 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  ARKSHOP_UI_PLUGIN_FEATURE,
   CONFIG_SYNC_FEATURE,
   SERVER_PLUGINS_FEATURE,
+  SERVER_PLUGIN_LIBRARY_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   effectiveGameConfig,
   independentShopFeature,
   pluginPlanSchema,
   pluginReportSchema,
   playerScope,
+  unsupportedPlugin,
 } from '@ark-control/common';
 import type {
   AgentInstance,
@@ -153,12 +154,23 @@ export class AgentsService {
       for (const item of all) {
         if (item.kind !== 'install-plugins' || item.status !== 'queued') continue;
         const plan = pluginPlanSchema.safeParse(item.payload);
-        const needsArkShopUi =
-          plan.success && plan.data.items.some(({ pluginId }) => pluginId === 'arkshop-ui');
-        if (supportsPlugins && (!needsArkShopUi || features.includes(ARKSHOP_UI_PLUGIN_FEATURE)))
+        const unsupported =
+          plan.success &&
+          unsupportedPlugin(
+            plan.data.items.map(({ pluginId }) => pluginId),
+            features,
+          );
+        if (
+          supportsPlugins &&
+          plan.success &&
+          !unsupported &&
+          (plan.data.dependencies === undefined || features.includes(SERVER_PLUGIN_LIBRARY_FEATURE))
+        )
           continue;
         item.status = 'failed';
-        item.error = '主机助手版本过旧，请更新并重启后重新安装。';
+        item.error = plan.success
+          ? '主机助手版本过旧，请更新并重启后重新安装。'
+          : '插件安装任务数据无效，请重新提交安装。';
         item.completedAt = now;
         await this.db.put('commands', item, connection);
       }

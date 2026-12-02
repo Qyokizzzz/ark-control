@@ -5,24 +5,7 @@ if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Build ImprovedCommands with the Windows x64 MSVC toolchain")
 endif()
 
-set(ARKAPI_SDK "" CACHE PATH "ASE Framework-ArkServerApi checkout or SDK")
-set(ARKPLUGINLIBRARY_SOURCE "" CACHE PATH "ark-mod/ArkPluginLibrary checkout")
-set(ASE_PLUGINS_SOURCE "" CACHE PATH "Michidu/Ark-Server-Plugins checkout for ASE ArkShop and Permissions")
-
-find_path(ARKAPI_INCLUDE API/ARK/Ark.h HINTS
-  "${ARKAPI_SDK}/version/Core/Public" "${ARKAPI_SDK}/include" REQUIRED)
-find_library(ARKAPI_LIBRARY ArkApi HINTS
-  "${ARKAPI_SDK}/out_lib" "${ARKAPI_SDK}/lib" REQUIRED)
-find_path(ARKPLUGINLIBRARY_INCLUDE ArkPluginLibrary/ArkPluginLibrary.h HINTS
-  "${ARKPLUGINLIBRARY_SOURCE}" REQUIRED)
-find_path(ARKSHOP_INCLUDE Points.h HINTS
-  "${ASE_PLUGINS_SOURCE}/ArkShop/ArkShop/Public" REQUIRED)
-find_library(ARKSHOP_LIBRARY ArkShop HINTS
-  "${ASE_PLUGINS_SOURCE}/ArkShop/out_lib" REQUIRED)
-find_path(PERMISSIONS_INCLUDE ArkPermissions.h HINTS
-  "${ASE_PLUGINS_SOURCE}/Permissions/Permissions/Public" REQUIRED)
-find_library(PERMISSIONS_LIBRARY Permissions HINTS
-  "${ASE_PLUGINS_SOURCE}/Permissions/out_lib" REQUIRED)
+include(cmake/Dependencies.cmake)
 
 set(library_utils "${ARKPLUGINLIBRARY_INCLUDE}/ArkPluginLibrary/Utils.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${library_utils}")
