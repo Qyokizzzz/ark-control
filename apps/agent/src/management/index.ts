@@ -12,6 +12,12 @@ import { atomicJson, filesBelow, inside, readJson } from '@/files';
 import type { AgentClient } from '@/client';
 import type { AgentConfig } from '@/config';
 import { rcon } from '@/rcon';
+import {
+  activePermissionGroups,
+  parsePlayerPermissions,
+  parsePoints,
+  pluginReply,
+} from './arkshop-players';
 import { pluginDirectory, publishShop, readShop } from './shop';
 import { ManagedFirewall } from './firewall';
 
@@ -26,16 +32,10 @@ interface Journal {
   status: 'prepared' | 'mutating' | 'finished';
   outcome?: Outcome;
 }
-type Sender = (instance: AgentInstance, command: string) => Promise<string>;
-const sendDefault: Sender = (instance, command) =>
-  rcon(instance.rconPort, instance.rconPassword, command);
-export function parsePoints(text: string): number {
-  const match = text.trim().match(/^Player has (\d+) points$/i);
-  if (!match) throw new Error('ArkShop 未返回可识别余额，请检查插件是否加载及玩家是否进入过游戏。');
-  const value = Number(match[1]);
-  if (!Number.isSafeInteger(value)) throw new Error('ArkShop 余额超出支持范围。');
-  return value;
-}
+type Sender = (instance: AgentInstance, command: string, timeout?: number) => Promise<string>;
+const sendDefault: Sender = (instance, command, timeout) =>
+  rcon(instance.rconPort, instance.rconPassword, command, timeout);
+const steamId64 = /^765\d{14}$/;
 export function parsePlayerList(text: string) {
   if (!text.trim() || /No Players Connected/i.test(text)) return [];
   const lines = text.trim().split(/\r?\n/);
@@ -43,28 +43,10 @@ export function parsePlayerList(text: string) {
   if (parsed.some((match) => !match)) throw new Error('玩家列表格式未知，保留上次采样。');
   return parsed.map((match) => ({ steamId: match![2]!, name: match![1]!.slice(0, 120) }));
 }
-export function parsePermissionGroups(text: string): string[] {
-  if (
-    /couldn.t|can.t|unable|not found|failed|error|unknown command|not exist/i.test(text) ||
-    !/\bgroups?\b|\bDefault\b/i.test(text)
-  )
-    throw new Error('Permissions 未返回可识别的权限组，请检查插件与命令版本。');
-  return [
-    ...new Set(
-      text
-        .split(/[\s,:;[\]{}()]+/)
-        .filter(
-          (value) =>
-            /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(value) &&
-            !/^(player|groups?|timed|permanent|has|is|in)$/i.test(value),
-        ),
-    ),
-  ];
-}
 class Rejected extends Error {}
 function expectSuccess(reply: string, pattern: RegExp) {
   if (
-    /couldn.t|can.t|unable|not found|failed|error|invalid|not exist|doesn.t|no permissions|unknown command/i.test(
+    /couldn.t|can.t|unable|not found|failed|error|invalid|not exist|doesn.t|no permissions|unknown command|wrong syntax|already permanently|not in timed group/i.test(
       reply,
     )
   )
@@ -76,6 +58,7 @@ export class ManagementRuntime {
   private busy = false;
   private outcomes: Record<string, Outcome> | null = null;
   private lastSample = 0;
+  private balanceCursor = 0;
   private readonly cursors: Record<string, { offset: number; birth: number; remainder: string }> =
     {};
   constructor(
@@ -105,6 +88,24 @@ export class ManagementRuntime {
       const instance = task.instance;
       const ask = (command: string) => this.send(instance, command);
       const steam = task.steamId;
+      const recordBalance = async () => {
+        const balance = parsePoints(await ask(`GetPlayerPoints ${steam}`));
+        result.balance = balance;
+        result.balanceSampledAt = new Date().toISOString();
+        return balance;
+      };
+      const recordGroups = async () => {
+        const reply = await ask(`Permissions.PlayerGroups ${steam}`);
+        result.groupsReply = pluginReply(reply).slice(0, 2000);
+        const groups = parsePlayerPermissions(reply);
+        result.groups = activePermissionGroups(groups);
+        return groups;
+      };
+      if (
+        ['sync', 'coins', 'vip-grant', 'vip-revoke'].includes(task.kind) &&
+        (!steam || !steamId64.test(steam))
+      )
+        throw new Rejected('玩家 SteamID64 无效。');
       if (task.kind === 'shop-read')
         Object.assign(result, await readShop(this.config.root, instance.id, this.config.hostId));
       else if (task.kind === 'shop-publish') {
@@ -146,9 +147,13 @@ export class ManagementRuntime {
           result.reloaded = true;
         } else result.reloaded = false;
       } else if (task.kind === 'sync') {
-        result.balance = parsePoints(await ask(`GetPlayerPoints ${steam}`));
-        result.groupsReply = (await ask(`Permissions.PlayerGroups ${steam}`)).slice(0, 2000);
-        result.groups = parsePermissionGroups(String(result.groupsReply));
+        const reads = await Promise.allSettled([recordBalance(), recordGroups()]);
+        const errors = reads.flatMap((read) =>
+          read.status === 'rejected'
+            ? [String(read.reason instanceof Error ? read.reason.message : read.reason)]
+            : [],
+        );
+        if (errors.length) throw new Error(errors.join('；'));
       } else if (task.kind === 'coins') {
         const amount = Number(task.payload.amount);
         const before = parsePoints(await ask(`GetPlayerPoints ${steam}`));
@@ -162,32 +167,54 @@ export class ManagementRuntime {
         )
           throw new Rejected('金币变动超限或余额不足，未执行。');
         await checkpoint();
-        result.reply = await ask(`ChangePoints ${steam} ${amount}`);
-        expectSuccess(String(result.reply), /^Successfully set points$/i);
+        result.reply = pluginReply(await ask(`ChangePoints ${steam} ${amount}`));
+        expectSuccess(String(result.reply), /^Successfully set points[.!]?$/i);
         result.amount = amount;
-        result.balance = parsePoints(await ask(`GetPlayerPoints ${steam}`));
-        if (result.balance === before)
+        if ((await recordBalance()) === before)
           throw new Error(`ArkShop 回执为成功，读回余额仍为 ${before} 金币，请核实游戏内余额。`);
       } else if (task.kind === 'vip-grant' || task.kind === 'vip-revoke') {
         const group = String(task.payload.group);
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(group) || /admin|default|everyone/i.test(group))
           throw new Rejected('VIP 权限组无效。');
-        result.beforeGroups = (await ask(`Permissions.PlayerGroups ${steam}`)).slice(0, 2000);
-        parsePermissionGroups(String(result.beforeGroups));
+        const grant = task.kind === 'vip-grant';
+        const hours = Number(task.payload.hours);
+        if (grant) {
+          if (!Number.isSafeInteger(hours) || hours < 1 || hours * 3600 > 2147483647)
+            throw new Rejected('VIP 有效时长无效。');
+          // The shop lists group names. Permissions must also have an actual group.
+          // Creating an empty group is idempotent; extending a membership is not.
+          const reply = pluginReply(await ask(`Permissions.AddGroup ${group}`));
+          if (!/^Group already exists[.!]?$/i.test(reply)) {
+            expectSuccess(reply, /^Successfully added group[.!]?$/i);
+            result.groupCreated = true;
+          }
+        }
         await checkpoint();
-        result.reply = await ask(
-          task.kind === 'vip-grant'
-            ? `Permissions.AddTimed ${steam} ${group} ${Number(task.payload.hours)} 0`
-            : `Permissions.RemoveTimed ${steam} ${group}`,
+        result.reply = pluginReply(
+          await ask(
+            grant
+              ? `Permissions.AddTimed ${steam} ${group} ${hours} 0`
+              : `Permissions.RemoveTimed ${steam} ${group}`,
+          ),
         );
-        expectSuccess(String(result.reply), /success|added|removed/i);
-        result.groupsReply = (await ask(`Permissions.PlayerGroups ${steam}`)).slice(0, 2000);
+        expectSuccess(
+          String(result.reply),
+          grant
+            ? /^Successfully added player to timed group[.!]?$/i
+            : /^Successfully a?removed player from timed group[.!]?$/i,
+        );
         result.group = group;
-        result.groups = parsePermissionGroups(String(result.groupsReply));
-        result.expiresAt =
-          task.kind === 'vip-grant'
-            ? new Date(Date.now() + Number(task.payload.hours) * 3600000).toISOString()
-            : null;
+        const groups = await recordGroups();
+        const membership = groups.get(group);
+        if (grant && (!groups.has(group) || membership?.active === false))
+          throw new Error(`Permissions 读回结果中未确认 ${group} 已生效。`);
+        if (!grant && groups.has(group))
+          throw new Error(`Permissions 读回结果中仍有 ${group}，请检查永久组和限时组。`);
+        result.expiresAt = grant
+          ? new Date(
+              Date.now() + (membership?.remainingSeconds ?? hours * 3600) * 1000,
+            ).toISOString()
+          : null;
       } else if (task.kind === 'ban' || task.kind === 'unban') {
         const targets: Record<string, Json> = {
           devices: { status: 'succeeded', message: '后台设备规则已更新，仅覆盖绑定的联机客户端' },
@@ -316,11 +343,38 @@ export class ManagementRuntime {
             /* Leave stale samples to expire instead of reporting a fake empty list. */
           }
         }
-        if (samples.length) await this.client.request('/management/presence', { samples });
+        if (samples.length) {
+          await this.sampleBalances(samples, instances);
+          await this.client.request('/management/presence', { samples });
+        }
       }
       await this.collectCommerce(instances);
     } finally {
       this.busy = false;
+    }
+  }
+  private async sampleBalances(samples: PlayerPresence[], instances: AgentInstance[]) {
+    const maps = new Map(instances.map((instance) => [instance.id, instance]));
+    const candidates = samples.flatMap((sample) => {
+      const instance = maps.get(sample.instanceId);
+      if (!instance || instance.shopMode === 'independent') return [];
+      return sample.players
+        .filter(({ steamId }) => steamId64.test(steamId))
+        .map((player) => ({ instance, player }));
+    });
+    if (!candidates.length) return;
+    // Bound background RCON work and rotate through the online roster on larger hosts.
+    const start = this.balanceCursor % candidates.length;
+    const selected = [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, 24);
+    this.balanceCursor = start + selected.length;
+    for (let offset = 0; offset < selected.length; offset += 4) {
+      await Promise.allSettled(
+        selected.slice(offset, offset + 4).map(async ({ instance, player }) => {
+          player.balance = parsePoints(
+            await this.send(instance, `GetPlayerPoints ${player.steamId}`, 2000),
+          );
+        }),
+      );
     }
   }
   private async collectCommerce(instances: AgentInstance[]) {

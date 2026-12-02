@@ -3,15 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentManagementTask, Json } from '@ark-control/common';
+import type { AgentManagementTask, Json, PlayerPresence } from '@ark-control/common';
 import { AgentClient } from '@/client';
-import {
-  ManagementRuntime,
-  parseCommerceLine,
-  parsePlayerList,
-  parsePoints,
-  parsePermissionGroups,
-} from './index';
+import { ManagementRuntime, parseCommerceLine, parsePlayerList } from './index';
+import { activePermissionGroups, parsePlayerPermissions, parsePoints } from './arkshop-players';
 import { ManagedFirewall } from './firewall';
 import { databaseSignature, pluginDirectory, publishShop, readShop } from './shop';
 
@@ -78,9 +73,10 @@ describe('ArkShop management execution', () => {
       new Set(),
       async (_instance, command) => {
         commands.push(command);
-        if (command.startsWith('GetPlayerPoints')) return `Player has ${balance} points\n`;
+        if (command.startsWith('GetPlayerPoints'))
+          return `Player has ${balance} points\nServer received, But no response!!`;
         balance += 50;
-        return 'Successfully set points\n';
+        return 'Successfully set points\nServer received, But no response!!';
       },
     );
     const first = await runtime.runTask(task);
@@ -118,6 +114,80 @@ describe('ArkShop management execution', () => {
     expect((await restarted.runTask(task)).status).toBe('uncertain');
     expect(sends).toBe(1);
   });
+  it('keeps a zero balance when the separate Permissions read fails', async () => {
+    const { config, task } = await fixture();
+    task.kind = 'sync';
+    const runtime = new ManagementRuntime(
+      config,
+      new AgentClient(config),
+      new Set(),
+      async (_, command) =>
+        command.startsWith('GetPlayerPoints')
+          ? 'Player has 0 points'
+          : 'Server received, But no response!!',
+    );
+    await expect(runtime.runTask(task)).resolves.toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('Permissions'),
+      result: { balance: 0 },
+    });
+  });
+  it('samples online ArkShop balances without inventing a value on a failed read', async () => {
+    const { config, task } = await fixture();
+    const instance = { ...task.instance, status: 'running' as const };
+    const independent = { ...instance, id: randomUUID(), shopMode: 'independent' as const };
+    const client = new AgentClient(config);
+    let samples: PlayerPresence[] = [];
+    vi.spyOn(client, 'request').mockImplementation(
+      async <T>(path: string, data?: unknown): Promise<T> => {
+        if (path === '/management/presence')
+          samples = (data as { samples: PlayerPresence[] }).samples;
+        return (path === '/management/poll' ? [] : {}) as T;
+      },
+    );
+    const send = vi.fn(async (_instance: unknown, command: string) => {
+      if (command === 'ListPlayers')
+        return '0. Online, 76561198000000001\n1. No balance, 76561198000000002';
+      return command.endsWith('001') ? 'Player has 0 points' : "Couldn't get points amount";
+    });
+    await new ManagementRuntime(config, client, new Set(), send).cycle([instance, independent]);
+    expect(samples.find(({ instanceId }) => instanceId === instance.id)?.players).toEqual([
+      { steamId: '76561198000000001', name: 'Online', balance: 0 },
+      { steamId: '76561198000000002', name: 'No balance' },
+    ]);
+    expect(
+      samples.find(({ instanceId }) => instanceId === independent.id)?.players[0],
+    ).not.toHaveProperty('balance');
+  });
+  it.each([true, false])(
+    'creates a configured VIP group and requires an active readback (%s)',
+    async (confirmed) => {
+      const { config, task } = await fixture();
+      task.kind = 'vip-grant';
+      task.payload = { group: 'Viking', hours: 24 };
+      const send = vi.fn(async (_instance: unknown, command: string) => {
+        if (command === 'Permissions.AddGroup Viking') return 'Successfully added group';
+        if (command === `Permissions.AddTimed ${task.steamId} Viking 24 0`)
+          return 'Successfully added player to timed group.Server received, But no response!!';
+        if (command === `Permissions.PlayerGroups ${task.steamId}`)
+          return confirmed
+            ? 'Default\nViking - Ends in 23 Hrs, 59 Mins\nTribe Permissions: Others'
+            : 'Default\nTribe Permissions: Viking';
+        throw new Error(`unexpected ${command}`);
+      });
+      const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+      const receipt = await runtime.runTask(task);
+      expect(receipt.status).toBe(confirmed ? 'succeeded' : 'uncertain');
+      expect(receipt.result.groups).toEqual(confirmed ? ['Default', 'Viking'] : ['Default']);
+      expect(receipt.result.groupCreated).toBe(true);
+      expect(await runtime.runTask(task)).toEqual(receipt);
+      expect(send.mock.calls.map(([, command]) => command)).toEqual([
+        'Permissions.AddGroup Viking',
+        `Permissions.AddTimed ${task.steamId} Viking 24 0`,
+        `Permissions.PlayerGroups ${task.steamId}`,
+      ]);
+    },
+  );
   it('publishes the hotkey and shop together before reloading a running map', async () => {
     const { config, task, root } = await fixture();
     const arkShopDir = pluginDirectory(root, task.instance.id, 'ArkShop');
@@ -322,6 +392,15 @@ describe('shop publication boundaries', () => {
     );
     expect(first).toBeTruthy();
     expect(first).toBe(
+      databaseSignature({ Database: 'mysql', MysqlHost: 'db.test', MysqlDB: 'ark' }, 'Permissions'),
+    );
+    expect(
+      databaseSignature(
+        { Database: 'sqlite', UseMysql: true, MysqlHost: 'db.test', MysqlDB: 'ark' },
+        'Permissions',
+      ),
+    ).toBeNull();
+    expect(first).toBe(
       databaseSignature(
         { UseMysql: true, MysqlHost: 'db.test', MysqlDB: 'ark', MysqlPass: 'b' },
         'Permissions',
@@ -421,9 +500,14 @@ describe('owned Windows firewall rules', () => {
     expect(cleaned).toBe(0);
   });
   it('reports unsupported Permissions replies instead of displaying a false successful sync', () => {
-    expect(parsePermissionGroups('Groups: Default, VIP')).toContain('VIP');
-    expect(() => parsePermissionGroups('Server received')).toThrow('未返回');
-    expect(() => parsePermissionGroups('Unknown command')).toThrow('未返回');
+    expect(
+      activePermissionGroups(parsePlayerPermissions('Groups: Default, 基础玩家, VIP')),
+    ).toEqual(['Default', '基础玩家', 'VIP']);
+    expect(
+      activePermissionGroups(parsePlayerPermissions('Default\nVIP - Activates in 1 Hrs')),
+    ).toEqual(['Default']);
+    expect(() => parsePlayerPermissions('Server received')).toThrow('未返回');
+    expect(() => parsePlayerPermissions('Unknown command')).toThrow('未返回');
   });
 });
 

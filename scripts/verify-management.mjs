@@ -150,11 +150,16 @@ export async function verifyManagement(context) {
   await waitFor(
     async () =>
       (await scope()).players.some(
-        (player) => player.steamId === steamId && player.onlineMaps.length,
+        (player) =>
+          player.steamId === steamId && player.onlineMaps.length && player.balance === 1000,
       ),
-    '后台自动采样玩家',
+    '后台自动采样玩家和 ArkShop 余额',
     50000,
   );
+  await page.goto(`${apiUrl}/players`);
+  await page.getByRole('combobox', { name: '互通组 / 独立服' }).click();
+  await page.getByRole('option', { name: map.clusterId, exact: true }).click();
+  await page.getByRole('heading', { name: '1000 金币', exact: true }).waitFor();
   const action = async (kind, values = {}) => {
     const jobs = await api(
       '/management/actions',
@@ -202,6 +207,8 @@ export async function verifyManagement(context) {
   assert.equal(grant.id, duplicate.id);
   await finished(grant.id);
   assert.equal((await scope()).players.find((player) => player.steamId === steamId).balance, 1100);
+  await page.getByRole('heading', { name: '1100 金币', exact: true }).waitFor();
+  await page.getByRole('status').filter({ hasText: '调整金币 · 成功' }).waitFor();
   await api('/management/actions', 'POST', { ...coinInput, amount: 101 }, 400);
   const commandLog = join(
     hostRoot,
@@ -219,6 +226,11 @@ export async function verifyManagement(context) {
   await finished((await action('vip-grant', { group: 'VIP', hours: 24 })).id);
   state = await scope();
   assert.equal(state.players.find((player) => player.steamId === steamId).vip[0].group, 'VIP');
+  await finished((await action('vip-grant', { group: 'VIP', hours: 1 })).id);
+  assert.match(
+    await readFile(commandLog, 'utf8'),
+    new RegExp(`Permissions\\.AddTimed ${steamId} VIP 1 0`),
+  );
   await finished((await action('vip-revoke', { group: 'VIP' })).id);
   assert.equal((await scope()).players.find((player) => player.steamId === steamId).vip.length, 0);
   passed('Permissions RCON 适配：限时 VIP 发放和撤销，按互通组保存权益与操作流水');

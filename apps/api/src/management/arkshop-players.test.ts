@@ -57,6 +57,7 @@ describe('ArkShop player task routing', () => {
   it('falls back for offline players and ignores maps outside the allowed targets', () => {
     const presence = [sample(online.id, 61000), sample(first.id, 1000, '76561198000000002')];
     expect(preferredPlayerMap([first, online], presence, steamId, now)).toEqual(first);
+    expect(preferredPlayerMap([first, online], presence, steamId, now, online.id)).toEqual(online);
     expect(preferredPlayerMap([first], [sample(online.id, 1000)], steamId, now)).toEqual(first);
   });
 });

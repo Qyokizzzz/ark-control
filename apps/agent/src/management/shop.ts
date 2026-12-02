@@ -24,7 +24,12 @@ export function databaseSignature(
   hostIdentity?: string,
 ): string | null {
   const mysql = config.Mysql as Record<string, Json> | undefined;
-  const enabled = plugin === 'ArkShop' ? !!mysql?.UseMysql : config.UseMysql === true;
+  const enabled =
+    plugin === 'ArkShop'
+      ? mysql?.UseMysql === true
+      : config.Database === undefined
+        ? config.UseMysql === true
+        : config.Database === 'mysql';
   if (!enabled) return null;
   const source = plugin === 'ArkShop' ? mysql! : config;
   const keys =

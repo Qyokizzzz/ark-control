@@ -232,6 +232,7 @@ export class ManagementService {
               (commerce && ledgerKinds.some((kind) => kind === item.kind)) ||
               (shopRead && ['shop-read', 'shop-publish'].includes(item.kind))),
         )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 100)
         .map((task) => ({
           ...task,
@@ -469,10 +470,9 @@ export class ManagementService {
               throw new BusinessError('PERMANENT_VIP', '此玩家已有永久 VIP，请先核实或撤销。');
             const hours = Math.max(1, input.hours ?? 24);
             const base = Math.max(Date.now(), Date.parse(existing?.expiresAt ?? '') || 0);
-            payload.hours = Math.ceil((base - Date.now()) / 3600000) + hours;
-            payload.expiresAt = new Date(
-              Date.now() + Number(payload.hours) * 3600000,
-            ).toISOString();
+            // Permissions extends an existing timed group by the supplied duration.
+            payload.hours = hours;
+            payload.expiresAt = new Date(base + hours * 3600000).toISOString();
           }
         }
       }
@@ -485,7 +485,13 @@ export class ManagementService {
           running.length > 1 && input.steamId
             ? await this.db.list('player-presence', connection)
             : [];
-        const preferred = preferredPlayerMap(running, presence, input.steamId);
+        const preferred = preferredPlayerMap(
+          running,
+          presence,
+          input.steamId,
+          Date.now(),
+          player?.lastMapId,
+        );
         targets = preferred ? [preferred] : [];
       }
       if (!targets.length)
@@ -920,13 +926,20 @@ export class ManagementService {
     const player = task.steamId
       ? await this.db.get('managed-players', playerKey(task.scopeId, task.steamId), connection)
       : null;
+    const reportedAt = typeof result?.balanceSampledAt === 'string' ? result.balanceSampledAt : '';
+    const balanceUpdatedAt = Number.isFinite(Date.parse(reportedAt))
+      ? reportedAt
+      : next.completedAt;
     if (player && result)
       await this.db.put(
         'managed-players',
         {
           ...player,
-          ...(typeof result.balance === 'number' && Number.isSafeInteger(result.balance)
-            ? { balance: result.balance, balanceUpdatedAt: nowIso() }
+          ...(typeof result.balance === 'number' &&
+          Number.isSafeInteger(result.balance) &&
+          (!player.balanceUpdatedAt ||
+            Date.parse(balanceUpdatedAt) >= Date.parse(player.balanceUpdatedAt))
+            ? { balance: result.balance, balanceUpdatedAt }
             : {}),
           ...(Array.isArray(result.groups)
             ? {
@@ -1056,6 +1069,9 @@ export class ManagementService {
         const prior = await this.db.get('player-presence', sample.instanceId, connection);
         if (prior && prior.sampledAt >= sample.sampledAt) continue;
         const scopeId = playerScope(instance);
+        const storeBalances =
+          sample.players.some((player) => player.balance !== undefined) &&
+          (await this.independent.mode(scopeId, connection)) === 'arkshop';
         for (const observed of sample.players) {
           const player =
             (await this.db.get(
@@ -1082,6 +1098,12 @@ export class ManagementService {
               onlineSeconds: player.onlineSeconds + seconds,
               tribeId: observed.tribeId ?? player.tribeId,
               tribeName: observed.tribeName ?? player.tribeName,
+              ...(storeBalances &&
+              observed.balance !== undefined &&
+              (!player.balanceUpdatedAt ||
+                Date.parse(sample.sampledAt) > Date.parse(player.balanceUpdatedAt))
+                ? { balance: observed.balance, balanceUpdatedAt: sample.sampledAt }
+                : {}),
               addresses:
                 observed.ip && sample.source === 'bridge' && isIP(observed.ip)
                   ? [

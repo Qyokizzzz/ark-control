@@ -45,6 +45,9 @@ const en: Record<string, string> = {
     'Requires ASE ArkApi 3.51+, official ArkShop 3.02+, and the Visual C++ 2022 runtime. Enable the Workshop mod on the target maps.',
   商店界面: 'Shop interface',
   同一互通组共享用户和经济: 'Maps in the same cluster share players and economy',
+  未同步: 'Not synced',
+  '在线玩家的金币会定期从 ArkShop 读取。离线玩家可手动同步余额与权限。':
+    'Online balances refresh from ArkShop. Use Sync balance and permissions to check an offline player.',
   '互通组 / 独立服': 'Cluster / Standalone server',
   商店模式: 'Shop mode',
   '搜索商品名称或 ID': 'Search by product name or ID',

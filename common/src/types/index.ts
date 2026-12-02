@@ -465,7 +465,14 @@ export interface PlayerPresence {
   instanceId: string;
   sampledAt: string;
   source: 'rcon' | 'bridge';
-  players: { steamId: string; name: string; ip?: string; tribeId?: string; tribeName?: string }[];
+  players: {
+    steamId: string;
+    name: string;
+    ip?: string;
+    tribeId?: string;
+    tribeName?: string;
+    balance?: number;
+  }[];
 }
 export interface ManagedPlayer {
   permissionGroups?: string[];

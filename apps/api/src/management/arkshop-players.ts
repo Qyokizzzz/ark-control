@@ -32,6 +32,7 @@ export function preferredPlayerMap(
   presence: PlayerPresence[],
   steamId: string | undefined,
   now = Date.now(),
+  lastMapId?: string | null,
 ): Instance | undefined {
   if (running.length < 2 || !steamId) return running[0];
   const maps = new Map(running.map((instance) => [instance.id, instance]));
@@ -43,5 +44,5 @@ export function preferredPlayerMap(
         sample.players.some((player) => player.steamId === steamId),
     )
     .sort((a, b) => Date.parse(b.sampledAt) - Date.parse(a.sampledAt))[0];
-  return (latest && maps.get(latest.instanceId)) || running[0];
+  return (latest && maps.get(latest.instanceId)) || maps.get(lastMapId ?? '') || running[0];
 }

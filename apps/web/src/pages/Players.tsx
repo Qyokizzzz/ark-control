@@ -402,7 +402,7 @@ export default function Players() {
             {t(
               independentShop
                 ? '金币和 VIP 来自当前互通组的独立商店。已采集的 IP 与玩家绑定的设备会显示在档案中。'
-                : 'IP 与设备标识仅在采集到后显示；设备标识来自玩家同意绑定的客户端，可能被更换。金币为空表示尚未从 ArkShop 读取。',
+                : '在线玩家的金币会定期从 ArkShop 读取。离线玩家可手动同步余额与权限。',
             )}
           </Alert>
           {data?.shopMode === 'arkshop' && !groups.length && (
@@ -420,6 +420,11 @@ export default function Players() {
               {data.players.map((player) => {
                 const ban = data.bans.find(
                   (item) => item.steamId === player.steamId && activeBan(item),
+                );
+                const economyTask = data.tasks.find(
+                  (task) =>
+                    task.steamId === player.steamId &&
+                    ['sync', 'coins', 'vip-grant', 'vip-revoke'].includes(task.kind),
                 );
                 return (
                   <Surface key={player.id}>
@@ -453,7 +458,7 @@ export default function Players() {
                         </Box>
                         <Box sx={{ minWidth: 140 }}>
                           <Typography variant="h4">
-                            {player.balance ?? '—'}{' '}
+                            {player.balance ?? t(data.shopMode === 'arkshop' ? '未同步' : '—')}{' '}
                             <Typography component="span" variant="body2">
                               {t('金币')}
                             </Typography>
@@ -535,6 +540,18 @@ export default function Players() {
                           {t(ban ? '解除封禁' : '封禁用户')}
                         </Button>
                       </Stack>
+                      {economyTask && (
+                        <Typography
+                          role="status"
+                          variant="body2"
+                          color={economyTask.error ? 'error' : 'text.secondary'}
+                          sx={{ mt: 1, overflowWrap: 'anywhere' }}
+                        >
+                          {t(taskLabels[economyTask.kind]!)} · {t(states[economyTask.status]!)} ·{' '}
+                          {formatDate(economyTask.completedAt ?? economyTask.createdAt)}
+                          {economyTask.error && ` · ${economyTask.error}`}
+                        </Typography>
+                      )}
                     </Box>
                   </Surface>
                 );

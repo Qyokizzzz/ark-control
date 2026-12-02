@@ -12,15 +12,34 @@ class FakeArk {
   static int port = 27020;
   static int points = 1000;
   static readonly System.Collections.Generic.HashSet<string> groups = new System.Collections.Generic.HashSet<string> { "Default" };
+  static readonly System.Collections.Generic.Dictionary<string,DateTime> timedGroups = new System.Collections.Generic.Dictionary<string,DateTime>();
   static string Management(string command) {
     lock(gate) {
       File.AppendAllText(Path.Combine(saved,"management-commands.txt"),command + "\n");
       string[] parts=command.Trim().Split(' ');
       if(parts[0]=="GetPlayerPoints")return "Player has " + points + " points\n";
       if(parts[0]=="ChangePoints") { int amount; if(parts.Length<3 || !Int32.TryParse(parts[2],out amount) || points+amount<0)return "Couldn't set points\n"; points+=amount;File.WriteAllText(Path.Combine(saved,"points.txt"),points.ToString());if(File.Exists(Path.Combine(saved,"coins-timeout.txt")))Thread.Sleep(15000);return "Successfully set points\n"; }
-      if(parts[0]=="Permissions.PlayerGroups")return "Groups: " + String.Join(", ",groups);
-      if(parts[0]=="Permissions.AddTimed") {groups.Add(parts[2]);return "Successfully added timed group";}
-      if(parts[0]=="Permissions.RemoveTimed") {groups.Remove(parts[2]);return "Successfully removed timed group";}
+      if (parts[0] == "Permissions.PlayerGroups") {
+        var reply = new StringBuilder("Default");
+        foreach (var membership in timedGroups) {
+          var remaining = membership.Value - DateTime.UtcNow;
+          if (remaining.TotalSeconds > 0)
+            reply.AppendFormat("\n{0} - Ends in {1} Hrs, {2} Mins", membership.Key, (int)remaining.TotalHours, remaining.Minutes);
+        }
+        return reply.ToString();
+      }
+      if (parts[0] == "Permissions.AddGroup")
+        return groups.Add(parts[1]) ? "Successfully added group" : "Group already exists";
+      if (parts[0] == "Permissions.AddTimed") {
+        if (!groups.Contains(parts[2])) return "Group does not exist";
+        DateTime expires;
+        var now = DateTime.UtcNow;
+        if (!timedGroups.TryGetValue(parts[2], out expires) || expires < now) expires = now;
+        timedGroups[parts[2]] = expires.AddHours(Int32.Parse(parts[3]));
+        return "Successfully added player to timed group.";
+      }
+      if (parts[0] == "Permissions.RemoveTimed")
+        return timedGroups.Remove(parts[2]) ? "Successfully aremoved player from timed group." : "Player is not in timed group";
       if(parts[0]=="ArkShop.Reload")return "Successfully reloaded config";
       if(parts[0]=="BanPlayer")return "Successfully banned player";
       if(parts[0]=="UnBanPlayer")return "Successfully unbanned player";
@@ -30,8 +49,13 @@ class FakeArk {
   static readonly object gate = new object();
   static byte[] ReadExact(Stream stream, int count) { var data = new byte[count]; int offset = 0; while(offset < count) { int read = stream.Read(data, offset, count-offset); if(read == 0) throw new EndOfStreamException(); offset += read; } return data; }
   static void Reply(Stream stream, int id, int type, string message) { byte[] body=Encoding.UTF8.GetBytes(message); using(var writer=new BinaryWriter(stream, Encoding.UTF8, true)) { writer.Write(body.Length+10); writer.Write(id); writer.Write(type); writer.Write(body); writer.Write((byte)0); writer.Write((byte)0); writer.Flush(); } }
+  static void ReplyManagement(Stream stream, int id, string command) {
+    Reply(stream, id, 0, Management(command));
+    if (command.StartsWith("GetPlayerPoints ") || command.StartsWith("ChangePoints ") || command.StartsWith("Permissions."))
+      Reply(stream, id, 0, "Server received, But no response!!\n");
+  }
   static void Save() { lock(gate) { Directory.CreateDirectory(Path.Combine(saved,"SavedArks")); File.WriteAllText(Path.Combine(saved,"SavedArks","TheIsland.ark"),"verification-world:"+DateTime.UtcNow.ToString("O")); File.WriteAllText(Path.Combine(saved,"SavedArks","123.arktribe"),"verification-tribe"); string marker=Path.Combine(saved,"emit-final-event.txt"); if(File.Exists(marker)) { Directory.CreateDirectory(Path.Combine(saved,"Logs")); File.WriteAllText(Path.Combine(saved,"Logs","final-tribe.log"),File.ReadAllText(marker)); } } }
-  static void Serve(object value) { using(var client=(TcpClient)value) { try { var stream=client.GetStream(); bool authorized=false; while(true) { int size=BitConverter.ToInt32(ReadExact(stream,4),0); if(size<10 || size>1048576) return; byte[] packet=ReadExact(stream,size); int id=BitConverter.ToInt32(packet,0); int type=BitConverter.ToInt32(packet,4); string text=Encoding.UTF8.GetString(packet,8,size-10); if(type==3) { authorized=text==password; Reply(stream,authorized?id:-1,2,""); } else if(authorized) { if(text.Equals("ListPlayers",StringComparison.OrdinalIgnoreCase)) Reply(stream,id,0,"0. Test Survivor, 76561198000000001"); else if(text.Equals("SaveWorld",StringComparison.OrdinalIgnoreCase)) { Save(); Reply(stream,id,0,"World saved"); } else if(text.Equals("DoExit",StringComparison.OrdinalIgnoreCase)) { Save(); Reply(stream,id,0,"Stopping"); Thread.Sleep(100); Environment.Exit(0); } else Reply(stream,id,0,Management(text)); } } } catch(IOException) {} catch(SocketException) {} } }
+  static void Serve(object value) { using(var client=(TcpClient)value) { try { var stream=client.GetStream(); bool authorized=false; while(true) { int size=BitConverter.ToInt32(ReadExact(stream,4),0); if(size<10 || size>1048576) return; byte[] packet=ReadExact(stream,size); int id=BitConverter.ToInt32(packet,0); int type=BitConverter.ToInt32(packet,4); string text=Encoding.UTF8.GetString(packet,8,size-10); if(type==3) { authorized=text==password; Reply(stream,authorized?id:-1,2,""); } else if(authorized) { if(text.Equals("ListPlayers",StringComparison.OrdinalIgnoreCase)) Reply(stream,id,0,"0. Test Survivor, 76561198000000001"); else if(text.Equals("SaveWorld",StringComparison.OrdinalIgnoreCase)) { Save(); Reply(stream,id,0,"World saved"); } else if(text.Equals("DoExit",StringComparison.OrdinalIgnoreCase)) { Save(); Reply(stream,id,0,"Stopping"); Thread.Sleep(100); Environment.Exit(0); } else ReplyManagement(stream,id,text); } } } catch(IOException) {} catch(SocketException) {} } }
   static void Main() {
     string executable=System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
     string project = Path.Combine(Environment.CurrentDirectory, "..", "..", "..", "ShooterGame", "ShooterGame.uproject");

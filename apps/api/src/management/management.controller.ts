@@ -260,6 +260,7 @@ export class AgentManagementController {
                     ip: z.ipv4().optional(),
                     tribeId: z.string().max(50).optional(),
                     tribeName: z.string().max(150).optional(),
+                    balance: z.number().int().min(0).max(2147483647).optional(),
                   }),
                 )
                 .max(500),
