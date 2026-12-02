@@ -1,0 +1,10 @@
+{
+  "FullName":"Improved Commands",
+  "Description": "",
+  "Version":2.04,
+  "MinApiVersion":3.55,
+  "Dependencies":[
+    "Permissions",
+    "ArkShop"
+  ]
+}
