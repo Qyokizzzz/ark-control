@@ -1,0 +1,8 @@
+ARK Control Windows 主机助手更新
+
+1. 退出当前主机助手。如果配置了自动启动，也在任务计划程序中结束正在运行的助手任务。
+2. 打开现有主机助手目录，把其中的 agent 文件夹改成一个新的备份名称，例如 agent-backup-20261202。
+3. 将本 ZIP 的 agent 文件夹、ArkHostAgent.cmd 和 ArkHostAgent.ps1 解压到现有主机助手目录。
+4. 运行原目录中的 ArkHostAgent.cmd。它会使用已有的 runtime 和接入设置。
+
+如果启动失败，可以恢复备份的 agent 文件夹。首次安装或需要更新 Node.js 时请下载完整包。

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { FocusEvent } from 'react';
 import { Link } from 'react-router';
 import {
@@ -18,6 +18,7 @@ import { CopyIcon, HardDrivesIcon, PlusIcon, PlugsIcon, TrashIcon } from '@phosp
 import { useTranslation } from 'react-i18next';
 import { useUiStore, useWorkspaceStore } from '@/store';
 import { downloadAgent, request } from '@/api';
+import type { AgentPackageKind } from '@/api';
 import { useWorkspaceCan } from '@/store/workspace-selection';
 import {
   Empty,
@@ -42,6 +43,8 @@ export default function Hosts() {
   const canCreate = can('hosts.create');
   const hostTarget = (id: string) => ({ kind: 'host' as const, hostId: id });
   const [create, setCreate] = useState(false);
+  const activeDownload = useRef<AbortController | null>(null);
+  const [transfer, setTransfer] = useState<{ loaded: number; total?: number } | null>(null);
   const [enrollment, setEnrollment] = useState<{
     name: string;
     code: string;
@@ -95,8 +98,55 @@ export default function Hosts() {
     },
     [mutate, notify],
   );
-  const handleDownload = () =>
-    void downloadAgent().catch((error: Error) => notify(error.message, 'error'));
+  const handleDownload = async (kind: AgentPackageKind) => {
+    if (activeDownload.current) return;
+    const controller = new AbortController();
+    activeDownload.current = controller;
+    setTransfer({ loaded: 0 });
+    try {
+      await downloadAgent(
+        kind,
+        ({ loaded, total }) => {
+          if (activeDownload.current === controller && !controller.signal.aborted)
+            setTransfer({ loaded, total });
+        },
+        controller.signal,
+      );
+    } catch (error) {
+      if (!controller.signal.aborted)
+        notify(error instanceof Error ? error.message : t('下载失败。'), 'error');
+    } finally {
+      activeDownload.current = null;
+      setTransfer(null);
+    }
+  };
+  const downloadStatus = transfer && (
+    <Stack direction="row" gap={2} alignItems="center">
+      <Box sx={{ flex: 1 }}>
+        <Typography role="status" variant="body2" color="text.secondary">
+          {transfer.total
+            ? t('已接收 {{loaded}} / {{total}} MB', {
+                loaded: (transfer.loaded / 1024 ** 2).toFixed(1),
+                total: (transfer.total / 1024 ** 2).toFixed(1),
+              })
+            : transfer.loaded
+              ? t('已接收 {{loaded}} MB', { loaded: (transfer.loaded / 1024 ** 2).toFixed(1) })
+              : t('正在请求下载…')}
+        </Typography>
+        <LinearProgress
+          aria-label={t('主机助手下载进度')}
+          variant={transfer.total ? 'determinate' : 'indeterminate'}
+          value={
+            transfer.total ? Math.min(100, (100 * transfer.loaded) / transfer.total) : undefined
+          }
+          sx={{ mt: 1 }}
+        />
+      </Box>
+      <Button size="small" onClick={() => activeDownload.current?.abort()}>
+        {t('取消下载')}
+      </Button>
+    </Stack>
+  );
   const hosts =
     data?.hosts.filter((host) => {
       const target = hostTarget(host.id);
@@ -117,9 +167,22 @@ export default function Hosts() {
           <Stack direction="row" gap={1} flexWrap="wrap">
             {(canCreate ||
               data?.hosts.some((host) => can('hosts.enroll', hostTarget(host.id)))) && (
-              <Button variant="outlined" onClick={handleDownload}>
-                下载 Windows 主机助手
-              </Button>
+              <>
+                <Button
+                  variant="outlined"
+                  disabled={!!transfer}
+                  onClick={() => void handleDownload('update')}
+                >
+                  {t('下载助手更新包')}
+                </Button>
+                <Button
+                  variant="outlined"
+                  disabled={!!transfer}
+                  onClick={() => void handleDownload('full')}
+                >
+                  {t('下载 Windows 完整包')}
+                </Button>
+              </>
             )}
             {canCreate && (
               <Button
@@ -133,6 +196,7 @@ export default function Hosts() {
           </Stack>
         }
       />
+      {downloadStatus && !enrollment && <Box sx={{ mb: 3 }}>{downloadStatus}</Box>}
       {hosts.length ? (
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 3 }}>
           {hosts.map((host) => (
@@ -389,9 +453,25 @@ export default function Hosts() {
                   复制接入码
                 </Button>
               </Stack>
-              <Button onClick={handleDownload} variant="outlined" sx={{ alignSelf: 'start' }}>
-                下载 Windows 主机助手
-              </Button>
+              <Stack direction="row" gap={1} flexWrap="wrap">
+                <Button
+                  onClick={() => void handleDownload('full')}
+                  variant="outlined"
+                  disabled={!!transfer}
+                >
+                  {t('下载 Windows 完整包')}
+                </Button>
+                {enrollment.reconnect && (
+                  <Button
+                    onClick={() => void handleDownload('update')}
+                    variant="outlined"
+                    disabled={!!transfer}
+                  >
+                    {t('下载助手更新包')}
+                  </Button>
+                )}
+              </Stack>
+              {downloadStatus}
             </Stack>
           </DialogContent>
           <DialogActions>

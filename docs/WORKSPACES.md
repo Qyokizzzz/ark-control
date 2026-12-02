@@ -4,7 +4,7 @@
 
 1. 创建一个空的 MySQL 数据库，运行 `pnpm install` 和 `pnpm run setup:prod`。使用 `.env.prod` 的 `DATABASE_NAME` 指向这个数据库。安装向导创建的账号拥有平台审核权限，也拥有自己的工作空间。已有数据的单服主数据库可以留存供原版使用。
 2. 配置 `APP_ORIGIN` 为服主实际打开的公网 HTTPS 地址，配置反向代理，将管理网页和 `/api` 转发到同一个 Nest API。API 默认监听本机，Caddy 示例见 `deploy/Caddyfile.example`。
-3. 执行 `pnpm -r build` 构建管理服务、网页和 Agent，再用 `pnpm start` 启动后台。在装有 Node.js 的 Windows x64 电脑上执行 `pnpm run build:agent-package` 可生成 `artifacts/ArkHostAgent-Windows-x64.zip`。将此安装包放进后台项目的 `artifacts` 目录，或者在 `.env.prod` 中将 `AGENT_WINDOWS_PACKAGE_PATH` 指向它的绝对路径。已有发布包可直接上传。
+3. 执行 `pnpm -r build` 构建管理服务、网页和 Agent，再用 `pnpm start` 启动后台。在装有 Node.js 的 Windows x64 电脑上执行 `pnpm run build:agent-package`，会生成 `artifacts/ArkHostAgent-Windows-x64.zip` 完整包与 `artifacts/ArkHostAgent-Windows-x64-update.zip` 更新包。将两份 ZIP 放进后台项目的 `artifacts` 目录，或者在 `.env.prod` 中让 `AGENT_WINDOWS_PACKAGE_PATH` 指向完整包的绝对路径，并将更新包放在同一目录。已安装的 Windows 主机可按更新包内的说明升级。
 4. 需要好友联机时，在 Windows 上执行 `pnpm run build:connect`。若管理后台在其他系统运行，把 `native/ArkConnect/dist/ArkConnect.exe` 和配套的 `native/ArkConnect/vendor` 部署到后台对应位置或使用 `.env.prod` 设置路径。公网 HTTPS 部署时，好友端通过平台取签名后的地图地址，游戏流量走目标主机的 EasyTier 通道。
 
 ## 服主和协管

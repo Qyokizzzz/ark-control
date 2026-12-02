@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import type { AxiosError, AxiosProgressEvent, InternalAxiosRequestConfig } from 'axios';
 import type { Admin, ApiEnvelope } from '@ark-control/common';
 import { useAuthStore } from '@/store/auth';
 import { useWorkspaceSelection } from '@/store/workspace-selection';
@@ -120,15 +120,24 @@ export async function downloadBackup(id: string) {
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export async function downloadAgent() {
+export type AgentPackageKind = 'full' | 'update';
+export async function downloadAgent(
+  kind: AgentPackageKind,
+  onDownloadProgress: (event: AxiosProgressEvent) => void,
+  signal: AbortSignal,
+) {
   const response = await http.get<Blob>('/agent-package/windows', {
+    params: kind === 'update' ? { variant: 'update' } : undefined,
     responseType: 'blob',
-    timeout: 120000,
+    timeout: 15 * 60 * 1000,
+    onDownloadProgress,
+    signal,
   });
   const url = URL.createObjectURL(response.data);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = 'ArkHostAgent-Windows-x64.zip';
+  anchor.download =
+    kind === 'update' ? 'ArkHostAgent-Windows-x64-update.zip' : 'ArkHostAgent-Windows-x64.zip';
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }

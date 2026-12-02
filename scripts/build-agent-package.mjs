@@ -2,14 +2,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { access, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join, posix, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const agent = join(root, 'apps', 'agent');
-const name = 'ArkHostAgent-Windows-x64.zip';
-const target = resolve(process.argv[2] ?? join(root, 'artifacts', name));
+const target = resolve(process.argv[2] ?? join(root, 'artifacts', 'ArkHostAgent-Windows-x64.zip'));
+const updateTarget = process.argv[3]
+  ? resolve(process.argv[3])
+  : process.argv[2]
+    ? null
+    : join(root, 'artifacts', 'ArkHostAgent-Windows-x64-update.zip');
+if (updateTarget === target) throw new Error('完整包和更新包需要使用不同路径。');
 const fromAgent = createRequire(join(agent, 'package.json'));
 const archiver = fromAgent('archiver');
 if (
@@ -63,36 +68,45 @@ async function collect(manifest, directory, installedAt) {
 await collect(JSON.parse(await readFile(join(agent, 'package.json'), 'utf8')), agent, 'agent');
 const entry = join(agent, 'dist', 'main.js');
 await access(entry);
-await mkdir(dirname(target), { recursive: true });
-const temporary = `${target}.${randomUUID()}.tmp`;
-const stream = createWriteStream(temporary, { flags: 'wx' });
-const zip = archiver('zip', { zlib: { level: 8 } });
-zip.on('warning', (error) => stream.destroy(error));
-zip.on('error', (error) => stream.destroy(error));
-zip.pipe(stream);
-try {
-  zip.file(process.execPath, { name: 'runtime/node.exe' });
-  zip.file(nodeLicense, { name: 'runtime/LICENSE.txt' });
-  zip.file(entry, { name: 'agent/main.cjs' });
-  for (const [location, { path }] of packages) {
-    zip.glob(
-      '**/*',
-      { cwd: path, dot: true, ignore: ['node_modules/**', '**/node_modules/**'] },
-      { prefix: location },
-    );
+const kit = join(root, 'deploy', 'agent-windows');
+const script = await readFile(join(kit, 'ArkHostAgent.ps1'), 'utf8');
+
+async function buildPackage(path, includeRuntime) {
+  await mkdir(dirname(path), { recursive: true });
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  const stream = createWriteStream(temporary, { flags: 'wx' });
+  const zip = archiver('zip', { zlib: { level: 8 } });
+  zip.on('warning', (error) => stream.destroy(error));
+  zip.on('error', (error) => stream.destroy(error));
+  zip.pipe(stream);
+  try {
+    if (includeRuntime) {
+      zip.file(process.execPath, { name: 'runtime/node.exe' });
+      zip.file(nodeLicense, { name: 'runtime/LICENSE.txt' });
+    }
+    zip.file(entry, { name: 'agent/main.cjs' });
+    for (const [location, { path }] of packages) {
+      zip.glob(
+        '**/*',
+        { cwd: path, dot: true, ignore: ['node_modules/**', '**/node_modules/**'] },
+        { prefix: location },
+      );
+    }
+    zip.append('\uFEFF' + script.replace(/^\uFEFF/, ''), { name: 'ArkHostAgent.ps1' });
+    zip.file(join(kit, 'ArkHostAgent.cmd'), { name: 'ArkHostAgent.cmd' });
+    zip.file(join(kit, includeRuntime ? 'README.txt' : 'UPDATE.txt'), { name: 'README.txt' });
+    const completed = finished(stream);
+    await Promise.all([zip.finalize(), completed]);
+    await rename(temporary, path);
+    const digest = createHash('sha256');
+    for await (const chunk of createReadStream(path)) digest.update(chunk);
+    const hash = digest.digest('hex');
+    await writeFile(`${path}.sha256`, `${hash}  ${basename(path)}\n`);
+    console.log(`已生成 ${path}\nSHA-256 ${hash}`);
+  } finally {
+    await rm(temporary, { force: true });
   }
-  const kit = join(root, 'deploy', 'agent-windows');
-  const script = await readFile(join(kit, 'ArkHostAgent.ps1'), 'utf8');
-  zip.append('\uFEFF' + script.replace(/^\uFEFF/, ''), { name: 'ArkHostAgent.ps1' });
-  for (const file of ['ArkHostAgent.cmd', 'README.txt']) zip.file(join(kit, file), { name: file });
-  const completed = finished(stream);
-  await Promise.all([zip.finalize(), completed]);
-  await rename(temporary, target);
-  const digest = createHash('sha256');
-  for await (const chunk of createReadStream(target)) digest.update(chunk);
-  const hash = digest.digest('hex');
-  await writeFile(`${target}.sha256`, `${hash}  ${name}\n`);
-  console.log(`已生成 ${target}\nSHA-256 ${hash}`);
-} finally {
-  await rm(temporary, { force: true });
 }
+
+await buildPackage(target, true);
+if (updateTarget) await buildPackage(updateTarget, false);

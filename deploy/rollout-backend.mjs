@@ -23,6 +23,7 @@ const run = promisify(execFile);
 const releasePattern = /^[a-f0-9]{40}-\d+-\d+$/;
 const app = 'ark-control-api';
 const agentPackageName = 'ArkHostAgent-Windows-x64.zip';
+const agentUpdateName = 'ArkHostAgent-Windows-x64-update.zip';
 const includeApi = process.env.ARK_DEPLOY_API !== 'false';
 const includeAgent = process.env.ARK_DEPLOY_AGENT !== 'false';
 const [directory, id, digest] = process.argv.slice(-3);
@@ -98,7 +99,8 @@ async function deploy(signal) {
     throw new Error('releases 需要是部署目录下的本地目录。');
 
   const entry = (revision) => join(releases, revision, 'apps', 'api', 'dist', 'main.js');
-  const agentPackage = (revision) => join(releases, revision, 'artifacts', agentPackageName);
+  const agentPackage = (revision, name = agentPackageName) =>
+    join(releases, revision, 'artifacts', name);
   const configuredAgentPackage =
     process.env.AGENT_WINDOWS_PACKAGE_PATH ?? env.AGENT_WINDOWS_PACKAGE_PATH;
   const useReleaseAgentPackage =
@@ -191,19 +193,25 @@ async function deploy(signal) {
         throw new Error('上一个版本缺少可复用的主机助手 ZIP，请手动运行 Actions 进行全量部署。');
       await mkdir(join(release, 'artifacts'), { recursive: true });
       await copyFile(agentPackage(previous), agentPackage(id));
+      const previousUpdate = agentPackage(previous, agentUpdateName);
+      if ((await optional(stat(previousUpdate)))?.isFile())
+        await copyFile(previousUpdate, agentPackage(id, agentUpdateName));
     }
-    const [manifest, dependencies, main, windowsAgent] = await Promise.all(
+    const [manifest, dependencies, main, windowsAgent, windowsAgentUpdate] = await Promise.all(
       [
         join(api, 'package.json'),
         join(api, 'node_modules'),
         join(api, 'dist', 'main.js'),
         agentPackage(id),
+        agentPackage(id, agentUpdateName),
       ].map((path) => optional(stat(path))),
     );
     if (!manifest?.isFile() || !dependencies?.isDirectory() || !main?.isFile())
       throw new Error('发布包缺少 API 入口或运行依赖。');
     if (!windowsAgent?.isFile() || windowsAgent.size === 0)
       throw new Error('发布包缺少 Windows 主机助手 ZIP。');
+    if (includeAgent && (!windowsAgentUpdate?.isFile() || windowsAgentUpdate.size === 0))
+      throw new Error('发布包缺少 Windows 主机助手更新 ZIP。');
     await run(process.execPath, ['--check', join(api, 'dist', 'main.js')], { signal });
     const next = join(stage, 'next-release');
     await writeFile(next, `${id}\n`, { mode: 0o600 });

@@ -84,6 +84,8 @@ jobs:
           path: |
             artifacts/ArkHostAgent-Windows-x64.zip
             artifacts/ArkHostAgent-Windows-x64.zip.sha256
+            artifacts/ArkHostAgent-Windows-x64-update.zip
+            artifacts/ArkHostAgent-Windows-x64-update.zip.sha256
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -149,7 +151,8 @@ jobs:
           sections=(apps)
           if [[ "$INCLUDE_AGENT" == true ]]; then
             test -s "$release_dir/artifacts/ArkHostAgent-Windows-x64.zip"
-            (cd "$release_dir/artifacts" && sha256sum --check ArkHostAgent-Windows-x64.zip.sha256)
+            test -s "$release_dir/artifacts/ArkHostAgent-Windows-x64-update.zip"
+            (cd "$release_dir/artifacts" && sha256sum --check ArkHostAgent-Windows-x64.zip.sha256 ArkHostAgent-Windows-x64-update.zip.sha256)
             sections+=(artifacts)
           fi
           pnpm --filter @ark-control/api run typecheck
@@ -215,7 +218,8 @@ jobs:
           if [[ "$ARK_DEPLOY_API" != true ]]; then
             disk_agent="$artifact_dir/agent/artifacts"
             test -s "$disk_agent/ArkHostAgent-Windows-x64.zip"
-            (cd "$disk_agent" && sha256sum --check ArkHostAgent-Windows-x64.zip.sha256)
+            test -s "$disk_agent/ArkHostAgent-Windows-x64-update.zip"
+            (cd "$disk_agent" && sha256sum --check ArkHostAgent-Windows-x64.zip.sha256 ArkHostAgent-Windows-x64-update.zip.sha256)
             mkdir -p "$artifact_dir/release"
             tar -czf "$archive" -C "$artifact_dir/agent" artifacts
           fi
