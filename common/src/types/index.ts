@@ -590,6 +590,7 @@ export interface ManagementState {
   players: ManagedPlayer[];
   dinoGrants?: import('@common/management').DinoGrantView[];
   dinoGrantPluginInstalled?: boolean;
+  materialGrants?: import('@common/management').MaterialGrantView[];
   total: number;
   page: number;
   bans: PlayerBan[];

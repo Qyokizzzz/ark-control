@@ -15,24 +15,21 @@ import {
   createFilterOptions,
 } from '@mui/material';
 import { Link as RouterLink } from 'react-router';
-import { useTranslation } from 'react-i18next';
 import {
-  DINO_DEFAULT_LEVEL_CAP,
-  DINO_GRANT_LEVEL_CAP_MAX,
   DINO_GRANT_STAT_MAX,
   createOperationId,
+  dinoGrantOutcomeLabels,
   dinoGrantSpecies,
-  dinoGrantSpecSchema,
   dinoLevel,
-  dinoPointBudget,
-  dinoStatKeys,
   dinoStatLabels,
+  playerDinoGrantInputSchema,
 } from '@ark-control/common';
-import type { DinoGrantView, DinoStats, ManagedPlayer } from '@ark-control/common';
+import type { DinoStats, ManagedPlayer } from '@ark-control/common';
 import { request } from '@/api';
+import { useGrantInspection } from './useGrantInspection';
 
 type Species = (typeof dinoGrantSpecies)[number];
-const emptyStats: DinoStats = {
+const zero: DinoStats = {
   health: 0,
   stamina: 0,
   oxygen: 0,
@@ -57,42 +54,64 @@ export default function DinoGrantDialog({
   onClose: () => void;
   onQueued: () => void;
 }) {
-  const { t } = useTranslation();
   const [species, setSpecies] = useState<Species | null>(null);
-  const [cap, setCap] = useState(String(DINO_DEFAULT_LEVEL_CAP));
-  const [stats, setStats] = useState<DinoStats>(emptyStats);
+  const [stats, setStats] = useState<DinoStats>(zero);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastRequest = useRef<{ value: string; id: string } | null>(null);
-  const levelCap = Number(cap);
-  const level = dinoLevel(stats);
-  const budget = dinoPointBudget(levelCap);
-  const remaining = budget - level + 1;
-  const validCap =
-    Number.isInteger(levelCap) && levelCap > 0 && levelCap <= DINO_GRANT_LEVEL_CAP_MAX;
-  const spec = dinoGrantSpecSchema.safeParse({ speciesId: species?.id ?? '', levelCap, stats });
-  const invalidStats = species?.stats.some(
-    (key) => !Number.isInteger(stats[key]) || stats[key] < 0 || stats[key] > DINO_GRANT_STAT_MAX,
+  const { scopeId, steamId } = player;
+  const inspection = useGrantInspection(
+    species?.grantable ? { kind: 'dino-info', scopeId, steamId, speciesId: species.id } : null,
+    [...player.onlineMaps].sort().join(',') || player.lastMapId || player.scopeId,
   );
-  const aboveCap = validCap && !invalidStats && level > levelCap;
+  const profile = inspection.value?.profile;
+  const level = profile?.fixedLevel ?? dinoLevel(stats);
+  const budget = profile?.pointBudget ?? 0;
+  const remaining = budget - (dinoLevel(stats) - 1);
+  const invalid =
+    profile &&
+    Object.entries(stats).some(
+      ([stat, value]) =>
+        !Number.isInteger(value) ||
+        value < 0 ||
+        value > DINO_GRANT_STAT_MAX ||
+        (value > 0 && !profile.stats.includes(stat as keyof DinoStats)),
+    );
+  const inspectionError =
+    inspection.error ||
+    (inspection.value?.status === 'failed' &&
+      (inspection.value.outcome === 'level-limit'
+        ? '此地图生效的等级上限不足以发放所选生物。'
+        : dinoGrantOutcomeLabels[inspection.value.outcome as keyof typeof dinoGrantOutcomeLabels]));
+  const target =
+    profile && species && inspection.value
+      ? {
+          speciesId: species.id,
+          stats,
+          scopeId,
+          steamId,
+          inspectionId: inspection.value.id,
+        }
+      : null;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (submitting || !spec.success) return;
+    if (submitting || !target || invalid || remaining < 0) return;
     setSubmitting(true);
     setError(null);
-    const body = { ...spec.data, scopeId: player.scopeId, steamId: player.steamId };
-    const value = JSON.stringify(body);
+    const value = JSON.stringify({ speciesId: target.speciesId, stats, scopeId, steamId });
     if (lastRequest.current?.value !== value)
       lastRequest.current = { value, id: createOperationId() };
     try {
-      await request<DinoGrantView>('/management/dino-grants', 'POST', {
-        ...body,
+      const body = playerDinoGrantInputSchema.parse({
+        ...target,
         idempotencyKey: lastRequest.current.id,
       });
+      await request('/management/dino-grants', 'POST', body);
       onQueued();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t('操作失败。'));
+      if (failure instanceof Error && failure.cause === 'GRANT_PROFILE_EXPIRED') inspection.retry();
+      setError(failure instanceof Error ? failure.message : '发放请求提交失败。');
     } finally {
       setSubmitting(false);
     }
@@ -112,20 +131,20 @@ export default function DinoGrantDialog({
         onSubmit={(event) => void submit(event)}
         sx={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}
       >
-        <DialogTitle id="dino-grant-title">{t('添加恐龙')}</DialogTitle>
+        <DialogTitle id="dino-grant-title">添加恐龙</DialogTitle>
         <DialogContent>
           <Stack gap={2.25} sx={{ pt: 1 }}>
             <Typography variant="body2" color="text.secondary">
-              {player.name} · SteamID {player.steamId}
+              {player.name} · SteamID {steamId}
             </Typography>
             {!installed && (
               <Alert severity="info">
-                {t('请在玩家会进入的地图安装恐龙发放插件。')}{' '}
+                请先为目标地图安装发放插件。{' '}
                 <Link
                   component={RouterLink}
-                  to={'/instances/plugins?scopeId=' + encodeURIComponent(player.scopeId)}
+                  to={'/instances/plugins?scopeId=' + encodeURIComponent(scopeId)}
                 >
-                  {t('服务端插件')}
+                  服务端插件
                 </Link>
               </Alert>
             )}
@@ -134,79 +153,138 @@ export default function DinoGrantDialog({
               options={dinoGrantSpecies}
               filterOptions={filterSpecies}
               getOptionLabel={(option) => option.name}
+              getOptionKey={(option) => option.id}
+              getOptionDisabled={(option) => !option.grantable}
               isOptionEqualToValue={(option, selected) => option.id === selected.id}
               onChange={(_event, option) => {
                 setSpecies(option);
-                setStats(emptyStats);
-                setCap(String(DINO_DEFAULT_LEVEL_CAP));
+                setStats(zero);
+                setError(null);
+              }}
+              renderOption={(props, option) => {
+                const { key, ...attributes } = props;
+                return (
+                  <li key={key} {...attributes}>
+                    <Stack>
+                      {option.name}
+                      {!option.grantable && (
+                        <Typography variant="caption" color="text.secondary">
+                          此变体无法作为普通驯养生物发放
+                        </Typography>
+                      )}
+                    </Stack>
+                  </li>
+                );
               }}
               disabled={submitting}
-              renderInput={(params) => <TextField {...params} label={t('恐龙种类')} />}
+              renderInput={(params) => <TextField {...params} label="恐龙种类" />}
             />
             <TextField
-              type="number"
-              label={t('物种等级上限')}
-              value={cap}
-              onChange={(event) => setCap(event.target.value)}
-              error={!validCap || aboveCap}
-              helperText={t(
-                !validCap
-                  ? '请输入有效的等级上限。'
-                  : aboveCap
-                    ? '生成等级超过所填的物种等级上限。'
-                    : '按目标服填写。高于 500 的等级计入额外属性点。',
-              )}
-              slotProps={{ htmlInput: { min: 1, max: DINO_GRANT_LEVEL_CAP_MAX, step: 1 } }}
-              disabled={!species || submitting}
+              label="物种等级上限"
+              value={profile ? (profile.effectiveCap ?? '地图上限关闭') : ''}
+              disabled
+              helperText={
+                profile
+                  ? (inspection.value?.mapName ?? '目标地图') +
+                    ' · 基础值 ' +
+                    profile.mapCap +
+                    ' · 物种偏移 ' +
+                    profile.speciesOffset +
+                    ' · 预留升级 ' +
+                    profile.reservedLevels +
+                    ' 级'
+                  : inspection.loading
+                    ? '正在读取目标地图的生效配置…'
+                    : '选择物种后读取目标地图的当前上限。'
+              }
             />
-            {!!species && (
+            {profile && (
+              <Button
+                size="small"
+                onClick={() => {
+                  setStats(zero);
+                  inspection.retry();
+                }}
+                sx={{ alignSelf: 'start' }}
+                disabled={submitting}
+              >
+                重新读取等级规则
+              </Button>
+            )}
+            {inspectionError && (
+              <Alert
+                severity="warning"
+                action={
+                  <Button size="small" onClick={inspection.retry}>
+                    重试
+                  </Button>
+                }
+              >
+                {inspectionError}
+              </Alert>
+            )}
+            {profile && (
               <>
-                <Box
-                  sx={{
-                    display: 'grid',
-                    gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
-                    gap: 2,
-                  }}
-                >
-                  {dinoStatKeys
-                    .filter((key) => species.stats.includes(key))
-                    .map((key) => {
-                      const invalid =
-                        !Number.isInteger(stats[key]) ||
-                        stats[key] < 0 ||
-                        stats[key] > DINO_GRANT_STAT_MAX;
-                      return (
-                        <TextField
-                          key={key}
-                          type="number"
-                          label={t(dinoStatLabels[key])}
-                          value={stats[key]}
-                          onChange={(event) => {
-                            const value = Number(event.target.value);
-                            setStats((current) => ({ ...current, [key]: value }));
-                          }}
-                          error={invalid}
-                          helperText={invalid ? t('请输入 0–254 的整数。') : undefined}
-                          slotProps={{ htmlInput: { min: 0, max: DINO_GRANT_STAT_MAX, step: 1 } }}
-                          disabled={submitting}
-                        />
-                      );
-                    })}
-                </Box>
-                <Stack direction="row" flexWrap="wrap" gap={2}>
-                  <Typography color={remaining < 0 ? 'error' : 'text.primary'}>
-                    {t('剩余属性点 {{remaining}} / {{budget}}', {
-                      remaining: validCap && !invalidStats ? remaining : '—',
-                      budget: validCap ? budget : '—',
-                    })}
+                {profile.fixedLevel ? (
+                  <Typography variant="body2">
+                    固定 Lv.{profile.fixedLevel}，使用游戏的默认属性。
                   </Typography>
-                  <Typography color={aboveCap ? 'error' : 'text.primary'}>
-                    {t('生成等级 {{level}}', { level: invalidStats ? '—' : level })}
+                ) : (
+                  <>
+                    <Box
+                      sx={{
+                        display: 'grid',
+                        gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+                        gap: 2,
+                      }}
+                    >
+                      {profile.stats.map((stat) => {
+                        const wrong =
+                          !Number.isInteger(stats[stat]) ||
+                          stats[stat] < 0 ||
+                          stats[stat] > DINO_GRANT_STAT_MAX;
+                        return (
+                          <TextField
+                            key={stat}
+                            type="number"
+                            label={dinoStatLabels[stat]}
+                            value={stats[stat]}
+                            onChange={(event) =>
+                              setStats((current) => ({
+                                ...current,
+                                [stat]: Number(event.target.value),
+                              }))
+                            }
+                            error={wrong}
+                            helperText={wrong ? '请输入 0～254 的整数。' : undefined}
+                            slotProps={{ htmlInput: { min: 0, max: DINO_GRANT_STAT_MAX, step: 1 } }}
+                            disabled={submitting}
+                          />
+                        );
+                      })}
+                    </Box>
+                    <Stack direction="row" flexWrap="wrap" gap={2}>
+                      <Typography color={remaining < 0 ? 'error' : 'text.primary'}>
+                        剩余属性点 {invalid ? '—' : remaining} / {budget}
+                      </Typography>
+                      <Typography>生成等级 {invalid ? '—' : level}</Typography>
+                    </Stack>
+                  </>
+                )}
+                {!player.onlineMaps.length && (
+                  <Typography variant="body2" color="text.secondary">
+                    玩家上线后发放，届时会再次核对实际所在地图的等级规则。
                   </Typography>
-                </Stack>
-                <Typography variant="body2" color="text.secondary">
-                  {t('低温舱会发到玩家背包。玩家离线时，等上线后发放。')}
-                </Typography>
+                )}
+                {profile.mode === 'spawn' ? (
+                  <Alert severity="info">
+                    此物种无法装入低温舱。它会在目标玩家附近生成，请先让玩家留出安全空间。
+                  </Alert>
+                ) : (
+                  <Typography variant="body2" color="text.secondary">
+                    低温舱会发到玩家背包。
+                  </Typography>
+                )}
               </>
             )}
             {error && <Alert severity="error">{error}</Alert>}
@@ -214,10 +292,14 @@ export default function DinoGrantDialog({
         </DialogContent>
         <DialogActions>
           <Button onClick={onClose} disabled={submitting}>
-            {t('取消')}
+            取消
           </Button>
-          <Button type="submit" variant="contained" disabled={!spec.success || submitting}>
-            {t(submitting ? '正在提交…' : '确定')}
+          <Button
+            type="submit"
+            variant="contained"
+            disabled={!target || Boolean(invalid) || remaining < 0 || submitting}
+          >
+            {submitting ? '正在提交…' : '确定'}
           </Button>
         </DialogActions>
       </Box>

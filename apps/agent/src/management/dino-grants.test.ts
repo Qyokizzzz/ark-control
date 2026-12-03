@@ -1,36 +1,34 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { DINO_GRANT_PLUGIN, DINO_GRANT_READY, DINO_GRANT_RCON } from '@ark-control/common';
-import type { AgentInstance, DinoGrantReceipt, DinoGrantTicket } from '@ark-control/common';
+import {
+  DINO_GRANT_PLUGIN,
+  DINO_GRANT_RCON,
+  PLAYER_GRANTS_READY,
+  getMaterialGrantItem,
+} from '@ark-control/common';
+import type { AgentInstance, PlayerGrantReceipt, PlayerGrantTicket } from '@ark-control/common';
+import { atomicJson, inside, readJson } from '@/files';
 import { DinoGrantRuntime } from './dino-grants';
 
 it.runIf(process.platform === 'win32')(
-  'replays the delivery receipt after restarting only the agent',
+  'replays a partial material receipt without regranting items',
   async () => {
-    const root = await mkdtemp(join(tmpdir(), 'ark-dino-grant-'));
+    const root = await mkdtemp(join(tmpdir(), 'ark-player-grant-'));
     const instanceId = randomUUID();
-    const ticket: DinoGrantTicket = {
+    const itemId = 'primalitemresource_thatch';
+    const ticket: PlayerGrantTicket = {
       id: randomUUID(),
       leaseId: randomUUID(),
       instanceId,
-      speciesId: 'bionicstego_character_bp',
+      kind: 'materials',
+      itemIds: [itemId],
+      quantity: 30000,
       steamId: '76561198000000001',
-      levelCap: 500,
       rconPort: 27020,
       rconPassword: 'fixture',
-      stats: {
-        health: 254,
-        weight: 157,
-        stamina: 0,
-        oxygen: 0,
-        food: 0,
-        melee: 0,
-        speed: 0,
-        crafting: 0,
-      },
     };
     const map = {
       id: instanceId,
@@ -42,8 +40,12 @@ it.runIf(process.platform === 'win32')(
         pid: 1,
       },
     } as AgentInstance;
-    const commands: string[] = [];
-    const receipts: DinoGrantReceipt[] = [];
+    const receipt: PlayerGrantReceipt = {
+      leaseId: ticket.leaseId,
+      outcome: 'partial',
+      amounts: [{ id: itemId, delivered: 29900 }],
+    };
+    const receipts: PlayerGrantReceipt[] = [];
     let deliveries = 0;
     let polls = 0;
     let started = false;
@@ -55,26 +57,37 @@ it.runIf(process.platform === 'win32')(
           started = true;
           return { started } as T;
         }
-        receipts.push(payload as DinoGrantReceipt);
+        receipts.push(payload as PlayerGrantReceipt);
         if (receipts.length === 1) throw new Error('connection dropped after delivery');
         return { accepted: true } as T;
       },
     };
     const send = async (
-      _ticket: DinoGrantTicket,
+      _ticket: PlayerGrantTicket,
       command: string,
       accepts: (reply: string) => boolean,
     ) => {
-      commands.push(command);
       if (command === DINO_GRANT_RCON) {
-        expect(accepts(DINO_GRANT_READY)).toBe(true);
-        return DINO_GRANT_READY;
+        expect(accepts(PLAYER_GRANTS_READY)).toBe(true);
+        expect(accepts('ARK_CONTROL_DINO_GRANT_V1')).toBe(false);
+        return PLAYER_GRANTS_READY;
       }
       expect(started).toBe(true);
+      expect(command).toBe(DINO_GRANT_RCON + ' ' + ticket.leaseId);
       expect(accepts('Server received, But no response!!')).toBe(false);
-      expect(accepts(DINO_GRANT_READY + ' ' + randomUUID() + ' delivered')).toBe(false);
+      expect(accepts(PLAYER_GRANTS_READY + ' ' + randomUUID())).toBe(false);
+      const dir = inside(root, 'instances', instanceId, 'ShooterGame', 'Saved', 'ArkControlGrants');
+      const request = await readJson(inside(dir, ticket.leaseId + '.json'), null);
+      expect(request).toMatchObject({
+        kind: 'materials',
+        leaseId: ticket.leaseId,
+        steamId: ticket.steamId,
+        quantity: 30000,
+        items: [{ id: itemId, blueprint: getMaterialGrantItem(itemId)?.blueprint }],
+      });
       deliveries++;
-      const reply = DINO_GRANT_READY + ' ' + ticket.leaseId + ' delivered';
+      await atomicJson(inside(dir, ticket.leaseId + '.receipt.json'), receipt);
+      const reply = PLAYER_GRANTS_READY + ' ' + ticket.leaseId;
       expect(accepts(reply)).toBe(true);
       return reply;
     };
@@ -85,24 +98,9 @@ it.runIf(process.platform === 'win32')(
       ).rejects.toThrow('connection dropped after delivery');
       await new DinoGrantRuntime(root, client, new Set(), send).cycle([map]);
       expect(deliveries).toBe(1);
-      expect(commands[1]?.split(' ').slice(4)).toEqual([
-        '500',
-        '254',
-        '0',
-        '0',
-        '0',
-        '157',
-        '0',
-        '0',
-        '0',
-      ]);
-      expect(receipts).toEqual([
-        { leaseId: ticket.leaseId, outcome: 'delivered' },
-        { leaseId: ticket.leaseId, outcome: 'delivered' },
-      ]);
+      expect(receipts).toEqual([receipt, receipt]);
     } finally {
-      await rm(join(root, 'dino-grant-receipts.json'), { force: true });
-      await rmdir(root);
+      await rm(root, { recursive: true, force: true });
     }
   },
 );

@@ -1,30 +1,35 @@
 #include <API/ARK/Ark.h>
+#include <json.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <numeric>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 namespace {
+namespace fs = std::filesystem;
+using nlohmann::json;
 constexpr char command[] = "ArkControl.GrantDino";
-constexpr char responseTag[] = "ARK_CONTROL_DINO_GRANT_V1";
+constexpr char responseTag[] = "ARK_CONTROL_PLAYER_GRANTS_V2";
 constexpr char cryopodBlueprint[] =
     "Blueprint'/Game/Extinction/CoreBlueprints/Weapons/PrimalItem_WeaponEmptyCryopod.PrimalItem_WeaponEmptyCryopod'";
 
 using namespace EPrimalCharacterStatusValue;
 constexpr std::array grantStats{Health, Stamina, Oxygen, Food, Weight, MeleeDamageMultiplier,
                                 SpeedMultiplier, CraftingSpeedMultiplier};
-
-struct Grant {
-  uint64 steamId{};
-  std::string blueprint;
-  int levelCap{};
-  std::array<int, grantStats.size()> points{};
-};
+constexpr std::array<std::string_view, grantStats.size()> statNames{
+    "health", "stamina", "oxygen", "food", "weight", "melee", "speed", "crafting"};
+using Points = std::array<int, grantStats.size()>;
 
 bool IsUuid(std::string_view text) {
   if (text.size() != 36) return false;
@@ -40,38 +45,24 @@ bool IsUuid(std::string_view text) {
   return true;
 }
 
-template <typename Number>
-bool ParseNumber(std::string_view text, Number& value) {
-  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-  return error == std::errc{} && end == text.data() + text.size();
+bool IsBlueprint(std::string_view path) {
+  return path.starts_with("Blueprint'/Game/") && path.ends_with("'") &&
+         path.find("..") == std::string_view::npos &&
+         path.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.-",
+                                11) == path.size() - 1;
 }
 
-bool ParseGrant(std::istringstream& input, Grant& grant) {
-  std::string steamId;
-  std::string cap;
-  if (!(input >> steamId >> grant.blueprint >> cap)) return false;
-  if (steamId.size() != 17 || !steamId.starts_with("765") || !ParseNumber(steamId, grant.steamId))
-    return false;
-  if (!ParseNumber(cap, grant.levelCap) || grant.levelCap < 1) return false;
-
-  const std::string_view blueprint = grant.blueprint;
-  if (!blueprint.starts_with("Blueprint'/Game/") || !blueprint.ends_with("'") ||
-      blueprint.find("..") != std::string_view::npos ||
-      blueprint.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.-",
-                                  11) != blueprint.size() - 1)
-    return false;
-
-  std::string token;
-  for (int& points : grant.points) {
-    if (!(input >> token) || !ParseNumber(token, points) || points < 0 || points > 254) return false;
-  }
-  return !(input >> token);
+UClass* LoadClass(const std::string& blueprint, UClass* parent) {
+  if (!IsBlueprint(blueprint)) return nullptr;
+  FString path(blueprint.c_str());
+  auto* type = UVictoryCore::BPLoadClass(&path);
+  return type && type->IsChildOf(parent) ? type : nullptr;
 }
 
 bool SetStats(APrimalDinoCharacter& dino, UPrimalCharacterStatusComponent& status,
-              const Grant& grant, int level) {
+              const Points& points, int level) {
   for (size_t index = 0; index < grantStats.size(); ++index) {
-    if (grant.points[index] && status.DontUseValueField()()[grantStats[index]]) return false;
+    if (points[index] && status.DontUseValueField()()[grantStats[index]]) return false;
   }
 
   status.ClearAllLevelUpPoints(false);
@@ -79,13 +70,13 @@ bool SetStats(APrimalDinoCharacter& dino, UPrimalCharacterStatusComponent& statu
   dino.AbsoluteBaseLevelField() = level;
   status.SetBaseLevelNoStatChange(level);
   for (size_t index = 0; index < grantStats.size(); ++index)
-    status.SetLevelUpPoints(grantStats[index], false, grant.points[index]);
+    status.SetLevelUpPoints(grantStats[index], false, points[index]);
   status.RescaleAllStats();
   status.SetAllStatsToMaximumExcluding(Torpidity);
 
   if (status.GetCharacterLevel() != level) return false;
   for (size_t index = 0; index < grantStats.size(); ++index) {
-    if (status.GetLevelUpPoints(grantStats[index], false) != grant.points[index]) return false;
+    if (status.GetLevelUpPoints(grantStats[index], false) != points[index]) return false;
   }
   return true;
 }
@@ -136,52 +127,299 @@ bool FillPod(UPrimalItem& item, APrimalDinoCharacter& dino, UPrimalCharacterStat
   return true;
 }
 
-const char* Deliver(const Grant& grant, UWorld* world, bool& insertionAttempted) {
+struct DinoProfile {
+  int mapCap{};
+  int offset{};
+  int cap{};
+  int speciesMax{};
+  int reserved{};
+  int budget{};
+  int fixed{};
+  std::string mode;
+  std::vector<std::string> stats;
+};
+
+int EffectiveCap(int mapCap, int offset, int speciesMax) {
+  // An unset map cap stays unset. Special creatures can have their own cap.
+  if (mapCap <= 0) return speciesMax;
+  const auto cap = std::clamp(static_cast<long long>(mapCap) + offset, 1LL,
+                              static_cast<long long>(INT_MAX));
+  return static_cast<int>(speciesMax > 0 ? std::min<long long>(cap, speciesMax) : cap);
+}
+
+DinoProfile Profile(const json& request, AShooterGameMode& mode, APrimalDinoCharacter& prototype) {
+  DinoProfile profile;
+  profile.mapCap = std::max(0, mode.DestroyTamesOverLevelClampField());
+  profile.offset = prototype.DestroyTamesOverLevelClampOffsetField();
+  profile.speciesMax = request.at("speciesMax").get<int>();
+  profile.cap = EffectiveCap(profile.mapCap, profile.offset, profile.speciesMax);
+  profile.fixed = request.at("fixedLevel").get<int>();
+  profile.reserved = request.at("reservedLevels").get<int>();
+  profile.mode = request.at("mode").get<std::string>();
+  if (profile.fixed == 0) {
+    auto* status = prototype.MyCharacterStatusComponentField();
+    for (const auto& allowed : request.at("stats")) {
+      const auto name = allowed.get<std::string>();
+      const auto found = std::find(statNames.begin(), statNames.end(), name);
+      if (found == statNames.end()) continue;
+      const auto index = std::distance(statNames.begin(), found);
+      if (!status || !status->DontUseValueField()()[grantStats[index]]) profile.stats.push_back(name);
+    }
+    // A map with the engine cap disabled still defaults to 411 distributable points.
+    profile.budget = std::min(static_cast<int>(profile.stats.size()) * 254,
+        profile.cap ? std::max(0, profile.cap - profile.reserved - 1) : 411);
+  }
+  return profile;
+}
+
+json Dino(const json& request, bool inspection, AShooterPlayerController* player,
+          UWorld& world, AShooterGameMode& mode, bool& attempted) {
+  if (!request.at("grantable").get<bool>()) return {{"outcome", "species-unavailable"}};
+  const auto blueprint = request.at("blueprint").get<std::string>();
+  auto* type = LoadClass(blueprint, APrimalDinoCharacter::GetPrivateStaticClass());
+  auto* prototype = type ? static_cast<APrimalDinoCharacter*>(type->GetDefaultObject(true)) : nullptr;
+  if (!prototype) return {{"outcome", "species-unavailable"}};
+
+  const auto profile = Profile(request, mode, *prototype);
+  if (profile.cap && (profile.fixed ? profile.fixed > profile.cap : profile.cap <= profile.reserved))
+    return {{"outcome", "level-limit"}};
+  if (inspection) {
+    const int maxLevel = profile.fixed > 0 ? profile.fixed : profile.cap;
+    return {{"outcome", "delivered"}, {"profile", {
+      {"mapCap", profile.mapCap}, {"speciesOffset", profile.offset},
+      {"effectiveCap", maxLevel ? json(maxLevel) : json(nullptr)},
+      {"fixedLevel", profile.fixed ? json(profile.fixed) : json(nullptr)},
+      {"reservedLevels", profile.reserved}, {"pointBudget", profile.budget},
+      {"mode", profile.mode}, {"stats", profile.stats},
+    }}};
+  }
+
+  const auto& inputPoints = request.at("points");
+  if (!inputPoints.is_array() || inputPoints.size() != grantStats.size()) return {{"outcome", "stats-rejected"}};
+  Points points{};
+  for (size_t i = 0; i < points.size(); ++i) {
+    if (!inputPoints[i].is_number_integer()) return {{"outcome", "stats-rejected"}};
+    points[i] = inputPoints[i].get<int>();
+    if (points[i] < 0 || points[i] > 254 ||
+        (points[i] && std::find(profile.stats.begin(), profile.stats.end(), statNames[i]) == profile.stats.end()))
+      return {{"outcome", "stats-rejected"}};
+  }
+  const int used = std::accumulate(points.begin(), points.end(), 0);
+  if (used > profile.budget) return {{"outcome", "level-limit"}};
+  if (request.value("expectedMode", std::string("pod")) != profile.mode)
+    return {{"outcome", "species-unavailable"}};
+  const int level = profile.fixed ? profile.fixed : used + 1;
+  const bool pod = profile.mode == "pod";
+  auto* inventory = pod ? player->GetPlayerInventoryComponent() : nullptr;
+  if (pod && !inventory) return {{"outcome", "not-ready"}};
+  if (inventory && inventory->AbsoluteMaxInventoryItemsField() > 0 &&
+      inventory->InventoryItemsField().Num() >= inventory->AbsoluteMaxInventoryItemsField())
+    return {{"outcome", "inventory-full"}};
+
   auto& api = ArkApi::GetApiUtils();
-  auto* gameMode = api.GetShooterGameMode();
-  if (!world || !gameMode || api.GetStatus() != ArkApi::ServerStatus::Ready) return "not-ready";
-
-  const int usedPoints = std::accumulate(grant.points.begin(), grant.points.end(), 0);
-  const int budget = 411 + std::max(0, grant.levelCap - 500);
-  const int level = usedPoints + 1;
-  const int mapCap = gameMode->DestroyTamesOverLevelClampField();
-  if (usedPoints > budget || level > grant.levelCap || (mapCap > 0 && level > mapCap))
-    return "level-limit";
-
-  auto* player = api.FindPlayerFromSteamId(grant.steamId);
-  if (!player) return "offline";
-  auto* character = player->GetPlayerCharacter();
-  if (!character || character->IsDead() || !player->PlayerStateField()) return "not-ready";
-  auto* inventory = player->GetPlayerInventoryComponent();
-  if (!inventory) return "not-ready";
-  const int limit = inventory->AbsoluteMaxInventoryItemsField();
-  if (limit > 0 && inventory->InventoryItemsField().Num() >= limit) return "inventory-full";
-
-  FString blueprint(grant.blueprint.c_str());
-  auto* dinoClass = UVictoryCore::BPLoadClass(&blueprint);
-  if (!dinoClass || !dinoClass->IsChildOf(APrimalDinoCharacter::GetPrivateStaticClass()))
-    return "species-unavailable";
-
-  FString cryopodPath(cryopodBlueprint);
-  auto* cryopodClass = UVictoryCore::BPLoadClass(&cryopodPath);
-  if (!cryopodClass || !cryopodClass->IsChildOf(UPrimalItem::GetPrivateStaticClass()))
-    return "pod-failed";
-  auto* item = UPrimalItem::AddNewItem(cryopodClass, nullptr, false, false, 0, false, 1, false, 0,
-                                       false, nullptr, 0, false, false);
-  if (!item) return "pod-failed";
-
-  // Destroy the temporary actor on every exit. The inventory receives only the serialized creature.
+  // The actor stays temporary until its level, ownership and delivery mode are verified.
   const auto destroy = [](APrimalDinoCharacter* actor) { actor->Destroy(true, false); };
-  const std::unique_ptr<APrimalDinoCharacter, decltype(destroy)> dino(
-      api.SpawnDino(player, blueprint, nullptr, 1, true, false), destroy);
-  if (!dino) return "species-unavailable";
-
+  std::unique_ptr<APrimalDinoCharacter, decltype(destroy)> dino(
+      api.SpawnDino(player, FString(blueprint.c_str()), nullptr, profile.fixed ? level : 1, true, false),
+      destroy);
+  if (!dino || dino->IsDead() || dino->TargetingTeamField() != player->TargetingTeamField())
+    return {{"outcome", "species-unavailable"}};
   auto* status = dino->MyCharacterStatusComponentField();
-  if (!status || !SetStats(*dino, *status, grant, level)) return "stats-rejected";
-  if (!FillPod(*item, *dino, *status, world->TimeSecondsField())) return "pod-failed";
+  if (!status) return {{"outcome", "stats-rejected"}};
+  const int actualCap = EffectiveCap(profile.mapCap, dino->DestroyTamesOverLevelClampOffsetField(), profile.speciesMax);
+  if (actualCap && static_cast<long long>(level) + profile.reserved > actualCap)
+    return {{"outcome", "level-limit"}};
+  if (profile.fixed) {
+    // Let the engine keep its generated stat template, including its fixed-level tame bonuses.
+    if (status->GetCharacterLevel() != level) {
+      status->SetBaseLevelNoStatChange(level);
+      status->RescaleAllStats();
+      status->SetAllStatsToMaximumExcluding(Torpidity);
+    }
+    if (status->GetCharacterLevel() != level) return {{"outcome", "stats-rejected"}};
+  } else if (!SetStats(*dino, *status, points, level)) {
+    return {{"outcome", "stats-rejected"}};
+  }
+  if (!pod) {
+    attempted = true;
+    dino.release();
+    return {{"outcome", "delivered"}, {"mode", "spawn"}};
+  }
 
-  insertionAttempted = true;
-  return inventory->AddItemObject(item) ? "delivered" : "uncertain";
+  if (!dino->CanCryo(player)) return {{"outcome", "pod-failed"}};
+  auto* cryopodClass = LoadClass(cryopodBlueprint, UPrimalItem::GetPrivateStaticClass());
+  if (!cryopodClass) return {{"outcome", "pod-failed"}};
+  auto* item = UPrimalItem::AddNewItem(cryopodClass, nullptr, false, false, 0, false, 1, false, 0,
+                                     false, nullptr, 0, false, false);
+  if (!item || !FillPod(*item, *dino, *status, world.TimeSecondsField()))
+    return {{"outcome", "pod-failed"}};
+
+  attempted = true;
+  return {{"outcome", inventory->AddItemObject(item) ? "delivered" : "uncertain"}, {"mode", "pod"}};
+}
+
+struct Material {
+  std::string id;
+  UClass* type{};
+  int stack{};
+};
+
+using AquaticaItems = std::unordered_map<std::string, UClass*>;
+
+std::string ItemNameKey(std::string_view name) {
+  std::string key;
+  for (unsigned char ch : name) {
+    if (std::isalnum(ch)) key.push_back(static_cast<char>(std::tolower(ch)));
+  }
+  return key;
+}
+
+AquaticaItems IndexAquaticaItems(UPrimalGameData& data) {
+  AquaticaItems index;
+  const auto add = [&index](UClass* type) {
+    if (!type) return;
+    FString path;
+    type->GetPathName(&path, nullptr);
+    if (!path.ToString().starts_with("/Game/Abyss/")) return;
+    auto* item = static_cast<UPrimalItem*>(type->GetDefaultObject(true));
+    if (!item) return;
+    auto key = ItemNameKey(item->DescriptiveNameBaseField().ToString());
+    if (key.empty()) return;
+    const auto [entry, added] = index.emplace(std::move(key), type);
+    if (!added && entry->second != type) entry->second = nullptr;
+  };
+  for (const auto& type : data.MasterItemListField()) add(type.uClass);
+  for (auto* engram : data.EngramBlueprintEntriesField()) {
+    if (engram) add(engram->BluePrintEntryField().uClass);
+  }
+  return index;
+}
+
+Material ResolveMaterial(const json& entry, UWorld& world, UPrimalGameData* data,
+                         const AquaticaItems& aquatica) {
+  Material material;
+  material.id = entry.at("id").get<std::string>();
+  auto* base = UPrimalItem::GetPrivateStaticClass();
+  UClass* type = nullptr;
+  if (entry.at("blueprint").is_string()) type = LoadClass(entry.at("blueprint").get<std::string>(), base);
+  if (!type && entry.contains("assetName")) {
+    const auto name = ItemNameKey(entry.at("assetName").get<std::string>());
+    if (const auto existing = aquatica.find(name); existing != aquatica.end()) type = existing->second;
+  }
+  if (!type || !type->IsChildOf(base)) return material;
+  if (data) {
+    TSubclassOf<UObject> resolved{};
+    UPrimalGameData::GetRemappedClass(&resolved, &data->Remap_ItemsField(), type);
+    UClass* remap = resolved.uClass;
+    if (remap && remap->IsChildOf(base)) type = remap;
+  }
+  auto* item = static_cast<UPrimalItem*>(type->GetDefaultObject(true));
+  if (!item) return material;
+  material.type = type;
+  material.stack = std::max(1, item->GetMaxItemQuantity(&world));
+  return material;
+}
+
+long long ItemCount(UPrimalInventoryComponent& inventory, UClass* type) {
+  long long count = 0;
+  for (auto* item : inventory.InventoryItemsField()) {
+    if (item && item->ClassField() == type && !item->bIsBlueprint()())
+      count += item->GetItemQuantity();
+  }
+  return count;
+}
+
+json Materials(const json& request, bool inspection, AShooterPlayerController* player,
+               UWorld& world, bool& attempted) {
+  const auto& entries = request.at("items");
+  if (!entries.is_array() || entries.empty() || entries.size() > 1000)
+    return {{"outcome", "material-unavailable"}};
+  auto* data = ArkApi::GetApiUtils().GetGameData();
+  const bool needsAquaticaIndex = std::any_of(entries.begin(), entries.end(), [](const json& entry) {
+    return entry.contains("assetName");
+  });
+  const auto aquatica = data && needsAquaticaIndex ? IndexAquaticaItems(*data) : AquaticaItems{};
+  std::vector<Material> materials;
+  materials.reserve(entries.size());
+  for (const auto& entry : entries) materials.push_back(ResolveMaterial(entry, world, data, aquatica));
+  if (inspection) {
+    auto stacks = json::array();
+    for (const auto& material : materials)
+      stacks.push_back({{"id", material.id}, {"stack", material.type ? json(material.stack) : json(nullptr)}});
+    return {{"outcome", "delivered"}, {"stacks", std::move(stacks)}};
+  }
+  const auto quantity = request.at("quantity").get<long long>();
+  if (quantity < 1 || quantity > INT_MAX) return {{"outcome", "material-unavailable"}};
+  auto* inventory = player->GetPlayerInventoryComponent();
+  if (!inventory) return {{"outcome", "not-ready"}};
+  int complete = 0;
+  int received = 0;
+  auto amounts = json::array();
+  for (const auto& material : materials) {
+    int delivered = 0;
+    if (material.type) {
+      const auto before = ItemCount(*inventory, material.type);
+      attempted = true;
+      // Native insertion applies the actual stack rules and stops at the engine inventory limit.
+      // Counting units before and after provides a receipt without testing backpack capacity.
+      inventory->IncrementItemTemplateQuantity(material.type, static_cast<int>(quantity),
+          true, false, nullptr, nullptr, true, false, false, false, true, false, true);
+      delivered = static_cast<int>(
+          std::clamp(ItemCount(*inventory, material.type) - before, 0LL, quantity));
+    }
+    if (delivered == quantity) ++complete;
+    if (delivered > 0) ++received;
+    amounts.push_back({{"id", material.id}, {"delivered", delivered}});
+  }
+  const char* outcome = complete == materials.size() ? "delivered" :
+      received > 0 ? "partial" : attempted ? "no-items-delivered" : "material-unavailable";
+  return {{"outcome", outcome}, {"amounts", std::move(amounts)}};
+}
+
+json Process(const json& request, UWorld* world, bool& attempted) {
+  auto& api = ArkApi::GetApiUtils();
+  auto* mode = api.GetShooterGameMode();
+  if (!world || !mode || api.GetStatus() != ArkApi::ServerStatus::Ready) return {{"outcome", "not-ready"}};
+
+  const auto steam = request.at("steamId").get<std::string>();
+  uint64 steamId{};
+  const auto [end, error] = std::from_chars(steam.data(), steam.data() + steam.size(), steamId);
+  if (steam.size() != 17 || !steam.starts_with("765") || error != std::errc{} ||
+      end != steam.data() + steam.size()) return {{"outcome", "stats-rejected"}};
+  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  if (request.at("expiresAt").get<long long>() <= now) return {{"outcome", "not-ready"}};
+  const auto kind = request.at("kind").get<std::string>();
+  const bool inspection = kind == "dino-info" || kind == "materials-info";
+  AShooterPlayerController* player = nullptr;
+  if (!inspection) {
+    player = api.FindPlayerFromSteamId(steamId);
+    if (!player) return {{"outcome", "offline"}};
+    auto* character = player->GetPlayerCharacter();
+    if (!character || character->IsDead() || !player->PlayerStateField()) return {{"outcome", "not-ready"}};
+  }
+  if (kind == "dino" || kind == "dino-info")
+    return Dino(request, inspection, player, *world, *mode, attempted);
+  if (kind == "materials" || kind == "materials-info")
+    return Materials(request, inspection, player, *world, attempted);
+  return {{"outcome", "stats-rejected"}};
+}
+
+fs::path RequestDirectory() {
+  std::wstring exe(32768, L'\0');
+  const auto copied = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+  if (!copied || copied >= exe.size()) throw std::runtime_error("Cannot resolve ARK executable path");
+  exe.resize(copied);
+  return fs::path(exe).parent_path().parent_path().parent_path() / L"Saved" / L"ArkControlGrants";
+}
+
+bool WriteReceipt(const fs::path& target, const json& receipt) {
+  auto temp = target;
+  temp += L".tmp";
+  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+  out << receipt.dump();
+  out.close();
+  return out && MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH);
 }
 
 void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* world) {
@@ -189,25 +427,44 @@ void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* wor
   std::istringstream input(packet->Body.ToString());
   std::string verb;
   std::string lease;
+  std::string extra;
   input >> verb;
   if (!(input >> lease)) {
     FString reply(responseTag);
     connection->SendMessageW(packet->Id, 0, &reply);
     return;
   }
-  if (!IsUuid(lease)) return;
+  if (!IsUuid(lease) || input >> extra) return;
 
-  Grant grant;
-  bool insertionAttempted = false;
-  const char* outcome;
   try {
-    outcome = ParseGrant(input, grant) ? Deliver(grant, world, insertionAttempted) : "stats-rejected";
+    const auto folder = RequestDirectory();
+    const auto target = folder / (lease + ".receipt.json");
+    if (!fs::exists(target)) {
+      const auto pending = folder / (lease + ".json");
+      const auto working = folder / (lease + ".working");
+      if (!MoveFileExW(pending.c_str(), working.c_str(), MOVEFILE_WRITE_THROUGH)) return;
+      bool attempted = false;
+      json receipt;
+      try {
+        std::ifstream source(working, std::ios::binary);
+        if (!source || fs::file_size(working) > 512 * 1024) throw std::runtime_error("Invalid grant file");
+        const auto request = json::parse(source);
+        if (request.at("leaseId") != lease) throw std::runtime_error("Invalid grant lease");
+        receipt = Process(request, world, attempted);
+      } catch (...) {
+        receipt = {{"outcome", attempted ? "uncertain" : "stats-rejected"}};
+      }
+      receipt["leaseId"] = lease;
+      if (!WriteReceipt(target, receipt)) return;
+      std::error_code ignored;
+      fs::remove(working, ignored);
+    }
+    const auto text = std::string(responseTag) + ' ' + lease;
+    FString reply(text.c_str());
+    connection->SendMessageW(packet->Id, 0, &reply);
   } catch (...) {
-    outcome = insertionAttempted ? "uncertain" : "pod-failed";
+    // The agent records an uncertain result if the authenticated command has no receipt.
   }
-  const std::string replyText = std::string(responseTag) + ' ' + lease + ' ' + outcome;
-  FString reply(replyText.c_str());
-  connection->SendMessageW(packet->Id, 0, &reply);
 }
 } // namespace
 

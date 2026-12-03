@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ShopMode } from '@common/management';
-import { DINO_GRANT_FEATURE, DINO_GRANT_PLUGIN } from '@common/management/dino-grants';
+import { DINO_GRANT_PLUGIN } from '@common/management/dino-grants';
+import { PLAYER_GRANTS_FEATURE } from '@common/management/player-grants';
 import type { Command, GameBranch, PlayerScope } from '@common/types';
 
 export const SERVER_PLUGINS_FEATURE = 'server-plugins-v1';
@@ -59,7 +60,7 @@ export const serverPlugins: Record<
     dll: 'ArkControlShop.dll',
   },
   [DINO_GRANT_PLUGIN]: {
-    name: '恐龙发放插件',
+    name: '恐龙与物资发放插件',
     folder: 'ArkControlDinoGrant',
     dll: 'ArkControlDinoGrant.dll',
   },
@@ -108,7 +109,7 @@ export function pluginName(id: PluginKey) {
 const pluginFeatures: Partial<Record<PluginKey, string>> = {
   'arkshop-ui': ARKSHOP_UI_PLUGIN_FEATURE,
   'improved-commands': IMPROVED_COMMANDS_PLUGIN_FEATURE,
-  [DINO_GRANT_PLUGIN]: DINO_GRANT_FEATURE,
+  [DINO_GRANT_PLUGIN]: PLAYER_GRANTS_FEATURE,
 };
 
 export function unsupportedPlugin(ids: readonly PluginKey[], features: readonly string[] = []) {

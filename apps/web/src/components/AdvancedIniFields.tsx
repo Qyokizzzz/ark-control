@@ -13,7 +13,12 @@ import {
   Typography,
 } from '@mui/material';
 import { CaretDownIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react';
-import { INI_FILES, INI_SECTIONS, isPrivateClusterGameKey } from '@ark-control/common';
+import {
+  INI_FILES,
+  INI_SECTIONS,
+  MAX_TAME_LEVEL_CLAMP,
+  isPrivateClusterGameKey,
+} from '@ark-control/common';
 import type { IniFile, Instance } from '@ark-control/common';
 import { useTranslation } from 'react-i18next';
 import {
@@ -74,6 +79,7 @@ function IniControl({
   const { t } = useTranslation();
   const { key, label, file, section, kind, defaultValue, hint } = option;
   const isSwitch = kind === 'switch';
+  const isTameClamp = key === 'DestroyTamesOverLevelClamp';
   const raw = entries.at(-1)?.value;
   const value =
     basicValue ??
@@ -145,8 +151,16 @@ function IniControl({
             key,
             label,
             kind: kind === 'integer' || kind === 'number' ? 'number' : kind,
-            min: option.min ?? (key === 'LimitTurretsNum' ? 1 : onBasicChange ? 0.1 : undefined),
-            max: key === 'LimitTurretsNum' ? 2147483647 : onBasicChange ? 1000 : undefined,
+            min: isTameClamp
+              ? 0
+              : (option.min ?? (key === 'LimitTurretsNum' ? 1 : onBasicChange ? 0.1 : undefined)),
+            max: isTameClamp
+              ? MAX_TAME_LEVEL_CLAMP
+              : key === 'LimitTurretsNum'
+                ? 2147483647
+                : onBasicChange
+                  ? 1000
+                  : undefined,
             step: kind === 'integer' ? '1' : 'any',
             required: !!onBasicChange,
           }}
@@ -165,6 +179,7 @@ function IniControl({
         {key}
       </Typography>
       <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+        {isTameClamp && t('范围 0～1613，0 表示关闭。') + ' '}
         {hint ? t(hint) + ' ' : ''}
         {t('默认')} {defaultText}
       </Typography>

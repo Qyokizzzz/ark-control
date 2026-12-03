@@ -180,6 +180,8 @@ const serverSections = new Set(
   [INI_SECTIONS.settings, INI_SECTIONS.session, INI_SECTIONS.players].map(lower),
 );
 
+export const MAX_TAME_LEVEL_CLAMP = 1 + 254 * 6 + 88;
+
 export function gameIniIssue(config: GameConfig): string | undefined {
   for (const layer of configuredIni(config, 'settings')) {
     for (const entry of iniEntries('settings', layer)) {
@@ -187,6 +189,20 @@ export function gameIniIssue(config: GameConfig): string | undefined {
         return `「${entry.key}」属于主机助手的保留设置，请在地图端口或主机管理中配置。`;
     }
   }
+  const clamp = iniOptions(config, 'game')
+    .filter(
+      (entry) =>
+        iniAddress(entry.section, entry.key) ===
+        iniAddress(INI_SECTIONS.game, 'DestroyTamesOverLevelClamp'),
+    )
+    .at(-1);
+  if (
+    clamp &&
+    (clamp.modifier || !/^\d+$/.test(clamp.value) || Number(clamp.value) > MAX_TAME_LEVEL_CLAMP)
+  )
+    return (
+      'DestroyTamesOverLevelClamp 需要填写 0～' + MAX_TAME_LEVEL_CLAMP + ' 的整数，0 表示关闭。'
+    );
   const entries = iniOptions(config, 'settings');
   for (const entry of entries) {
     const id = iniAddress(entry.section, entry.key);

@@ -20,13 +20,22 @@ import {
   createOperationId,
   dinoGrantOutcomeLabels,
   getDinoGrantSpecies,
+  getMaterialGrantItem,
+  playerKey,
 } from '@ark-control/common';
-import type { ManagedPlayer, ManagementTask, PlayerBan, LedgerEntry } from '@ark-control/common';
+import type {
+  ManagedPlayer,
+  ManagementTask,
+  PlayerBan,
+  LedgerEntry,
+  MaterialGrantView,
+} from '@ark-control/common';
 import { request } from '@/api';
 import { useManagementStore, useUiStore, useWorkspaceStore } from '@/store';
 import { Empty, FormDialog, PageHeading, Surface, formatDate, ManagementScope } from '@/components';
 import type { Field, FormValues } from '@/components';
 import DinoGrantDialog from '@/components/DinoGrantDialog';
+import MaterialGrantDialog from '@/components/MaterialGrantDialog';
 
 const taskLabels: Record<string, string> = {
   sync: '同步余额与权限',
@@ -48,6 +57,56 @@ const states: Record<string, string> = {
   uncertain: '结果未知',
   cancelled: '已取消',
 };
+function MaterialReceipt({ grant, online }: { grant: MaterialGrantView; online: boolean }) {
+  const { t } = useTranslation();
+  const result =
+    grant.outcome === 'delivered'
+      ? '已发放'
+      : grant.outcome === 'partial'
+        ? '部分物资已发放'
+        : grant.outcome === 'material-unavailable'
+          ? '目标地图没有所选物资'
+          : grant.outcome === 'no-items-delivered'
+            ? '游戏未接收物资'
+            : grant.outcome
+              ? dinoGrantOutcomeLabels[grant.outcome]
+              : grant.status === 'queued' && !online
+                ? '等待玩家上线'
+                : states[grant.status]!;
+  const summary = (
+    <Typography
+      component="span"
+      variant="body2"
+      color={
+        grant.status === 'failed' || grant.status === 'uncertain'
+          ? 'warning.main'
+          : 'text.secondary'
+      }
+    >
+      {t('物资发放')} · {t(result)} · {grant.itemIds.length} 种
+    </Typography>
+  );
+  return grant.amounts?.length ? (
+    <Box component="details" sx={{ mt: 1 }}>
+      <Box component="summary" sx={{ cursor: 'pointer' }}>
+        {summary}
+      </Box>
+      <Box component="ul" sx={{ mt: 0.5, mb: 0 }}>
+        {grant.amounts.map(({ id, delivered }) => (
+          <Typography key={id} component="li" variant="body2">
+            {getMaterialGrantItem(id)?.name ?? id} · {delivered.toLocaleString()} /{' '}
+            {grant.quantity.toLocaleString()}
+          </Typography>
+        ))}
+      </Box>
+    </Box>
+  ) : (
+    <Box role="status" sx={{ mt: 1 }}>
+      {summary}
+    </Box>
+  );
+}
+
 type Dialog = {
   kind: string;
   player?: ManagedPlayer;
@@ -63,12 +122,27 @@ export default function Players() {
   const notify = useUiStore((state) => state.notify);
   const [tab, setTab] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [dinoPlayer, setDinoPlayer] = useState<ManagedPlayer | null>(null);
+  const [dinoTarget, setDinoTarget] = useState<string | null>(null);
+  const [materialTarget, setMaterialTarget] = useState<string | null>(null);
+  const dinoPlayer = data?.players.find(
+    (player) => playerKey(player.scopeId, player.steamId) === dinoTarget,
+  );
+  const materialPlayer = data?.players.find(
+    (player) => playerKey(player.scopeId, player.steamId) === materialTarget,
+  );
   const [exporting, setExporting] = useState(false);
   const independentShop = data?.shopMode === 'independent';
   const latestDinoGrants = new Map(data?.dinoGrants?.map((grant) => [grant.steamId, grant]));
+  const latestMaterialGrants = new Map(
+    data?.materialGrants?.map((grant) => [grant.steamId, grant]),
+  );
+  const materialQueued = () => {
+    setMaterialTarget(null);
+    notify(t('物资发放任务已提交。'));
+    void load();
+  };
   const dinoQueued = () => {
-    setDinoPlayer(null);
+    setDinoTarget(null);
     notify(t('恐龙发放任务已提交。'));
     void load();
   };
@@ -432,6 +506,7 @@ export default function Players() {
             <Stack gap={2}>
               {data.players.map((player) => {
                 const grant = latestDinoGrants.get(player.steamId);
+                const materialGrant = latestMaterialGrants.get(player.steamId);
                 const ban = data.bans.find(
                   (item) => item.steamId === player.steamId && activeBan(item),
                 );
@@ -547,8 +622,21 @@ export default function Players() {
                           {t('备注')}
                         </Button>
                         {data.dinoGrants && (
-                          <Button size="small" onClick={() => setDinoPlayer(player)}>
+                          <Button
+                            size="small"
+                            onClick={() => setDinoTarget(playerKey(player.scopeId, player.steamId))}
+                          >
                             {t('添加恐龙')}
+                          </Button>
+                        )}
+                        {data.materialGrants && (
+                          <Button
+                            size="small"
+                            onClick={() =>
+                              setMaterialTarget(playerKey(player.scopeId, player.steamId))
+                            }
+                          >
+                            {t('添加物资')}
                           </Button>
                         )}
                         <Button
@@ -574,12 +662,20 @@ export default function Players() {
                           {grant.level} ·{' '}
                           {t(
                             grant.outcome
-                              ? dinoGrantOutcomeLabels[grant.outcome]
+                              ? grant.outcome === 'delivered' && grant.mode === 'spawn'
+                                ? '已在玩家附近生成'
+                                : dinoGrantOutcomeLabels[grant.outcome]
                               : grant.status === 'queued' && !player.onlineMaps.length
                                 ? '等待玩家上线'
                                 : states[grant.status]!,
                           )}
                         </Typography>
+                      )}
+                      {materialGrant && (
+                        <MaterialReceipt
+                          grant={materialGrant}
+                          online={!!player.onlineMaps.length}
+                        />
                       )}
                       {economyTask && (
                         <Typography
@@ -754,8 +850,17 @@ export default function Players() {
           key={dinoPlayer.id}
           player={dinoPlayer}
           installed={Boolean(data.dinoGrantPluginInstalled)}
-          onClose={() => setDinoPlayer(null)}
+          onClose={() => setDinoTarget(null)}
           onQueued={dinoQueued}
+        />
+      )}
+      {materialPlayer?.scopeId === scopeId && data?.materialGrants && (
+        <MaterialGrantDialog
+          key={materialPlayer.id}
+          player={materialPlayer}
+          installed={Boolean(data.dinoGrantPluginInstalled)}
+          onClose={() => setMaterialTarget(null)}
+          onQueued={materialQueued}
         />
       )}
       {dialog && (

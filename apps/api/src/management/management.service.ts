@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import {
   DINO_GRANT_PLUGIN,
+  isGrantInspection,
   activeBan,
   activeManagement,
   arkShopUiSnapshotSchema,
@@ -39,7 +40,7 @@ import { ControlService, activeCommand, nowIso } from '@/control';
 import { allowed, gameTarget, requireGameAccess } from '@/workspaces/access';
 import { workspaceContext } from '@/workspaces/context';
 import { IndependentShopService } from './independent-shop.service';
-import { dinoGrantView } from './dino-grants';
+import { dinoGrantView, materialGrantView } from './dino-grants';
 import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './arkshop-players';
 
 export interface ManagementAction {
@@ -125,6 +126,7 @@ export class ManagementService {
     const selected = scope?.id ?? '';
     const target = targets.get(selected);
     const canGrantDino = !!target && allowed('players.dino-grant', target);
+    const canGrantMaterials = !!target && allowed('players.material-grant', target);
     const playerDetails =
       !!target &&
       (allowed('players.read', target) ||
@@ -167,7 +169,7 @@ export class ManagementService {
     const bans = playerDetails ? await this.db.listBy('player-bans', 'scopeId', selected) : [];
     const needle = query.trim().toLowerCase();
     const all = (
-      playerDetails || commerce || canGrantDino
+      playerDetails || commerce || canGrantDino || canGrantMaterials
         ? await this.db.listBy('managed-players', 'scopeId', selected)
         : []
     )
@@ -224,19 +226,31 @@ export class ManagementService {
     const current = Math.max(1, Math.min(page, Math.ceil(all.length / size) || 1));
     const players = all.slice((current - 1) * size, current * size);
     const playerIds = new Set(players.map(({ steamId }) => steamId));
-    const grantViews = canGrantDino ? await this.db.listBy('dino-grants', 'scopeId', selected) : [];
-    const latestGrants = new Map<string, (typeof grantViews)[number]>();
-    for (const grant of grantViews) {
-      if (!playerIds.has(grant.steamId)) continue;
-      const previous = latestGrants.get(grant.steamId);
-      if (!previous || previous.createdAt < grant.createdAt) latestGrants.set(grant.steamId, grant);
+    const grants =
+      canGrantDino || canGrantMaterials
+        ? await this.db.listBy('dino-grants', 'scopeId', selected)
+        : [];
+    const latestDinos = new Map<string, ReturnType<typeof dinoGrantView>>();
+    const latestMaterials = new Map<string, ReturnType<typeof materialGrantView>>();
+    for (const grant of grants) {
+      if (!playerIds.has(grant.steamId) || isGrantInspection(grant)) continue;
+      if (grant.kind === 'materials') {
+        const current = latestMaterials.get(grant.steamId);
+        if (canGrantMaterials && (!current || current.createdAt < grant.createdAt))
+          latestMaterials.set(grant.steamId, materialGrantView(grant));
+      } else {
+        const current = latestDinos.get(grant.steamId);
+        if (canGrantDino && (!current || current.createdAt < grant.createdAt))
+          latestDinos.set(grant.steamId, dinoGrantView(grant));
+      }
     }
     return {
       scopes,
       players,
-      ...(canGrantDino
+      ...(canGrantDino ? { dinoGrants: [...latestDinos.values()] } : {}),
+      ...(canGrantMaterials ? { materialGrants: [...latestMaterials.values()] } : {}),
+      ...(canGrantDino || canGrantMaterials
         ? {
-            dinoGrants: Array.from(latestGrants.values(), (grant) => dinoGrantView(grant)),
             dinoGrantPluginInstalled: instances.some(
               (instance) =>
                 scope?.instanceIds.includes(instance.id) &&

@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { INI_SECTIONS, MAX_TAME_LEVEL_CLAMP, gameIniIssue } from '../game-config';
+import { gameConfigSchema } from '../schemas';
+import { dinoGrantSpecies, dinoLevel, dinoStatsSchema, getDinoGrantSpecies } from './dino-grants';
 import {
-  dinoGrantSpecSchema,
-  dinoLevel,
-  dinoPointBudget,
-  getDinoGrantSpecies,
-} from './dino-grants';
+  PLAYER_INVENTORY_SLOTS,
+  getMaterialGrantItem,
+  materialGrantEstimate,
+  materialGrantInputSchema,
+  materialGrantItems,
+  playerDinoGrantInputSchema,
+} from './player-grants';
 
-const type = 'bionicstego_character_bp';
 const points = {
   health: 254,
   stamina: 0,
@@ -17,52 +21,103 @@ const points = {
   speed: 0,
   crafting: 0,
 };
+const target = {
+  scopeId: 'cluster:fixture',
+  steamId: '76561198000000001',
+  idempotencyKey: '93cc20d6-7fdf-4ba6-8925-55b46dcb6e4e',
+};
 
-describe('Dino grant allocation', () => {
-  it('makes 411 assigned points a level 412 creature at the default cap', () => {
-    expect(dinoPointBudget(500)).toBe(411);
+describe('Player grants', () => {
+  it('requires a map inspection for dino grants and limits individual attribute points', () => {
     expect(dinoLevel(points)).toBe(412);
+    expect(dinoStatsSchema.safeParse({ ...points, health: 255 }).success).toBe(false);
+    const input = { ...target, speciesId: 'bionicstego_character_bp', stats: points };
+    expect(playerDinoGrantInputSchema.safeParse({ ...input, levelCap: 500 }).success).toBe(false);
     expect(
-      dinoGrantSpecSchema.safeParse({ speciesId: type, levelCap: 500, stats: points }).success,
-    ).toBe(true);
-    expect(
-      dinoGrantSpecSchema.safeParse({
-        speciesId: type,
-        levelCap: 500,
-        stats: { ...points, weight: 158 },
-      }).success,
-    ).toBe(false);
-  });
-
-  it('allows one point for every level of extra cap and checks per-stat limits', () => {
-    const expanded = { ...points, weight: 207 };
-    expect(dinoPointBudget(550)).toBe(461);
-    expect(dinoLevel(expanded)).toBe(462);
-    expect(
-      dinoGrantSpecSchema.safeParse({ speciesId: type, levelCap: 550, stats: expanded }).success,
-    ).toBe(true);
-    expect(
-      dinoGrantSpecSchema.safeParse({
-        speciesId: type,
-        levelCap: 550,
-        stats: { ...expanded, health: 255, weight: 206 },
-      }).success,
-    ).toBe(false);
-    expect(
-      dinoGrantSpecSchema.safeParse({ speciesId: type, levelCap: 411, stats: points }).success,
-    ).toBe(false);
-  });
-
-  it('rejects unknown species and points in an unavailable stat', () => {
-    const manta = getDinoGrantSpecies('manta_character_bp')!;
-    expect(manta.stats).not.toContain('oxygen');
-    const aquatic = { ...points, health: 253, oxygen: 1 };
-    expect(
-      dinoGrantSpecSchema.safeParse({ speciesId: manta.id, levelCap: 500, stats: aquatic }).success,
-    ).toBe(false);
-    expect(
-      dinoGrantSpecSchema.safeParse({ speciesId: 'not-a-creature', levelCap: 500, stats: points })
+      playerDinoGrantInputSchema.safeParse({ ...input, inspectionId: target.idempotencyKey })
         .success,
+    ).toBe(true);
+  });
+
+  it('distinguishes fixed-level Titans, Mek and species forbidden in a Cryopod', () => {
+    expect(getDinoGrantSpecies('desertkaiju_character_bp')).toMatchObject({
+      fixedLevel: 2250,
+      reservedLevels: 0,
+      mode: 'spawn',
+      stats: [],
+    });
+    expect(getDinoGrantSpecies('mek_character_bp')).toMatchObject({
+      fixedLevel: 0,
+      speciesMax: 471,
+      reservedLevels: 0,
+      mode: 'pod',
+    });
+    expect(getDinoGrantSpecies('tekstrider_character_bp')).toMatchObject({
+      mode: 'spawn',
+      reservedLevels: 88,
+    });
+    expect(getDinoGrantSpecies('kingkaiju_character_bp_alpha')?.grantable).toBe(false);
+    expect(getDinoGrantSpecies('ocepechelon_character_bp')?.grantable).toBe(true);
+    expect(getDinoGrantSpecies('wyvern_character_bp_water')?.grantable).toBe(true);
+    expect(getDinoGrantSpecies('manta_character_bp')?.stats).not.toContain('oxygen');
+    expect(new Set(dinoGrantSpecies.map(({ id }) => id)).size).toBe(dinoGrantSpecies.length);
+  });
+
+  it('estimates 299 slots and still allows over-budget material quantities', () => {
+    const itemIds = ['primalitemresource_thatch', 'primalitemresource_wood'];
+    const stacks = [
+      { id: itemIds[0]!, stack: 100 },
+      { id: itemIds[1]!, stack: null },
+    ];
+    expect(materialGrantEstimate(stacks, itemIds, 29900)).toEqual({
+      slots: PLAYER_INVENTORY_SLOTS,
+      unknown: 1,
+    });
+    expect(materialGrantEstimate(stacks, itemIds, 29901)).toEqual({
+      slots: PLAYER_INVENTORY_SLOTS + 1,
+      unknown: 1,
+    });
+    expect(
+      materialGrantInputSchema.safeParse({ ...target, itemIds, quantity: 30000 }).success,
+    ).toBe(true);
+    expect(
+      materialGrantInputSchema.safeParse({
+        ...target,
+        itemIds: [itemIds[0], itemIds[0]],
+        quantity: 1,
+      }).success,
     ).toBe(false);
+  });
+
+  it('covers staple resources, major building tiers and Aquatica', () => {
+    for (const id of [
+      'primalitemresource_wood',
+      'primalitemresource_thatch',
+      'primalitemresource_fibers',
+      'primalitemstructure_thatchfloor',
+      'primalitemstructure_woodfloor',
+      'primalitemstructure_stonefloor',
+      'primalitemstructure_metalfloor',
+      'primalitemstructure_tekfloor',
+      'primalitemstructure_turret',
+      'primalitemstructure_heavyturret',
+      'primalitemstructure_turrettek',
+      'aquatica_pearl_foundation',
+      'primalitemresource_aqualyrium',
+    ])
+      expect(getMaterialGrantItem(id), id).toBeDefined();
+    expect(new Set(materialGrantItems.map(({ id }) => id)).size).toBe(materialGrantItems.length);
+  });
+
+  it('accepts a map cap of 0 or 1613 and checks effective hand-written overrides', () => {
+    const config = gameConfigSchema.parse({ sessionName: 'fixture' });
+    const ini = (cap: number) => '[' + INI_SECTIONS.game + ']\nDestroyTamesOverLevelClamp=' + cap;
+    const form = (cap: number) => ({ ...config, advancedIni: { settings: '', game: ini(cap) } });
+    expect(MAX_TAME_LEVEL_CLAMP).toBe(1613);
+    expect(gameIniIssue(form(0))).toBeUndefined();
+    expect(gameIniIssue(form(1613))).toBeUndefined();
+    expect(gameIniIssue(form(1614))).toContain('1613');
+    expect(gameIniIssue({ ...form(1613), extraGameIni: ini(-1) })).toContain('1613');
+    expect(gameIniIssue({ ...form(1614), extraGameIni: ini(500) })).toBeUndefined();
   });
 });

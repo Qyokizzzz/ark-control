@@ -1,0 +1,165 @@
+import { z } from 'zod';
+import {
+  dinoGrantOutcomeSchema,
+  dinoStatsSchema,
+  dinoStatKeys,
+  getDinoGrantSpecies,
+} from './dino-grants';
+import type { DinoGrant } from './dino-grants';
+import { aseMaterialCatalog } from './material-catalog';
+
+export const PLAYER_GRANTS_FEATURE = 'player-grants-v2';
+export const PLAYER_GRANTS_READY = 'ARK_CONTROL_PLAYER_GRANTS_V2';
+export const PLAYER_INVENTORY_SLOTS = 299;
+export const GAME_ITEM_QUANTITY_MAX = 2147483647;
+
+export const materialGrantItems = aseMaterialCatalog.map(
+  ([id, name, blueprint, category, assetName]) => ({
+    assetName,
+    id,
+    name,
+    blueprint,
+    category,
+  }),
+);
+const itemsById = new Map(materialGrantItems.map((item) => [item.id, item]));
+export const getMaterialGrantItem = (id: string) => itemsById.get(id);
+
+const slug = z.string().min(1).max(180);
+const steamId = z.string().regex(/^765\d{14}$/);
+const target = z.object({ scopeId: z.string().min(1).max(112), steamId });
+const itemIds = z
+  .array(slug)
+  .min(1)
+  .max(aseMaterialCatalog.length)
+  .refine(
+    (ids) => new Set(ids).size === ids.length && ids.every((id) => itemsById.has(id)),
+    '请从列表中选择不同的物资。',
+  );
+const speciesId = slug.refine((id) => Boolean(getDinoGrantSpecies(id)), '请选择 ASE 生物。');
+const quantity = z.number().int().min(1).max(GAME_ITEM_QUANTITY_MAX);
+const grantId = z.object({ idempotencyKey: z.uuid() });
+
+export const playerDinoGrantInputSchema = target.extend(grantId.shape).extend({
+  speciesId,
+  stats: dinoStatsSchema,
+  inspectionId: z.uuid(),
+});
+export const materialGrantInputSchema = target.extend(grantId.shape).extend({ itemIds, quantity });
+export type PlayerDinoGrantInput = z.infer<typeof playerDinoGrantInputSchema>;
+export type MaterialGrantInput = z.infer<typeof materialGrantInputSchema>;
+
+export const grantInspectionInputSchema = z.discriminatedUnion('kind', [
+  target.extend({ kind: z.literal('dino-info'), speciesId }),
+  target.extend({ kind: z.literal('materials-info'), itemIds }),
+]);
+export type GrantInspectionInput = z.infer<typeof grantInspectionInputSchema>;
+
+const dinoMode = z.enum(['pod', 'spawn']);
+export const dinoGrantProfileSchema = z.object({
+  mapCap: z.number().int().nonnegative(),
+  speciesOffset: z.number().int(),
+  effectiveCap: z.number().int().positive().nullable(),
+  reservedLevels: z.number().int().nonnegative(),
+  pointBudget: z.number().int().nonnegative(),
+  fixedLevel: z.number().int().positive().nullable(),
+  mode: dinoMode,
+  stats: z.array(z.enum(dinoStatKeys)).max(dinoStatKeys.length),
+});
+export type DinoGrantProfile = z.infer<typeof dinoGrantProfileSchema>;
+export const materialStacksSchema = z.array(z.object({ id: slug, stack: quantity.nullable() }));
+export type MaterialStacks = z.infer<typeof materialStacksSchema>;
+const materialAmountsSchema = z.array(
+  z.object({
+    id: slug,
+    delivered: z.number().int().min(0).max(GAME_ITEM_QUANTITY_MAX),
+  }),
+);
+const grantsOutcomeSchema = z.union([
+  dinoGrantOutcomeSchema,
+  z.enum(['partial', 'material-unavailable', 'no-items-delivered']),
+]);
+export const playerGrantReceiptSchema = z.object({
+  leaseId: z.uuid(),
+  outcome: grantsOutcomeSchema,
+  profile: dinoGrantProfileSchema.optional(),
+  stacks: materialStacksSchema.optional(),
+  amounts: materialAmountsSchema.optional(),
+  mode: dinoMode.optional(),
+});
+export type PlayerGrantReceipt = z.infer<typeof playerGrantReceiptSchema>;
+export type PlayerGrantOutcome = PlayerGrantReceipt['outcome'];
+
+type Job = Omit<
+  DinoGrant,
+  'speciesId' | 'level' | 'stats' | 'mode' | 'levelCap' | 'outcome' | 'kind'
+>;
+export interface MaterialGrant extends Job {
+  kind: 'materials';
+  itemIds: string[];
+  quantity: number;
+  outcome: PlayerGrantOutcome | null;
+  amounts?: PlayerGrantReceipt['amounts'];
+}
+export type MaterialGrantView = Pick<
+  MaterialGrant,
+  | 'id'
+  | 'steamId'
+  | 'itemIds'
+  | 'quantity'
+  | 'outcome'
+  | 'amounts'
+  | 'status'
+  | 'createdAt'
+  | 'updatedAt'
+>;
+export type GrantInspection = Job &
+  GrantInspectionInput & {
+    expiresAt: string;
+    targetMapId: string;
+    mapName: string;
+    outcome: PlayerGrantOutcome | null;
+    profile?: DinoGrantProfile;
+    stacks?: MaterialStacks;
+  };
+export type PlayerGrantJob = DinoGrant | MaterialGrant | GrantInspection;
+export function isGrantInspection(job: PlayerGrantJob): job is GrantInspection {
+  return job.kind === 'dino-info' || job.kind === 'materials-info';
+}
+export type GrantInspectionView = Pick<
+  GrantInspection,
+  'id' | 'instanceId' | 'mapName' | 'status' | 'outcome' | 'profile' | 'stacks'
+>;
+
+const ticket = z.object({
+  id: z.uuid(),
+  leaseId: z.uuid(),
+  steamId,
+  instanceId: z.uuid(),
+  rconPort: z.number().int().min(1).max(65535),
+  rconPassword: z.string(),
+});
+export const playerGrantTicketSchema = z.discriminatedUnion('kind', [
+  ticket.extend({
+    kind: z.literal('dino'),
+    speciesId,
+    stats: dinoStatsSchema,
+    mode: dinoMode.optional(),
+  }),
+  ticket.extend({ kind: z.literal('materials'), itemIds, quantity }),
+  ticket.extend({ kind: z.literal('dino-info'), speciesId }),
+  ticket.extend({ kind: z.literal('materials-info'), itemIds }),
+]);
+export type PlayerGrantTicket = z.infer<typeof playerGrantTicketSchema>;
+
+export function materialGrantEstimate(stacks: MaterialStacks, ids: string[], amount: number) {
+  const byId = new Map(stacks.map(({ id, stack }) => [id, stack]));
+  let slots = 0;
+  let unknown = 0;
+  for (const id of ids) {
+    const stack = byId.get(id);
+    if (stack) slots += Math.ceil(amount / stack);
+    else unknown++;
+  }
+  return { slots, unknown };
+}
