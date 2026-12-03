@@ -1,0 +1,7 @@
+{
+  "FullName": "Ark Control Cryo Cooldown",
+  "Description": "Shortens the vanilla ASE player Cryopod cooldown shown on the HUD.",
+  "Version": 1,
+  "MinApiVersion": 3.55,
+  "Dependencies": []
+}
