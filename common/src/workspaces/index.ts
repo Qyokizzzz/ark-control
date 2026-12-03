@@ -46,7 +46,7 @@ export const workspacePermissions = [
   ['maps.ban', '通过地图封禁和解封玩家', 'map'],
   ['branches.read', '查看互通组分支更新', 'game'],
   ['hosts.connections', '允许主机承载好友联机控制入口', 'host'],
-  ['plugins.install', '安装服务端插件', 'map'],
+  ['plugins.install', '管理服务端插件', 'map'],
   ['clusters.admin-password', '设置互通组游戏管理员密码', 'cluster'],
   ['players.dino-grant', '向玩家发放低温舱恐龙', 'game'],
 ] as const;
@@ -170,6 +170,7 @@ export const commandPermission = {
   'mods-update': 'maps.update',
   'sync-config': 'maps.configure',
   'install-plugins': 'plugins.install',
+  'uninstall-plugin': 'plugins.install',
 } as const satisfies Record<import('@common/types').Command['kind'], WorkspacePermission>;
 export const managementPermission = {
   sync: 'commerce.write',

@@ -2,6 +2,22 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const en: Record<string, string> = {
+  管理服务端插件: 'Manage server plugins',
+  卸载插件: 'Uninstall plugin',
+  卸载地图插件: 'Uninstall map plugin',
+  卸载服务端插件: 'Uninstall server plugin',
+  '请选择要卸载的插件。': 'Choose a plugin to uninstall.',
+  '只卸载「{{map}}」上的插件，原文件和配置会备份在游戏主机。':
+    'Uninstall from {{map}} only. Plugin files and configuration are backed up on the game host.',
+  '已提交「{{map}}」的插件卸载任务。': 'Plugin uninstall queued for {{map}}.',
+  '已选 {{count}} 个安装包': '{{count}} packages selected',
+  '勾选要安装的插件和目标地图。': 'Select the plugins and target maps.',
+  这张地图已安装所选插件: 'This map already has the selected plugins.',
+  '选中的安装包存在循环依赖。': 'The selected packages have circular dependencies.',
+  '已安装，初始化失败': 'Installed, initialization failed',
+  '更新主机助手后可卸载插件。': 'Update the host agent to uninstall plugins.',
+  '为 Windows ASE 地图安装或卸载插件，并查看每张地图的加载状态。':
+    'Install or uninstall Windows ASE plugins and check their status on each map.',
   添加恐龙: 'Add creature',
   恐龙种类: 'Creature species',
   物种等级上限: 'Species level cap',

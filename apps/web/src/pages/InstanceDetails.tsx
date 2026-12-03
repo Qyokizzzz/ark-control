@@ -549,6 +549,7 @@ export default function InstanceDetails() {
                             {
                               'sync-config': '同步游戏配置',
                               'install-plugins': '安装服务端插件',
+                              'uninstall-plugin': '卸载服务端插件',
                             } as Record<string, string>
                           )[command.kind] ?? command.kind,
                         )}

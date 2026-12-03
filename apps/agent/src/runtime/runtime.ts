@@ -28,8 +28,11 @@ import { prepareWorkshopMods } from '@/runtime/workshop';
 import {
   STARTUP_TIMEOUT_MS,
   StartupLogReader,
+  findArkApiStartupLog,
+  improvedCommandsFailure,
   redactStartupText,
   startupLogPaths,
+  startupExitMessage,
 } from '@/runtime/startup';
 
 interface ProcessState {
@@ -90,9 +93,19 @@ export class GameRuntime {
     const pid = this.state[instance.id]?.pid;
     return !!pid && (await processMatches(pid, serverExecutable(this.config.root, instance.id)));
   }
-  private async startupLogs(instance: AgentInstance) {
-    const progress = this.state[instance.id]?.startup;
+  private async startupLogs(instance: AgentInstance, final = false) {
+    const state = this.state[instance.id];
+    const progress = state?.startup;
     if (!progress) return;
+    if (state.pid && progress.logPaths.length < 4) {
+      const log = await findArkApiStartupLog(
+        this.config.root,
+        instance.id,
+        state.pid,
+        progress.startedAt,
+      ).catch(() => null);
+      if (log && !progress.logPaths.includes(log)) progress.logPaths.push(log);
+    }
     let reader = this.startupReaders.get(instance.id);
     if (!reader) {
       reader = new StartupLogReader(progress.logPaths, [
@@ -101,10 +114,12 @@ export class GameRuntime {
       ]);
       this.startupReaders.set(instance.id, reader);
     }
-    const lines = await reader.collect().catch(() => []);
+    const lines = await reader.collect(final).catch(() => []);
     if (lines.length) {
       progress.logs = [...progress.logs, ...lines].slice(-10);
       progress.logUpdatedAt = new Date().toISOString();
+      const failure = improvedCommandsFailure(lines);
+      if (failure) progress.improvedCommandsError = failure;
       for (const line of lines) this.log(instance.id, line);
     }
   }
@@ -115,6 +130,7 @@ export class GameRuntime {
     try {
       if (instance.credentialError) throw new Error(instance.credentialError);
       await rcon(instance.rconPort, instance.rconPassword, 'ListPlayers', 3000);
+      await this.startupLogs(instance);
       progress.stage = 'ready';
       progress.rconReady = true;
       state.verifiedClusterAdminRevision = instance.clusterAdminRevision;
@@ -167,9 +183,13 @@ export class GameRuntime {
         await this.persist();
       }
       if (!alive && process?.starting && !this.starting.has(instance.id)) {
-        await this.startupLogs(instance);
+        await this.startupLogs(instance, true);
         process.starting = false;
-        process.lastError = '游戏在启动期间退出，请检查启动日志。';
+        process.lastError = startupExitMessage(
+          process.startup?.logs ?? [],
+          '',
+          process.startup?.improvedCommandsError,
+        );
         if (process.startup) {
           process.startup.stage = 'failed';
           process.startup.message = process.lastError;
@@ -213,7 +233,14 @@ export class GameRuntime {
           (!alive && process?.pid ? '游戏进程已退出，请查看运行日志。' : null),
         startup: process?.startup ?? null,
         verifiedClusterAdminRevision: alive ? process?.verifiedClusterAdminRevision : undefined,
-        plugins: installation.installed ? this.plugins.current(instance.id) : undefined,
+        plugins: installation.installed
+          ? this.plugins.current(
+              instance.id,
+              alive && status === 'running' && process?.startup?.rconReady !== false
+                ? (process?.pid ?? null)
+                : null,
+            )
+          : undefined,
       });
     }
     this.plugins.refresh(reports);
@@ -322,12 +349,8 @@ export class GameRuntime {
       closeSync(outputFile);
     }
     let spawnError: Error | undefined;
-    let exitDescription = '';
     child.on('error', (error) => {
       spawnError = error;
-    });
-    child.on('exit', (code, signal) => {
-      exitDescription = code === null ? `（信号 ${signal ?? '未知'}）` : `（退出码 ${code}）`;
     });
     await delay(300);
     if (spawnError || !child.pid) throw new Error(spawnError?.message ?? '地图进程创建失败。');
@@ -340,14 +363,24 @@ export class GameRuntime {
     await this.persist();
     child.unref();
     const deadline = Date.parse(startedAt) + STARTUP_TIMEOUT_MS;
+    const exited = () =>
+      child.exitCode !== null || child.signalCode !== null || !pidInUse(child.pid!);
+    const startupExit = async () => {
+      await this.startupLogs(instance, true);
+      const exit =
+        child.exitCode !== null
+          ? `（退出码 ${child.exitCode}）`
+          : child.signalCode
+            ? `（信号 ${child.signalCode}）`
+            : '';
+      return new Error(startupExitMessage(progress.logs, exit, progress.improvedCommandsError));
+    };
     while (Date.now() < deadline) {
       signal.throwIfAborted();
-      if (!(await this.alive(instance))) {
-        await this.startupLogs(instance);
-        throw new Error(`游戏在启动期间退出${exitDescription}，请检查运行库、模组和启动日志。`);
-      }
+      if (exited()) throw await startupExit();
       const ready = await this.checkStartup(instance);
       signal.throwIfAborted();
+      if (exited()) throw await startupExit();
       if (ready) {
         report(progress.message);
         await this.persist();
@@ -471,15 +504,27 @@ export class GameRuntime {
           'delete',
           'sync-config',
           'install-plugins',
+          'uninstall-plugin',
         ].includes(command.kind)
       )
         throw new Error('此地图的服务端文件正在操作，请等待文件任务完成。');
       if (
         instance.credentialError &&
-        !['install', 'install-plugins', 'stop', 'force-stop', 'delete'].includes(command.kind)
+        ![
+          'install',
+          'install-plugins',
+          'uninstall-plugin',
+          'stop',
+          'force-stop',
+          'delete',
+        ].includes(command.kind)
       )
         throw new Error(instance.credentialError);
       switch (command.kind) {
+        case 'uninstall-plugin': {
+          if (await this.alive(instance)) throw new Error('请先停止地图。');
+          return await this.plugins.uninstall(command, signal, output);
+        }
         case 'install-plugins': {
           if (await this.alive(instance)) throw new Error('请先停止地图。');
           const installed = this.files
@@ -682,7 +727,8 @@ export class GameRuntime {
       }
     } catch (error) {
       // A failed INI write is a task failure, independent of the game process lifecycle.
-      if (['sync-config', 'install-plugins'].includes(command.kind)) throw error;
+      if (['sync-config', 'install-plugins', 'uninstall-plugin'].includes(command.kind))
+        throw error;
       const message = redactText(error instanceof Error ? error.message : '任务执行失败。', [
         instance.rconPassword,
         instance.config.serverPassword,

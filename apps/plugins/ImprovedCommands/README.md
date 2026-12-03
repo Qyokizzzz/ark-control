@@ -40,6 +40,8 @@ Compress-Archive -Path apps/plugins/ImprovedCommands/build/package/ImprovedComma
 
 在后台打开「服务端插件」，点击「上传插件包」。选择 ImprovedCommands 和目标地图的游戏分支，上传生成的 ZIP。选择已停止的地图并提交安装，主机助手会把插件写入地图的 `ShooterGame\Binaries\Win64\ArkApi\Plugins`。启动地图后可在同一页查看加载状态。
 
+更换已有安装时，先停止目标地图，在该地图旁点击「卸载插件」并选择 ImprovedCommands。原文件和配置会保存在这张地图的 `Win64\ArkControlPluginBackups`。再勾选新版安装包并安装到这张地图。初始化失败会记录在启动日志，插件的指令保持停用。
+
 ## Upstream documentation
 
 ## Contributions

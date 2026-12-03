@@ -73,6 +73,7 @@ export interface StartupProgress {
   rconReady: boolean;
   lastRconError: string | null;
   logUpdatedAt: string | null;
+  improvedCommandsError?: string;
   logPaths: string[];
   logs: string[];
 }
@@ -191,7 +192,7 @@ export interface Command {
   hostId: string;
   instanceId: string;
   clusterId?: string;
-  kind: CommandKind | 'sync-config' | 'install-plugins';
+  kind: CommandKind | 'sync-config' | 'install-plugins' | 'uninstall-plugin';
   payload: Record<string, Json>;
   status:
     | 'waiting-agent'

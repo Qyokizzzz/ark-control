@@ -5,6 +5,7 @@ import type { Command, GameBranch, PlayerScope } from '@common/types';
 
 export const SERVER_PLUGINS_FEATURE = 'server-plugins-v1';
 export const SERVER_PLUGIN_LIBRARY_FEATURE = 'server-plugin-library-v1';
+export const SERVER_PLUGIN_MANAGEMENT_FEATURE = 'server-plugin-management-v2';
 export const ARKSHOP_UI_PLUGIN_FEATURE = 'arkshop-ui-plugin-v1';
 export const IMPROVED_COMMANDS_PLUGIN_FEATURE = 'improved-commands-plugin-v1';
 export const ARKSHOP_UI_WORKSHOP_ID = '2693727499';
@@ -133,6 +134,21 @@ export function defaultPluginDependencies(id: PluginKey): PluginKey[] {
   return preset.success ? requiredPlugins([preset.data]).filter((item) => item !== id) : ['arkapi'];
 }
 
+export function pluginManifestDependencies(id: PluginKey, declared: unknown): PluginKey[] {
+  const dependencies = new Set(defaultPluginDependencies(id));
+  if (declared === undefined) return [...dependencies];
+  if (!Array.isArray(declared) || declared.length > PLUGIN_REPORT_LIMIT)
+    throw new Error('PluginInfo.json 中的 Dependencies 需为插件名称数组。');
+  for (const name of declared) {
+    const folder = typeof name === 'string' ? name.trim() : '';
+    const key = folder.toLowerCase() === 'arkapi' ? 'arkapi' : pluginKeyFromFolder(folder);
+    if (!key || key === id) throw new Error('PluginInfo.json 包含无效的插件依赖。');
+    dependencies.add(key);
+  }
+  if (dependencies.size > PLUGIN_REPORT_LIMIT) throw new Error('声明了过多的插件依赖。');
+  return [...dependencies];
+}
+
 type PluginEntry = { id: PluginKey; folder: string; marker: string; manifest?: string };
 
 export function pluginEntryPoint(
@@ -210,18 +226,68 @@ export type PluginPackage = {
 };
 
 const pluginIdsSchema = z.array(pluginIdSchema).min(1).max(pluginIdSchema.options.length);
+const pluginPackageTargetSchema = z.object({
+  pluginId: pluginKeySchema,
+  branch: pluginBranchSchema,
+});
 const installTargetSchema = z.object({
   scopeId: z.string().min(1).max(112),
   mapIds: z.array(z.uuid()).min(1).max(200),
   idempotencyKey: z.uuid(),
 });
 export const pluginInstallSchema = z.union([
+  installTargetSchema.extend({ package: pluginPackageTargetSchema }),
   installTargetSchema.extend({
-    package: z.object({ pluginId: pluginKeySchema, branch: pluginBranchSchema }),
+    packages: z.array(pluginPackageTargetSchema).min(1).max(PLUGIN_REPORT_LIMIT),
   }),
   installTargetSchema.extend({ pluginIds: pluginIdsSchema }),
 ]);
 export type PluginInstallRequest = z.infer<typeof pluginInstallSchema>;
+export type PluginPackageTarget = z.infer<typeof pluginPackageTargetSchema>;
+
+export const pluginUninstallPlanSchema = pluginPackageTargetSchema;
+export type PluginUninstallPlan = PluginPackageTarget;
+export const pluginUninstallSchema = z.object({
+  scopeId: installTargetSchema.shape.scopeId,
+  mapId: z.uuid(),
+  pluginId: pluginKeySchema,
+  idempotencyKey: z.uuid(),
+});
+export type PluginUninstallRequest = z.infer<typeof pluginUninstallSchema>;
+
+type PackageWithDependencies = Pick<PluginPackage, 'pluginId' | 'dependencies'>;
+export function orderPluginPackages<T extends PackageWithDependencies>(
+  packages: readonly T[],
+  installed: readonly PluginKey[],
+) {
+  const pending = new Map(
+    packages.map((item) => [
+      item.pluginId,
+      { item, requirements: item.dependencies ?? defaultPluginDependencies(item.pluginId) },
+    ]),
+  );
+  const dependencies = [
+    ...new Set(
+      [...pending.values()].flatMap(({ requirements }) =>
+        requirements.filter((id) => !pending.has(id)),
+      ),
+    ),
+  ];
+  const available = new Set(installed.filter((id) => !pending.has(id)));
+  const missing = dependencies.filter((id) => !available.has(id));
+  const ordered: T[] = [];
+  if (missing.length) return { ordered, dependencies, missing, circular: false };
+  while (pending.size) {
+    const next = [...pending.values()].find(({ requirements }) =>
+      requirements.every((id) => available.has(id)),
+    );
+    if (!next) break;
+    ordered.push(next.item);
+    pending.delete(next.item.pluginId);
+    available.add(next.item.pluginId);
+  }
+  return { ordered, dependencies, missing, circular: pending.size > 0 };
+}
 
 export const pluginPlanSchema = z
   .object({
@@ -230,15 +296,17 @@ export const pluginPlanSchema = z
     items: z
       .array(z.object({ pluginId: pluginKeySchema, archive: pluginArchiveSchema.nullable() }))
       .min(1)
-      .max(pluginIdSchema.options.length),
+      .max(PLUGIN_REPORT_LIMIT),
   })
   .refine(
-    ({ items, dependencies }) =>
-      dependencies === undefined
-        ? items.every(({ pluginId }) => pluginIdSchema.safeParse(pluginId).success)
-        : items.length === 1 &&
-          items[0]?.archive != null &&
-          !dependencies.includes(items[0].pluginId),
+    ({ items, dependencies }) => {
+      const ids = new Set(items.map(({ pluginId }) => pluginId));
+      if (ids.size !== items.length) return false;
+      return dependencies === undefined
+        ? items.length <= pluginIdSchema.options.length &&
+            items.every(({ pluginId }) => pluginIdSchema.safeParse(pluginId).success)
+        : items.every(({ archive }) => archive != null) && dependencies.every((id) => !ids.has(id));
+    },
     { message: '插件安装计划无效。' },
   );
 export type PluginPlan = z.infer<typeof pluginPlanSchema>;
@@ -250,12 +318,19 @@ export interface PluginMap {
   hostName: string;
   branch: GameBranch;
   running: boolean;
+  startupError?: string | null;
+  improvedCommandsError?: string;
   blocked: string | null;
   arkShopUiSupported?: boolean;
   improvedCommandsSupported?: boolean;
   pluginLibrarySupported?: boolean;
+  pluginManagementSupported?: boolean;
   report: PluginReport | null;
-  task: Pick<Command, 'id' | 'status' | 'progress' | 'error' | 'createdAt'> | null;
+  task:
+    | (Pick<Command, 'id' | 'status' | 'progress' | 'error' | 'createdAt'> & {
+        kind?: 'install-plugins' | 'uninstall-plugin';
+      })
+    | null;
 }
 
 export interface ServerPluginsView {

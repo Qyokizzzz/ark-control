@@ -74,7 +74,7 @@ export class IndependentShopService {
         commands.some(
           (command) =>
             mapIds.has(command.instanceId) &&
-            (['start', 'restart', 'install-plugins'].includes(command.kind) ||
+            (['start', 'restart', 'install-plugins', 'uninstall-plugin'].includes(command.kind) ||
               command.payload.maintenance === true),
         )
       )

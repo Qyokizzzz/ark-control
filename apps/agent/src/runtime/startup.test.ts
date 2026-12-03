@@ -2,7 +2,12 @@ import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { StartupLogReader } from './startup';
+import {
+  findArkApiStartupLog,
+  improvedCommandsFailure,
+  startupExitMessage,
+  StartupLogReader,
+} from './startup';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -48,11 +53,49 @@ describe('startup log feedback', () => {
     await writeFile(
       item.path,
       'verbose\n'.repeat(20000) +
-        'ServerAdminPassword=private-password ServerPassword=another-secret\n',
+        'ServerAdminPassword=private-password ServerPassword=another-secret "MysqlPass":"plugin secret"\n',
     );
     const lines = await item.reader.collect();
     expect(lines.length).toBeLessThanOrEqual(10);
-    expect(lines.join('\n')).not.toMatch(/private-password|another-secret/);
+    expect(lines.join('\n')).not.toMatch(/private-password|another-secret|plugin secret/);
     expect(lines.at(-1)).toContain('[已隐藏]');
   });
+
+  it.runIf(process.platform === 'win32')(
+    'reports the current ArkApi log even when the crash leaves an unfinished line',
+    async () => {
+      const { root } = await fixture();
+      const paths: string[] = [];
+      const current = new StartupLogReader(paths, []);
+      await current.begin();
+      const directory = join(
+        root,
+        'instances',
+        'island',
+        'ShooterGame',
+        'Binaries',
+        'Win64',
+        'logs',
+      );
+      await mkdir(directory, { recursive: true });
+      const good = join(directory, 'ArkApi_201_2026-12-03.log');
+      await writeFile(join(directory, 'ArkApi_200_2026-12-03.log'), 'old map\n');
+      await writeFile(
+        good,
+        'ImprovedCommands initialization failed: Could not open ImprovedCommands Config.json',
+      );
+      const startedAt = new Date(Date.now() - 30000).toISOString();
+      expect(
+        await findArkApiStartupLog(root, 'island', 200, new Date(Date.now() + 30000).toISOString()),
+      ).toBeNull();
+      expect(await findArkApiStartupLog(root, 'island', 201, startedAt)).toBe(good);
+      paths.push(good);
+      expect(await current.collect()).toEqual([]);
+      const lines = await current.collect(true);
+      const failure = improvedCommandsFailure(lines);
+      expect(failure).toContain('Could not open ImprovedCommands Config.json');
+      expect(startupExitMessage(lines, '（退出码 1）', failure)).toContain('退出码 1');
+      expect(await current.collect(true)).toEqual([]);
+    },
+  );
 });

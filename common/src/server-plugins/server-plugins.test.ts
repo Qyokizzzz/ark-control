@@ -3,6 +3,7 @@ import {
   ARKSHOP_UI_PLUGIN_FEATURE,
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
+  orderPluginPackages,
   pluginEntryPoint,
   pluginKeySchema,
   pluginPlanSchema,
@@ -75,5 +76,30 @@ describe('Plugin package library', () => {
     ).toBe(true);
     expect(unsupportedPlugin([item.pluginId])).toBe(item.pluginId);
     expect(unsupportedPlugin([item.pluginId], [SERVER_PLUGIN_LIBRARY_FEATURE])).toBeUndefined();
+  });
+
+  it('orders selected prerequisites together and keeps missing dependencies explicit', () => {
+    const packages = [
+      { pluginId: 'improved-commands' },
+      { pluginId: 'arkshop' },
+      { pluginId: 'permissions' },
+    ] as const;
+    const plan = orderPluginPackages(packages, ['arkapi']);
+    expect(plan.ordered.map(({ pluginId }) => pluginId)).toEqual([
+      'permissions',
+      'arkshop',
+      'improved-commands',
+    ]);
+    expect(plan.dependencies).toEqual(['arkapi']);
+    expect(orderPluginPackages(packages, []).missing).toEqual(['arkapi']);
+    expect(
+      orderPluginPackages(
+        [
+          { pluginId: 'custom:a', dependencies: ['custom:b'] },
+          { pluginId: 'custom:b', dependencies: ['custom:a'] },
+        ],
+        [],
+      ).circular,
+    ).toBe(true);
   });
 });

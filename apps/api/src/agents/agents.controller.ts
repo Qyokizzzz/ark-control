@@ -48,7 +48,8 @@ const reportSchema = z.object({
       rconReady: z.boolean(),
       lastRconError: z.string().max(1000).nullable(),
       logUpdatedAt: z.string().datetime().nullable(),
-      logPaths: z.array(z.string().max(1000)).max(2),
+      improvedCommandsError: z.string().max(600).optional(),
+      logPaths: z.array(z.string().max(1000)).max(4),
       logs: z.array(z.string().max(600)).max(10),
     })
     .nullable()

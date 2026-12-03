@@ -1,6 +1,16 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, open, readdir, realpath, rm, unlink } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  unlink,
+} from 'node:fs/promises';
 import { basename, dirname, relative } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -13,8 +23,10 @@ import {
   pluginEntryPoint,
   pluginIdSchema,
   pluginKeyFromFolder,
+  pluginManifestDependencies,
   pluginName,
   pluginPlanSchema,
+  pluginUninstallPlanSchema,
   requiredPlugins,
   serverPlugins,
 } from '@ark-control/common';
@@ -75,7 +87,7 @@ async function installedDia(win64: string) {
   return (await regularFile(path, true)) && (await isWindowsDll(path));
 }
 
-async function installedPlugins(win64: string) {
+async function installedPlugins(win64: string, includePending = false) {
   const installed = new Map<PluginKey, string>();
   const apiFolder = inside(win64, 'ArkApi');
   const apiInfo = await info(apiFolder);
@@ -90,7 +102,12 @@ async function installedPlugins(win64: string) {
     installed.set('arkapi', api);
   const plugins = inside(apiFolder, 'Plugins');
   const pluginsInfo = await info(plugins);
-  if (!pluginsInfo?.isDirectory() || pluginsInfo.isSymbolicLink()) return installed;
+  if (
+    !pluginsInfo?.isDirectory() ||
+    pluginsInfo.isSymbolicLink() ||
+    relative(plugins, await realpath(plugins))
+  )
+    return installed;
   const folders = await readdir(plugins, { withFileTypes: true });
   for (const folder of folders) {
     if (installed.size >= PLUGIN_REPORT_LIMIT) break;
@@ -99,10 +116,11 @@ async function installedPlugins(win64: string) {
     if (!id) continue;
     const path = inside(plugins, folder.name);
     const dll = inside(path, `${folder.name}.dll`);
+    const pending = dll + '.ArkApi';
+    if (!(await regularFile(inside(path, 'PluginInfo.json')))) continue;
     if (
-      (await regularFile(dll)) &&
-      (await regularFile(inside(path, 'PluginInfo.json'))) &&
-      (await isWindowsDll(dll))
+      ((await regularFile(dll)) && (await isWindowsDll(dll))) ||
+      (includePending && (await regularFile(pending)) && (await isWindowsDll(pending)))
     )
       installed.set(id, dll);
   }
@@ -235,6 +253,22 @@ async function rollback(paths: string[]) {
     throw new Error('安装中断且部分新文件无法回收，请检查这张地图的插件目录。');
 }
 
+async function installedDependencies(id: PluginKey, dll: string) {
+  const manifest = inside(dirname(dll), 'PluginInfo.json');
+  const file = await open(manifest, 'r');
+  try {
+    const buffer = Buffer.alloc(65537);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    if (bytesRead >= buffer.length) throw new Error('插件依赖清单过大。');
+    const data = JSON.parse(buffer.toString('utf8', 0, bytesRead).replace(/^\uFEFF/, '')) as {
+      Dependencies?: unknown;
+    };
+    return pluginManifestDependencies(id, data.Dependencies);
+  } finally {
+    await file.close();
+  }
+}
+
 export class PluginRuntime {
   private readonly reports = new Map<string, PluginReport>();
   private refreshing = false;
@@ -247,6 +281,20 @@ export class PluginRuntime {
 
   private win64(id: string) {
     return inside(managedPath(this.root, 'instances', id), 'ShooterGame', 'Binaries', 'Win64');
+  }
+
+  private async confirmStopped(id: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.files?.isBusy(id)) throw new Error('此地图的服务端文件正在操作。');
+    const executable = serverExecutableAt(managedPath(this.root, 'instances', id));
+    const processes = await powershell(
+      '$ErrorActionPreference = "Stop"; Get-Process | Where-Object { $_.ProcessName -eq "ShooterGameServer" } | ForEach-Object { if ($_.Path) { $_.Path } elseif (-not $_.HasExited) { "unknown" } }',
+    ).catch(() => {
+      throw new Error('无法检查本机游戏进程，请修复 Windows PowerShell 后重试。');
+    });
+    signal.throwIfAborted();
+    if (processes.some((path) => path === 'unknown' || !relative(executable, path)))
+      throw new Error('无法确认游戏进程已停，请先停止此地图。');
   }
 
   private async inspect(id: string, pid: number | null): Promise<PluginReport> {
@@ -266,8 +314,14 @@ export class PluginRuntime {
     return { checkedAt, pid, installed, loaded };
   }
 
-  current(id: string) {
-    return this.reports.get(id);
+  current(id: string, readyPid: number | null) {
+    const report = this.reports.get(id);
+    return (
+      report && {
+        ...report,
+        loaded: readyPid && report.pid === readyPid ? report.loaded : null,
+      }
+    );
   }
 
   refresh(instances: Pick<InstanceReport, 'id' | 'pid' | 'installed'>[]) {
@@ -308,12 +362,12 @@ export class PluginRuntime {
     if (plan.branch !== gameBranch(instance.branch))
       throw new Error('地图分支已变化，请重新提交安装。');
     if (dependencies) {
-      if (
-        selection.length !== 1 ||
-        !plan.items[0]?.archive ||
-        !defaultPluginDependencies(selection[0]!).every((id) => dependencies.includes(id))
-      )
-        throw new Error('安装包或前置插件信息已变化，请重新提交安装。');
+      const available = new Set(dependencies);
+      for (const id of selection) {
+        if (!defaultPluginDependencies(id).every((dependency) => available.has(dependency)))
+          throw new Error('安装包或前置插件信息已变化，请重新提交安装。');
+        available.add(id);
+      }
     } else {
       const presets = selection.map((id) => pluginIdSchema.parse(id));
       if (requiredPlugins(presets).join() !== presets.join())
@@ -322,19 +376,8 @@ export class PluginRuntime {
     if (!managedId.test(command.id)) throw new Error('安装任务标识无效。');
     const win64 = this.win64(instance.id);
     const instanceDirectory = managedPath(this.root, 'instances', instance.id);
-    const executable = serverExecutableAt(instanceDirectory);
     await ownedDirectory(this.root, win64, true);
-    const confirmStopped = async () => {
-      signal.throwIfAborted();
-      if (this.files?.isBusy(instance.id)) throw new Error('此地图的服务端文件正在操作。');
-      const processes = await powershell(
-        '$ErrorActionPreference = "Stop"; Get-Process | Where-Object { $_.ProcessName -eq "ShooterGameServer" } | ForEach-Object { if ($_.Path) { $_.Path } elseif (-not $_.HasExited) { "unknown" } }',
-      ).catch(() => {
-        throw new Error('无法检查本机游戏进程，请修复 Windows PowerShell 后重试。');
-      });
-      if (processes.some((path) => path === 'unknown' || !relative(executable, path)))
-        throw new Error('无法确认游戏进程已停，请先停止此地图。');
-    };
+    const confirmStopped = () => this.confirmStopped(instance.id, signal);
     await confirmStopped();
     const shop =
       (instance.shopMode ?? defaultShopMode) === 'arkshop' ? 'arkshop' : 'ark-control-shop';
@@ -404,5 +447,56 @@ export class PluginRuntime {
         )
         .catch(() => undefined);
     }
+  }
+
+  async uninstall(command: AgentCommand, signal: AbortSignal, output: (message: string) => void) {
+    if (process.platform !== 'win32') throw new Error('服务端插件需要 Windows ASE。');
+    const { instance } = command;
+    const { branch, pluginId } = pluginUninstallPlanSchema.parse(command.payload);
+    if (branch !== gameBranch(instance.branch)) throw new Error('地图分支已变化，请重新提交卸载。');
+    if (!managedId.test(command.id)) throw new Error('卸载任务标识无效。');
+    const win64 = this.win64(instance.id);
+    await ownedDirectory(this.root, win64);
+    await this.confirmStopped(instance.id, signal);
+    const installed = await installedPlugins(win64, true);
+    for (const [id, dll] of installed) {
+      if (id === 'arkapi' || id === pluginId) continue;
+      if (pluginId === 'arkapi') throw new Error(`请先卸载依赖它的 ${pluginName(id)}。`);
+      const dependencies = await installedDependencies(id, dll).catch(() => {
+        throw new Error(`无法读取 ${pluginName(id)} 的插件依赖清单，请检查 PluginInfo.json。`);
+      });
+      if (dependencies.includes(pluginId)) throw new Error(`请先卸载依赖它的 ${pluginName(id)}。`);
+    }
+    const dll = installed.get(pluginId);
+    const preset = pluginIdSchema.safeParse(pluginId);
+    const target =
+      pluginId === 'arkapi'
+        ? dllPath(win64, 'arkapi')
+        : dll
+          ? dirname(dll)
+          : inside(
+              win64,
+              'ArkApi',
+              'Plugins',
+              preset.success ? serverPlugins[preset.data].folder : pluginId.slice(7),
+            );
+    const destination = inside(win64, 'ArkControlPluginBackups', command.id, basename(target));
+    if (await info(target)) {
+      if (!dll) throw new Error('无法确认待卸载插件属于当前地图，请检查插件文件。');
+      if (pluginId !== 'arkapi') await ownedDirectory(this.root, target);
+      else if (!(await regularFile(target))) throw new Error('无法确认 ArkApi 文件属于当前地图。');
+      await ensureSafeParent(win64, destination);
+      if (await info(destination)) throw new Error('插件备份目录已存在，请重新提交卸载。');
+      await this.confirmStopped(instance.id, signal);
+      output(`正在移出 ${pluginName(pluginId)} 并保留配置备份`);
+      await rename(target, destination);
+    }
+    const plugins = await this.inspect(instance.id, null);
+    if (plugins.installed.includes(pluginId))
+      throw new Error('回读仍能检测到此插件，请核对地图目录。');
+    this.reports.set(instance.id, plugins);
+    const backupPath = (await info(destination)) ? destination : null;
+    output(backupPath ? `卸载完成，原文件已备份至 ${backupPath}` : '已确认地图中没有此插件。');
+    return { plugins, backupPath };
   }
 }

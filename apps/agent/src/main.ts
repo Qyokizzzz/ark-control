@@ -10,6 +10,7 @@ import {
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
+  SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   independentShopFeature,
 } from '@ark-control/common';
@@ -180,7 +181,7 @@ async function main() {
       if (command.kind === 'delete') await management.release(command.instanceId);
       await client.request(`/commands/${command.id}/ack`, {
         status: 'succeeded',
-        progress: ['sync-config', 'install-plugins'].includes(command.kind)
+        progress: ['sync-config', 'install-plugins', 'uninstall-plugin'].includes(command.kind)
           ? progress
           : '任务已完成',
         result,
@@ -362,6 +363,7 @@ async function main() {
             ARKSHOP_UI_PLUGIN_FEATURE,
             IMPROVED_COMMANDS_PLUGIN_FEATURE,
             SERVER_PLUGIN_LIBRARY_FEATURE,
+            SERVER_PLUGIN_MANAGEMENT_FEATURE,
             CLUSTER_ADMIN_PASSWORD_FEATURE,
             'management-v1',
             DINO_GRANT_FEATURE,

@@ -6,6 +6,7 @@ import {
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
+  SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   independentShopFeature,
 } from '@ark-control/common';
@@ -73,6 +74,7 @@ export class AgentClient {
           IMPROVED_COMMANDS_PLUGIN_FEATURE,
           DINO_GRANT_FEATURE,
           SERVER_PLUGIN_LIBRARY_FEATURE,
+          SERVER_PLUGIN_MANAGEMENT_FEATURE,
         ].join(','),
       },
       body: data === undefined ? undefined : JSON.stringify(data),

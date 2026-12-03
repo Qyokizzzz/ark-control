@@ -3,10 +3,12 @@ import {
   CONFIG_SYNC_FEATURE,
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
+  SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   effectiveGameConfig,
   independentShopFeature,
   pluginPlanSchema,
+  pluginUninstallPlanSchema,
   pluginReportSchema,
   playerScope,
   unsupportedPlugin,
@@ -152,6 +154,14 @@ export class AgentsService {
           await this.db.put('commands', item, connection);
         }
       for (const item of all) {
+        if (item.kind === 'uninstall-plugin' && item.status === 'queued') {
+          if (supportsPlugins && features.includes(SERVER_PLUGIN_MANAGEMENT_FEATURE)) continue;
+          item.status = 'failed';
+          item.error = '请更新并重启主机助手后重新卸载。';
+          item.completedAt = now;
+          await this.db.put('commands', item, connection);
+          continue;
+        }
         if (item.kind !== 'install-plugins' || item.status !== 'queued') continue;
         const plan = pluginPlanSchema.safeParse(item.payload);
         const unsupported =
@@ -164,7 +174,10 @@ export class AgentsService {
           supportsPlugins &&
           plan.success &&
           !unsupported &&
-          (plan.data.dependencies === undefined || features.includes(SERVER_PLUGIN_LIBRARY_FEATURE))
+          (plan.data.dependencies === undefined ||
+            (features.includes(SERVER_PLUGIN_LIBRARY_FEATURE) &&
+              (plan.data.items.length === 1 ||
+                features.includes(SERVER_PLUGIN_MANAGEMENT_FEATURE))))
         )
           continue;
         item.status = 'failed';
@@ -248,7 +261,14 @@ export class AgentsService {
         }
         if (
           instance?.credentialError &&
-          !['install', 'install-plugins', 'stop', 'force-stop', 'delete'].includes(candidate.kind)
+          ![
+            'install',
+            'install-plugins',
+            'uninstall-plugin',
+            'stop',
+            'force-stop',
+            'delete',
+          ].includes(candidate.kind)
         ) {
           await this.db.put(
             'commands',
@@ -443,16 +463,27 @@ export class AgentsService {
           typeof result.gamePath !== 'string')
       )
         throw new BusinessError('CONFIG_UNCONFIRMED', '助手尚未回读确认两份配置文件。', 409);
-      if (command.kind === 'install-plugins' && status === 'succeeded') {
+      if (
+        ['install-plugins', 'uninstall-plugin'].includes(command.kind) &&
+        status === 'succeeded'
+      ) {
         const receipt = pluginReportSchema.safeParse(result?.plugins);
-        const plan = pluginPlanSchema.safeParse(command.payload);
-        if (
-          !receipt.success ||
-          receipt.data.pid !== null ||
-          !plan.success ||
-          !plan.data.items.every(({ pluginId }) => receipt.data.installed.includes(pluginId))
-        )
-          throw new BusinessError('PLUGIN_UNCONFIRMED', '助手尚未回读确认插件安装结果。', 409);
+        const uninstalling = command.kind === 'uninstall-plugin';
+        if (!receipt.success || receipt.data.pid !== null || receipt.data.loaded !== null)
+          throw new BusinessError('PLUGIN_UNCONFIRMED', '助手尚未回读确认插件操作结果。', 409);
+        const installed = receipt.data.installed;
+        if (uninstalling) {
+          const plan = pluginUninstallPlanSchema.safeParse(command.payload);
+          if (!plan.success || installed.includes(plan.data.pluginId))
+            throw new BusinessError('PLUGIN_UNCONFIRMED', '助手尚未回读确认插件卸载结果。', 409);
+        } else {
+          const plan = pluginPlanSchema.safeParse(command.payload);
+          if (
+            !plan.success ||
+            !plan.data.items.every(({ pluginId }) => installed.includes(pluginId))
+          )
+            throw new BusinessError('PLUGIN_UNCONFIRMED', '助手尚未回读确认插件安装结果。', 409);
+        }
         const instance = await this.db.get('instances', command.instanceId, connection);
         if (
           instance?.hostId === hostId &&

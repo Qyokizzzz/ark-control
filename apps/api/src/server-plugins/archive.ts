@@ -1,14 +1,12 @@
 import {
   PLUGIN_ARCHIVE_ENTRIES,
   PLUGIN_EXPANDED_LIMIT,
-  PLUGIN_REPORT_LIMIT,
-  defaultPluginDependencies,
+  pluginManifestDependencies,
   pluginEntryPoint,
-  pluginKeyFromFolder,
   pluginName,
   safePluginPathPart,
 } from '@ark-control/common';
-import type { PluginKey, ServerPluginId } from '@ark-control/common';
+import type { ServerPluginId } from '@ark-control/common';
 import yauzl from 'yauzl';
 
 const manifestSizeLimit = 64 * 1024;
@@ -86,22 +84,7 @@ export async function inspectPluginPackage(path: string, selection: ServerPlugin
     const entries = await readIndex(zip);
     const { id, folder, manifest } = pluginEntryPoint([...entries.keys()], selection);
     const data = manifest ? await readManifest(zip, entries.get(manifest)!) : {};
-    const dependencies = new Set<PluginKey>(defaultPluginDependencies(id));
-    if (data.Dependencies !== undefined) {
-      if (!Array.isArray(data.Dependencies) || data.Dependencies.length > PLUGIN_REPORT_LIMIT)
-        throw new Error('PluginInfo.json 中的 Dependencies 需为插件名称数组。');
-      for (const name of data.Dependencies) {
-        const key =
-          typeof name === 'string'
-            ? name.trim().toLowerCase() === 'arkapi'
-              ? 'arkapi'
-              : pluginKeyFromFolder(name.trim())
-            : undefined;
-        if (!key || key === id) throw new Error('PluginInfo.json 包含无效的插件依赖。');
-        dependencies.add(key);
-      }
-    }
-    if (dependencies.size > PLUGIN_REPORT_LIMIT) throw new Error('ZIP 声明了过多的插件依赖。');
+    const dependencies = pluginManifestDependencies(id, data.Dependencies);
     const title =
       typeof data.FullName === 'string'
         ? data.FullName.replace(/\p{C}/gu, '').trim().slice(0, 120)
@@ -110,7 +93,7 @@ export async function inspectPluginPackage(path: string, selection: ServerPlugin
       pluginId: id,
       pluginName:
         title || (selection === 'custom' && id.startsWith('custom:') ? folder : pluginName(id)),
-      dependencies: [...dependencies],
+      dependencies,
     };
   } finally {
     zip.close();

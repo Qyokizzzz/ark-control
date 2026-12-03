@@ -20,7 +20,7 @@ import {
   ARKSHOP_UI_WORKSHOP_ID,
   PLUGIN_ARCHIVE_LIMIT,
   createOperationId,
-  defaultPluginDependencies,
+  orderPluginPackages,
   pluginBranchSchema,
   pluginIdSchema,
   pluginName,
@@ -32,6 +32,7 @@ import type {
   PluginInstallRequest,
   PluginKey,
   PluginMap,
+  PluginUninstallRequest,
   ServerPluginsView,
 } from '@ark-control/common';
 import { http, request } from '@/api';
@@ -55,9 +56,11 @@ const taskActive = (status: string) =>
 
 function pluginStatus(map: PluginMap, id: PluginKey) {
   if (!map.report) return { label: '待检测', color: 'default' } as const;
-  if (map.report.loaded?.includes(id)) return { label: 'DLL 已加载', color: 'success' } as const;
   if (!map.report.installed.includes(id)) return { label: '未安装', color: 'default' } as const;
+  if (id === 'improved-commands' && map.improvedCommandsError)
+    return { label: '已安装，初始化失败', color: 'error' } as const;
   if (!map.running) return { label: '已安装，待启动验证', color: 'info' } as const;
+  if (map.report.loaded?.includes(id)) return { label: 'DLL 已加载', color: 'success' } as const;
   if (map.report.loaded === null) return { label: '已安装，待检测加载', color: 'info' } as const;
   return { label: '已安装，未检测到加载', color: 'warning' } as const;
 }
@@ -75,6 +78,8 @@ function PluginMapRow({
   disabled,
   names,
   onToggle,
+  onUninstall,
+  uninstallDisabled,
 }: {
   map: PluginMap;
   plugins: PluginKey[];
@@ -84,6 +89,8 @@ function PluginMapRow({
   disabled: boolean;
   names: (id: PluginKey) => string;
   onToggle: (id: string, checked: boolean) => void;
+  onUninstall: () => void;
+  uninstallDisabled: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -116,7 +123,14 @@ function PluginMapRow({
             {map.hostName} · {t(branches[map.branch])}
           </Typography>
         </Box>
-        {map.task && <Status value={map.task.status} />}
+        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+          {map.task && <Status value={map.task.status} />}
+          {!!map.report?.installed.length && (
+            <Button size="small" color="error" disabled={uninstallDisabled} onClick={onUninstall}>
+              {t('卸载插件')}
+            </Button>
+          )}
+        </Stack>
       </Stack>
       <Stack sx={{ ml: { xs: 0, sm: 4.5 }, mt: 1 }} gap={1} aria-label={t('插件状态')}>
         {plugins.length > 0 && (
@@ -154,6 +168,23 @@ function PluginMapRow({
               {formatDate(map.task.createdAt)}
             </Typography>
           </Box>
+        )}
+        {(map.startupError || map.improvedCommandsError) && (
+          <Alert
+            severity="error"
+            action={
+              <Button component={Link} to={'/instances/' + map.id} color="inherit" size="small">
+                {t('查看启动日志')}
+              </Button>
+            }
+          >
+            {map.startupError ?? map.improvedCommandsError}
+          </Alert>
+        )}
+        {!!map.report?.installed.length && !map.pluginManagementSupported && !map.blocked && (
+          <Typography variant="body2" color="text.secondary">
+            {t('更新主机助手后可卸载插件。')}
+          </Typography>
         )}
         {blocked && (
           <Typography variant="body2" color="text.secondary">
@@ -308,72 +339,82 @@ function PluginInstallation({
 }) {
   const { t } = useTranslation();
   const [deselected, setDeselected] = useState<string[]>([]);
-  const [selectedPackage, setSelectedPackage] = useState('');
+  const [selectedPackages, setSelectedPackages] = useState<string[]>([]);
   const [showUpload, setShowUpload] = useState(false);
   const [deleting, setDeleting] = useState<PackageEntry>();
+  const [uninstalling, setUninstalling] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const attempt = useRef({ key: '', fingerprint: '' });
+  const removeAttempt = useRef({ key: '', plugin: '' });
   const maps = data.maps.filter(({ scopeId }) => scope?.id === scopeId);
   const { packages } = data;
-  const active = packages.find((item) => packageKey(item) === selectedPackage);
-  const dependencies =
-    active?.dependencies ?? (active ? defaultPluginDependencies(active.pluginId) : []);
+  const active = packages.filter((item) => selectedPackages.includes(packageKey(item)));
   const title = (item: PackageEntry) => item.pluginName ?? t(pluginName(item.pluginId));
   const packageTitles = new Map(packages.map((item) => [packageKey(item), title(item)]));
   const nameInBranch = (pluginId: PluginKey, branch: GameBranch) =>
     packageTitles.get(packageKey({ pluginId, branch })) ?? t(pluginName(pluginId));
 
   const mapRows = maps.map((map) => {
-    const sameBranch = active?.branch === map.branch;
-    const missing =
-      sameBranch && map.report
-        ? dependencies.filter((id) => !map.report?.installed.includes(id))
-        : [];
+    const matching = active.filter((item) => item.branch === map.branch);
+    const installed = map.report?.installed ?? [];
+    const needed = matching.filter(({ pluginId }) => !installed.includes(pluginId));
+    const { missing, circular } = orderPluginPackages(needed, installed);
     let blocked = map.blocked;
-    if (!blocked && active) {
-      if (!sameBranch) blocked = '安装包与地图的游戏分支不同';
-      else if (!map.pluginLibrarySupported) blocked = '请更新并重启主机助手';
-      else if (active.pluginId === (scope?.mode === 'arkshop' ? 'ark-control-shop' : 'arkshop'))
+    if (!blocked && active.length) {
+      if (!matching.length) blocked = '安装包与地图的游戏分支不同';
+      else if (!needed.length) blocked = '这张地图已安装所选插件';
+      else if (!map.pluginLibrarySupported || (needed.length > 1 && !map.pluginManagementSupported))
+        blocked = '请更新并重启主机助手';
+      else if (
+        needed.some(
+          ({ pluginId }) =>
+            pluginId === (scope?.mode === 'arkshop' ? 'ark-control-shop' : 'arkshop'),
+        )
+      )
         blocked = '请先切换互通组的商店模式';
-      else if (map.report?.installed.includes(active.pluginId)) blocked = '这张地图已安装此插件';
-      else if (dependencies.length && !map.report) blocked = '等待主机助手检测前置插件';
+      else if (circular) blocked = '选中的安装包存在循环依赖。';
+      else if (missing.length && !map.report) blocked = '等待主机助手检测前置插件';
     }
-    const plugins = new Set(map.report?.installed ?? []);
-    if (active && sameBranch) plugins.add(active.pluginId);
+    const plugins = new Set([...installed, ...matching.map(({ pluginId }) => pluginId)]);
     return { map, blocked, missing, plugins: [...plugins] };
   });
   const eligible = mapRows.filter(
-    ({ blocked, missing }) => !!active && !blocked && !missing.length,
+    ({ blocked, missing }) => active.length > 0 && !blocked && !missing.length,
   );
   const selected = eligible.filter(({ map }) => !deselected.includes(map.id));
   const toggleMap = (id: string, checked: boolean) =>
     setDeselected((current) =>
       checked ? current.filter((item) => item !== id) : [...current, id],
     );
+  const uninstallMap = maps.find((map) => map.id === uninstalling);
+  const installed = uninstallMap?.report?.installed ?? [];
 
-  function choose(item: PackageEntry) {
+  function choose(item: PackageEntry, checked: boolean) {
     const key = packageKey(item);
-    if (key !== selectedPackage) {
-      setSelectedPackage(key);
-      setDeselected([]);
-    }
+    setSelectedPackages((current) =>
+      checked ? [...new Set([...current, key])] : current.filter((value) => value !== key),
+    );
     setError('');
     setNotice('');
   }
 
   async function install() {
-    if (!scope || !active || !selected.length) return;
+    if (!scope || !active.length || !selected.length) return;
     const mapIds = selected.map(({ map }) => map.id).sort();
-    const target = { branch: active.branch, pluginId: active.pluginId };
-    const fingerprint = JSON.stringify([scope.id, mapIds, target, active.uploadedAt]);
+    const targets = active.map(({ branch, pluginId }) => ({ branch, pluginId }));
+    const fingerprint = JSON.stringify([
+      scope.id,
+      mapIds,
+      active.map((item) => [packageKey(item), item.uploadedAt]),
+    ]);
     if (attempt.current.fingerprint !== fingerprint)
       attempt.current = { fingerprint, key: createOperationId() };
     const input: PluginInstallRequest = {
       scopeId: scope.id,
       mapIds,
-      package: target,
+      ...(targets.length === 1 ? { package: targets[0]! } : { packages: targets }),
       idempotencyKey: attempt.current.key,
     };
     setBusy(true);
@@ -401,10 +442,10 @@ function PluginInstallation({
       {notice && <Alert severity="success">{notice}</Alert>}
       {showUpload && (
         <PluginUploadDialog
-          branch={active?.branch ?? maps[0]?.branch ?? 'public'}
+          branch={active[0]?.branch ?? maps[0]?.branch ?? 'public'}
           onClose={() => setShowUpload(false)}
           onUploaded={async (item) => {
-            choose(item);
+            choose(item, true);
             setNotice(t('已上传 {{plugin}}。选择地图后可安装。', { plugin: title(item) }));
             await refresh();
           }}
@@ -421,9 +462,50 @@ function PluginInstallation({
               `/server-plugins/packages/${deleting.branch}/${encodeURIComponent(deleting.pluginId)}`,
               'DELETE',
             );
-            if (packageKey(deleting) === selectedPackage) setSelectedPackage('');
+            choose(deleting, false);
             setError('');
             setNotice(t('已删除插件安装包。'));
+            await refresh();
+          }}
+        />
+      )}
+      {uninstallMap && (
+        <FormDialog
+          key={uninstallMap.id}
+          title="卸载地图插件"
+          description={t('只卸载「{{map}}」上的插件，原文件和配置会备份在游戏主机。', {
+            map: uninstallMap.name,
+          })}
+          initial={{ pluginId: '' }}
+          fields={[
+            {
+              key: 'pluginId',
+              label: '插件',
+              kind: 'select',
+              required: true,
+              options: installed.map((id) => ({
+                value: id,
+                label: nameInBranch(id, uninstallMap.branch),
+              })),
+            },
+          ]}
+          submitLabel="卸载插件"
+          submitDisabled={!!uninstallMap.blocked || !installed.length}
+          onClose={() => setUninstalling(undefined)}
+          onSubmit={async (values) => {
+            const pluginId = installed.find((id) => id === values.pluginId);
+            if (!pluginId) throw new Error(t('请选择要卸载的插件。'));
+            if (removeAttempt.current.plugin !== pluginId)
+              removeAttempt.current = { plugin: pluginId, key: createOperationId() };
+            const input: PluginUninstallRequest = {
+              scopeId: uninstallMap.scopeId,
+              mapId: uninstallMap.id,
+              pluginId,
+              idempotencyKey: removeAttempt.current.key,
+            };
+            await request('/server-plugins/uninstall', 'POST', input);
+            setError('');
+            setNotice(t('已提交「{{map}}」的插件卸载任务。', { map: uninstallMap.name }));
             await refresh();
           }}
         />
@@ -463,7 +545,7 @@ function PluginInstallation({
             <Stack component="ul" divider={<Divider component="li" />} sx={{ p: 0, mb: 0 }}>
               {packages.map((item) => {
                 const key = packageKey(item);
-                const isSelected = key === selectedPackage;
+                const isSelected = selectedPackages.includes(key);
                 return (
                   <Stack
                     component="li"
@@ -480,35 +562,37 @@ function PluginInstallation({
                       bgcolor: isSelected ? 'action.selected' : undefined,
                     }}
                   >
-                    <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                      <Typography variant="body2" sx={{ fontWeight: 650 }}>
-                        {title(item)}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary" display="block">
-                        {t(branches[item.branch])} · {item.name}
-                      </Typography>
-                    </Box>
-                    <Stack direction="row" gap={0.5}>
+                    <FormControlLabel
+                      sx={{ m: 0, minWidth: 0, overflowWrap: 'anywhere', flex: 1 }}
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={isSelected}
+                          disabled={busy || !maps.length}
+                          onChange={(_, checked) => choose(item, checked)}
+                        />
+                      }
+                      label={
+                        <Box>
+                          <Typography variant="body2" fontWeight={650}>
+                            {title(item)}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary" display="block">
+                            {t(branches[item.branch])} · {item.name}
+                          </Typography>
+                        </Box>
+                      }
+                    />
+                    {data.canUpload && (
                       <Button
                         size="small"
-                        variant={isSelected ? 'outlined' : 'text'}
-                        aria-pressed={isSelected}
-                        disabled={busy || !maps.length}
-                        onClick={() => choose(item)}
+                        color="error"
+                        disabled={busy}
+                        onClick={() => setDeleting(item)}
                       >
-                        {t('安装')}
+                        {t('删除')}
                       </Button>
-                      {data.canUpload && (
-                        <Button
-                          size="small"
-                          color="error"
-                          disabled={busy}
-                          onClick={() => setDeleting(item)}
-                        >
-                          {t('删除')}
-                        </Button>
-                      )}
-                    </Stack>
+                    )}
                   </Stack>
                 );
               })}
@@ -547,17 +631,16 @@ function PluginInstallation({
               />
             )}
           </Stack>
-          {active && (
+          {!!active.length && (
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              {t('安装插件「{{plugin}}」', { plugin: title(active) })} ·{' '}
-              {t(branches[active.branch])}
+              {t('已选 {{count}} 个安装包', { count: active.length })}
             </Typography>
           )}
           {maps.length ? (
             <>
-              {!active && (
+              {!active.length && (
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                  {t('从服务端插件列表选择要安装的插件。')}
+                  {t('勾选要安装的插件和目标地图。')}
                 </Typography>
               )}
               <Box component="ul" sx={{ p: 0, mt: 0, mb: 2 }}>
@@ -569,9 +652,14 @@ function PluginInstallation({
                     missing={missing}
                     blocked={blocked}
                     checked={selected.some((item) => item.map.id === map.id)}
-                    disabled={!active || busy || !!blocked || !!missing.length}
+                    disabled={!active.length || busy || !!blocked || !!missing.length}
                     names={(id) => nameInBranch(id, map.branch)}
                     onToggle={toggleMap}
+                    uninstallDisabled={busy || !!map.blocked || !map.pluginManagementSupported}
+                    onUninstall={() => {
+                      removeAttempt.current = { key: '', plugin: '' };
+                      setUninstalling(map.id);
+                    }}
                   />
                 ))}
               </Box>
@@ -630,7 +718,7 @@ function PluginWorkspace({ scopeId }: { scopeId?: string }) {
       {!scopeId && (
         <PageHeading
           title="服务端插件"
-          description="为 Windows ASE 地图安装插件，查看每张地图的安装和加载状态。"
+          description="为 Windows ASE 地图安装或卸载插件，并查看每张地图的加载状态。"
           action={
             <Button
               component={Link}
