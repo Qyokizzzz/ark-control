@@ -7,29 +7,47 @@ import {
   DINO_GRANT_PLUGIN,
   DINO_GRANT_RCON,
   PLAYER_GRANTS_READY,
+  getDinoGrantSpecies,
   getMaterialGrantItem,
 } from '@ark-control/common';
 import type { AgentInstance, PlayerGrantReceipt, PlayerGrantTicket } from '@ark-control/common';
 import { atomicJson, inside, readJson } from '@/files';
 import { DinoGrantRuntime } from './dino-grants';
 
-it.runIf(process.platform === 'win32')(
-  'replays a partial material receipt without regranting items',
-  async () => {
+it.runIf(process.platform === 'win32').each(['partial materials', 'Titan soul trap'] as const)(
+  'replays the %s receipt without granting it twice',
+  async (operation) => {
     const root = await mkdtemp(join(tmpdir(), 'ark-player-grant-'));
     const instanceId = randomUUID();
     const itemId = 'primalitemresource_thatch';
-    const ticket: PlayerGrantTicket = {
+    const delivery = {
       id: randomUUID(),
       leaseId: randomUUID(),
       instanceId,
-      kind: 'materials',
-      itemIds: [itemId],
-      quantity: 30000,
       steamId: '76561198000000001',
       rconPort: 27020,
       rconPassword: 'fixture',
     };
+    const speciesId = 'forestkaiju_character_bp';
+    const ticket: PlayerGrantTicket =
+      operation === 'Titan soul trap'
+        ? {
+            ...delivery,
+            kind: 'dino',
+            speciesId,
+            mode: 'soul',
+            stats: {
+              health: 0,
+              food: 0,
+              stamina: 0,
+              oxygen: 0,
+              speed: 0,
+              crafting: 0,
+              melee: 0,
+              weight: 0,
+            },
+          }
+        : { ...delivery, kind: 'materials', itemIds: [itemId], quantity: 30000 };
     const map = {
       id: instanceId,
       status: 'running',
@@ -40,11 +58,14 @@ it.runIf(process.platform === 'win32')(
         pid: 1,
       },
     } as AgentInstance;
-    const receipt: PlayerGrantReceipt = {
-      leaseId: ticket.leaseId,
-      outcome: 'partial',
-      amounts: [{ id: itemId, delivered: 29900 }],
-    };
+    const receipt: PlayerGrantReceipt =
+      ticket.kind === 'dino'
+        ? { leaseId: ticket.leaseId, outcome: 'delivered', mode: 'soul' }
+        : {
+            leaseId: ticket.leaseId,
+            outcome: 'partial',
+            amounts: [{ id: itemId, delivered: 29900 }],
+          };
     const receipts: PlayerGrantReceipt[] = [];
     let deliveries = 0;
     let polls = 0;
@@ -79,12 +100,22 @@ it.runIf(process.platform === 'win32')(
       const dir = inside(root, 'instances', instanceId, 'ShooterGame', 'Saved', 'ArkControlGrants');
       const request = await readJson(inside(dir, ticket.leaseId + '.json'), null);
       expect(request).toMatchObject({
-        kind: 'materials',
+        kind: ticket.kind,
         leaseId: ticket.leaseId,
         steamId: ticket.steamId,
-        quantity: 30000,
-        items: [{ id: itemId, blueprint: getMaterialGrantItem(itemId)?.blueprint }],
       });
+      if (ticket.kind === 'dino') {
+        expect(request).toMatchObject({
+          blueprint: getDinoGrantSpecies(speciesId)?.blueprint,
+          fixedLevel: 2250,
+          expectedMode: 'soul',
+        });
+      } else {
+        expect(request).toMatchObject({
+          quantity: 30000,
+          items: [{ id: itemId, blueprint: getMaterialGrantItem(itemId)?.blueprint }],
+        });
+      }
       deliveries++;
       await atomicJson(inside(dir, ticket.leaseId + '.receipt.json'), receipt);
       const reply = PLAYER_GRANTS_READY + ' ' + ticket.leaseId;

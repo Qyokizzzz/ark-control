@@ -95,6 +95,8 @@ export const dinoGrantOutcomes = [
   'species-unavailable',
   'stats-rejected',
   'pod-failed',
+  'soul-mod-unavailable',
+  'soul-failed',
   'uncertain',
 ] as const;
 export const dinoGrantOutcomeSchema = z.enum(dinoGrantOutcomes);
@@ -109,13 +111,26 @@ export const dinoGrantOutcomeLabels: Record<DinoGrantOutcome, string> = {
   'species-unavailable': '此地图无法生成所选恐龙',
   'stats-rejected': '游戏校验恐龙属性失败',
   'pod-failed': '游戏未能封装低温舱',
+  'soul-mod-unavailable': '请在目标地图启用 Dino Storage v2（1609138312）',
+  'soul-failed': '游戏未能封装泰坦灵魂球',
   uncertain: '发放结果待核对，系统已停止自动重试',
 };
 export type DinoGrantStatus =
   'queued' | 'leased' | 'executing' | 'succeeded' | 'failed' | 'uncertain';
 
+export const dinoGrantModeSchema = z.enum(['pod', 'spawn', 'soul']);
+export type DinoGrantMode = z.infer<typeof dinoGrantModeSchema>;
+
+export function dinoGrantResultLabel(outcome: DinoGrantOutcome, mode?: DinoGrantMode) {
+  if (outcome === 'delivered') {
+    if (mode === 'spawn') return '已在玩家附近生成';
+    if (mode === 'soul') return '泰坦灵魂球已发到玩家背包';
+  }
+  return dinoGrantOutcomeLabels[outcome];
+}
+
 export interface DinoGrantView {
-  mode?: 'pod' | 'spawn';
+  mode?: DinoGrantMode;
   id: string;
   steamId: string;
   speciesId: string;

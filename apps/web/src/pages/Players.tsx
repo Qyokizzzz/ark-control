@@ -19,6 +19,7 @@ import {
   activeBan,
   createOperationId,
   dinoGrantOutcomeLabels,
+  dinoGrantResultLabel,
   getDinoGrantSpecies,
   getMaterialGrantItem,
   playerKey,
@@ -662,9 +663,7 @@ export default function Players() {
                           {grant.level} ·{' '}
                           {t(
                             grant.outcome
-                              ? grant.outcome === 'delivered' && grant.mode === 'spawn'
-                                ? '已在玩家附近生成'
-                                : dinoGrantOutcomeLabels[grant.outcome]
+                              ? dinoGrantResultLabel(grant.outcome, grant.mode)
                               : grant.status === 'queued' && !player.onlineMaps.length
                                 ? '等待玩家上线'
                                 : states[grant.status]!,

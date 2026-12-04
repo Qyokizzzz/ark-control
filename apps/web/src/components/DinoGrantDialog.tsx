@@ -65,6 +65,7 @@ export default function DinoGrantDialog({
     [...player.onlineMaps].sort().join(',') || player.lastMapId || player.scopeId,
   );
   const profile = inspection.value?.profile;
+  const soulPluginOutdated = species?.mapCapExempt && profile && profile.mode !== 'soul';
   const level = profile?.fixedLevel ?? dinoLevel(stats);
   const budget = profile?.pointBudget ?? 0;
   const remaining = budget - (dinoLevel(stats) - 1);
@@ -79,6 +80,7 @@ export default function DinoGrantDialog({
     );
   const inspectionError =
     inspection.error ||
+    (soulPluginOutdated && '请在目标地图安装支持泰坦灵魂球发放的新版插件。') ||
     (inspection.value?.status === 'failed' &&
       (inspection.value.outcome === 'level-limit'
         ? species?.mapCapExempt
@@ -86,7 +88,7 @@ export default function DinoGrantDialog({
           : '此地图生效的等级上限不足以发放所选生物。'
         : dinoGrantOutcomeLabels[inspection.value.outcome as keyof typeof dinoGrantOutcomeLabels]));
   const target =
-    profile && species && inspection.value
+    profile && species && inspection.value && !soulPluginOutdated
       ? {
           speciesId: species.id,
           stats,
@@ -232,7 +234,7 @@ export default function DinoGrantDialog({
                 {inspectionError}
               </Alert>
             )}
-            {profile && (
+            {profile && !soulPluginOutdated && (
               <>
                 {profile.fixedLevel ? (
                   <Typography variant="body2">
@@ -291,7 +293,9 @@ export default function DinoGrantDialog({
                   </Alert>
                 ) : (
                   <Typography variant="body2" color="text.secondary">
-                    低温舱会发到玩家背包。
+                    {profile.mode === 'soul'
+                      ? '装有 2250 级泰坦的 Dino Storage v2 灵魂球会发到这名玩家的背包。'
+                      : '低温舱会发到玩家背包。'}
                   </Typography>
                 )}
               </>

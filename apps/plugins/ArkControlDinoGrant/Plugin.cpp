@@ -21,6 +21,8 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 constexpr char command[] = "ArkControl.GrantDino";
 constexpr char responseTag[] = "ARK_CONTROL_PLAYER_GRANTS_V2";
+constexpr char soulTrapBlueprint[] =
+    "Blueprint'/Game/Mods/DinoStorage2/SoulTrap_DS.SoulTrap_DS'";
 constexpr char cryopodBlueprint[] =
     "Blueprint'/Game/Extinction/CoreBlueprints/Weapons/PrimalItem_WeaponEmptyCryopod.PrimalItem_WeaponEmptyCryopod'";
 
@@ -127,6 +129,15 @@ bool FillPod(UPrimalItem& item, APrimalDinoCharacter& dino, UPrimalCharacterStat
   return true;
 }
 
+long long ItemCount(UPrimalInventoryComponent& inventory, UClass* type) {
+  long long count = 0;
+  for (auto* item : inventory.InventoryItemsField()) {
+    if (item && item->ClassField() == type && !item->bIsBlueprint()())
+      count += item->GetItemQuantity();
+  }
+  return count;
+}
+
 struct DinoProfile {
   int mapCap{};
   int offset{};
@@ -191,13 +202,22 @@ DinoProfile Profile(const json& request, AShooterGameMode& mode,
 }
 
 json Dino(const json& request, bool inspection, AShooterPlayerController* player,
-          UWorld& world, AShooterGameMode& mode, bool& attempted) {
+          UWorld& world, AShooterGameMode& mode, RCONClientConnection& connection,
+          uint64 steamId, bool& attempted) {
   const auto blueprint = request.at("blueprint").get<std::string>();
   auto* type = LoadClass(blueprint, APrimalDinoCharacter::GetPrivateStaticClass());
   auto* prototype = type ? static_cast<APrimalDinoCharacter*>(type->GetDefaultObject(true)) : nullptr;
   if (!prototype) return {{"outcome", "species-unavailable"}};
 
-  const auto profile = Profile(request, mode, *prototype, IsExtinctionTitan(blueprint));
+  auto profile = Profile(request, mode, *prototype, IsExtinctionTitan(blueprint));
+  const auto expectedMode = request.value("expectedMode", std::string("pod"));
+  const bool soul = profile.mapCapExempt && (inspection || expectedMode == "soul");
+  UClass* soulClass = nullptr;
+  if (soul) {
+    soulClass = LoadClass(soulTrapBlueprint, UPrimalItem::GetPrivateStaticClass());
+    if (!soulClass) return {{"outcome", "soul-mod-unavailable"}};
+    profile.mode = "soul";
+  }
   if (profile.cap && (profile.fixed ? profile.fixed > profile.cap : profile.cap <= profile.reserved))
     return {{"outcome", "level-limit"}};
   if (inspection) {
@@ -223,19 +243,27 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
   }
   const int used = std::accumulate(points.begin(), points.end(), 0);
   if (used > profile.budget) return {{"outcome", "level-limit"}};
-  if (request.value("expectedMode", std::string("pod")) != profile.mode)
-    return {{"outcome", "species-unavailable"}};
+  if (expectedMode != profile.mode) return {{"outcome", "species-unavailable"}};
   const int level = profile.fixed ? profile.fixed : used + 1;
-  const bool pod = profile.mode == "pod";
-  auto* inventory = pod ? player->GetPlayerInventoryComponent() : nullptr;
-  if (pod && !inventory) return {{"outcome", "not-ready"}};
+  const bool toInventory = profile.mode != "spawn";
+  auto* inventory = toInventory ? player->GetPlayerInventoryComponent() : nullptr;
+  if (toInventory && !inventory) return {{"outcome", "not-ready"}};
   if (inventory && inventory->AbsoluteMaxInventoryItemsField() > 0 &&
       inventory->InventoryItemsField().Num() >= inventory->AbsoluteMaxInventoryItemsField())
     return {{"outcome", "inventory-full"}};
 
+  UShooterCheatManager* cheatManager = nullptr;
+  if (soul) {
+    cheatManager = connection.CheatManagerField();
+    if (!cheatManager) cheatManager = mode.GlobalCommandsCheatManagerField();
+    if (!cheatManager) return {{"outcome", "soul-failed"}};
+  }
+
   auto& api = ArkApi::GetApiUtils();
   // The actor stays temporary until its level, ownership and delivery mode are verified.
-  const auto destroy = [](APrimalDinoCharacter* actor) { actor->Destroy(true, false); };
+  const auto destroy = [](APrimalDinoCharacter* actor) {
+    if (!actor->IsPendingKillPending()) actor->Destroy(true, false);
+  };
   std::unique_ptr<APrimalDinoCharacter, decltype(destroy)> dino(
       api.SpawnDino(player, FString(blueprint.c_str()), nullptr, profile.fixed ? level : 1, true, false),
       destroy);
@@ -259,10 +287,30 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
   } else if (!SetStats(*dino, *status, points, level)) {
     return {{"outcome", "stats-rejected"}};
   }
-  if (!pod) {
+  if (!toInventory) {
     attempted = true;
     dino.release();
     return {{"outcome", "delivered"}, {"mode", "spawn"}};
+  }
+
+  if (soul) {
+    const auto id1 = dino->DinoID1Field();
+    const auto id2 = dino->DinoID2Field();
+    if (!id1 && !id2) return {{"outcome", "soul-failed"}};
+    const auto before = ItemCount(*inventory, soulClass);
+    const auto text = "TrapDino_DS " + std::to_string(id1) + ',' + std::to_string(id2) +
+        ',' + std::to_string(steamId);
+    FString trapCommand(text.c_str());
+    attempted = true;
+    cheatManager->ScriptCommand(&trapCommand);
+
+    const bool trapped = dino->IsPendingKillPending();
+    if (trapped) dino.release();
+    auto* recipient = api.FindPlayerFromSteamId(steamId);
+    const bool delivered = trapped && recipient == player &&
+        recipient->GetPlayerInventoryComponent() == inventory &&
+        ItemCount(*inventory, soulClass) > before;
+    return {{"outcome", delivered ? "delivered" : "uncertain"}, {"mode", "soul"}};
   }
 
   if (!dino->CanCryo(player)) return {{"outcome", "pod-failed"}};
@@ -339,15 +387,6 @@ Material ResolveMaterial(const json& entry, UWorld& world, UPrimalGameData* data
   return material;
 }
 
-long long ItemCount(UPrimalInventoryComponent& inventory, UClass* type) {
-  long long count = 0;
-  for (auto* item : inventory.InventoryItemsField()) {
-    if (item && item->ClassField() == type && !item->bIsBlueprint()())
-      count += item->GetItemQuantity();
-  }
-  return count;
-}
-
 json Materials(const json& request, bool inspection, AShooterPlayerController* player,
                UWorld& world, bool& attempted) {
   const auto& entries = request.at("items");
@@ -395,7 +434,7 @@ json Materials(const json& request, bool inspection, AShooterPlayerController* p
   return {{"outcome", outcome}, {"amounts", std::move(amounts)}};
 }
 
-json Process(const json& request, UWorld* world, bool& attempted) {
+json Process(const json& request, UWorld* world, RCONClientConnection& connection, bool& attempted) {
   auto& api = ArkApi::GetApiUtils();
   auto* mode = api.GetShooterGameMode();
   if (!world || !mode || api.GetStatus() != ArkApi::ServerStatus::Ready) return {{"outcome", "not-ready"}};
@@ -418,7 +457,7 @@ json Process(const json& request, UWorld* world, bool& attempted) {
     if (!character || character->IsDead() || !player->PlayerStateField()) return {{"outcome", "not-ready"}};
   }
   if (kind == "dino" || kind == "dino-info")
-    return Dino(request, inspection, player, *world, *mode, attempted);
+    return Dino(request, inspection, player, *world, *mode, connection, steamId, attempted);
   if (kind == "materials" || kind == "materials-info")
     return Materials(request, inspection, player, *world, attempted);
   return {{"outcome", "stats-rejected"}};
@@ -469,7 +508,7 @@ void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* wor
         if (!source || fs::file_size(working) > 512 * 1024) throw std::runtime_error("Invalid grant file");
         const auto request = json::parse(source);
         if (request.at("leaseId") != lease) throw std::runtime_error("Invalid grant lease");
-        receipt = Process(request, world, attempted);
+        receipt = Process(request, world, *connection, attempted);
       } catch (...) {
         receipt = {{"outcome", attempted ? "uncertain" : "stats-rejected"}};
       }

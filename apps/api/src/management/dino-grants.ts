@@ -15,7 +15,8 @@ import { z } from 'zod';
 import {
   DINO_GRANT_PLUGIN,
   PLAYER_GRANTS_FEATURE,
-  dinoGrantOutcomeLabels,
+  TITAN_SOUL_GRANTS_FEATURE,
+  dinoGrantResultLabel,
   dinoLevel,
   dinoStatKeys,
   getDinoGrantSpecies,
@@ -211,6 +212,12 @@ export class DinoGrantsService {
       )
         throw new BusinessError('GRANT_PROFILE_EXPIRED', '请重新读取玩家所在地图的生物规则。', 409);
       const profile = inspection.profile;
+      if (getDinoGrantSpecies(speciesId)?.mapCapExempt && profile.mode !== 'soul')
+        throw new BusinessError(
+          'TITAN_SOUL_PLUGIN_OUTDATED',
+          '请在目标地图安装支持泰坦灵魂球发放的新版插件。',
+          409,
+        );
       const level = profile.fixedLevel ?? dinoLevel(stats);
       if (
         dinoLevel(stats) - 1 > profile.pointBudget ||
@@ -323,6 +330,15 @@ export class DinoGrantsService {
           '请在目标地图安装新版发放插件并启动地图。',
           409,
         );
+      if (input.kind === 'dino-info' && getDinoGrantSpecies(input.speciesId)?.mapCapExempt) {
+        const host = await this.db.get('hosts', target.hostId, connection);
+        if (!host?.features?.includes(TITAN_SOUL_GRANTS_FEATURE))
+          throw new BusinessError(
+            'TITAN_SOUL_AGENT_OUTDATED',
+            '请更新目标地图所在的主机助手后读取泰坦灵魂球规则。',
+            409,
+          );
+      }
       for (const item of previous) {
         if (!isGrantInspection(item)) continue;
         if (item.expiresAt <= now) await this.db.remove('dino-grants', item.id, connection);
@@ -447,6 +463,10 @@ export class DinoGrantsService {
       }
       for (const job of jobs.sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
         if (job.status !== 'queued' || (job.retryAt && job.retryAt > now)) continue;
+        const requiresSoulSupport = isGrantInspection(job)
+          ? job.kind === 'dino-info' && getDinoGrantSpecies(job.speciesId)?.mapCapExempt
+          : job.kind !== 'materials' && job.mode === 'soul';
+        if (requiresSoulSupport && !host.features.includes(TITAN_SOUL_GRANTS_FEATURE)) continue;
         const map = isGrantInspection(job)
           ? maps.find((map) => map.id === job.targetMapId && playerScope(map) === job.scopeId)
           : presence.get(playerKey(job.scopeId, job.steamId))?.map;
@@ -620,6 +640,8 @@ export class DinoGrantsService {
           outcome === 'no-items-delivered'
         )
           return { accepted: false };
+        if (job.mode === 'soul' && outcome === 'delivered' && mode !== 'soul')
+          return { accepted: false };
         await this.db.put(
           'dino-grants',
           {
@@ -635,9 +657,7 @@ export class DinoGrantsService {
         await this.control.audit(
           '恐龙发放回执',
           job.steamId,
-          outcome === 'delivered' && mode === 'spawn'
-            ? '已在玩家附近生成'
-            : dinoGrantOutcomeLabels[outcome],
+          dinoGrantResultLabel(outcome, mode ?? job.mode),
           connection,
         );
       }

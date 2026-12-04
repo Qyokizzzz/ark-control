@@ -5,6 +5,8 @@ import { dinoGrantSpecies, dinoLevel, dinoStatsSchema, getDinoGrantSpecies } fro
 import {
   PLAYER_INVENTORY_SLOTS,
   getMaterialGrantItem,
+  playerGrantReceiptSchema,
+  playerGrantTicketSchema,
   grantInspectionInputSchema,
   materialGrantEstimate,
   materialGrantInputSchema,
@@ -86,6 +88,35 @@ describe('Player grants', () => {
         inspectionId: target.idempotencyKey,
       }).success,
     ).toBe(true);
+  });
+
+  it('preserves the soul delivery mode and recipient across the grant protocol', () => {
+    const speciesId = 'forestkaiju_character_bp';
+    const ticket = playerGrantTicketSchema.parse({
+      kind: 'dino',
+      speciesId,
+      stats: points,
+      mode: 'soul',
+      id: target.idempotencyKey,
+      leaseId: target.idempotencyKey,
+      instanceId: target.idempotencyKey,
+      steamId: target.steamId,
+      rconPort: 27020,
+      rconPassword: 'fixture',
+    });
+    expect(ticket).toMatchObject({
+      kind: 'dino',
+      speciesId,
+      mode: 'soul',
+      steamId: target.steamId,
+    });
+    expect(
+      playerGrantReceiptSchema.parse({
+        leaseId: target.idempotencyKey,
+        outcome: 'delivered',
+        mode: 'soul',
+      }).mode,
+    ).toBe('soul');
   });
 
   it('estimates 299 slots and still allows over-budget material quantities', () => {

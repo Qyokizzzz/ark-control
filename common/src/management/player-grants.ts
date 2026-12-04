@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  dinoGrantModeSchema,
   dinoGrantOutcomeSchema,
   dinoStatsSchema,
   dinoStatKeys,
@@ -9,6 +10,7 @@ import type { DinoGrant } from './dino-grants';
 import { aseMaterialCatalog } from './material-catalog';
 
 export const PLAYER_GRANTS_FEATURE = 'player-grants-v2';
+export const TITAN_SOUL_GRANTS_FEATURE = 'titan-soul-grants-v1';
 export const PLAYER_GRANTS_READY = 'ARK_CONTROL_PLAYER_GRANTS_V2';
 export const PLAYER_INVENTORY_SLOTS = 299;
 export const GAME_ITEM_QUANTITY_MAX = 2147483647;
@@ -55,7 +57,6 @@ export const grantInspectionInputSchema = z.discriminatedUnion('kind', [
 ]);
 export type GrantInspectionInput = z.infer<typeof grantInspectionInputSchema>;
 
-const dinoMode = z.enum(['pod', 'spawn']);
 export const dinoGrantProfileSchema = z.object({
   mapCap: z.number().int().nonnegative(),
   speciesOffset: z.number().int(),
@@ -63,7 +64,7 @@ export const dinoGrantProfileSchema = z.object({
   reservedLevels: z.number().int().nonnegative(),
   pointBudget: z.number().int().nonnegative(),
   fixedLevel: z.number().int().positive().nullable(),
-  mode: dinoMode,
+  mode: dinoGrantModeSchema,
   stats: z.array(z.enum(dinoStatKeys)).max(dinoStatKeys.length),
 });
 export type DinoGrantProfile = z.infer<typeof dinoGrantProfileSchema>;
@@ -85,7 +86,7 @@ export const playerGrantReceiptSchema = z.object({
   profile: dinoGrantProfileSchema.optional(),
   stacks: materialStacksSchema.optional(),
   amounts: materialAmountsSchema.optional(),
-  mode: dinoMode.optional(),
+  mode: dinoGrantModeSchema.optional(),
 });
 export type PlayerGrantReceipt = z.infer<typeof playerGrantReceiptSchema>;
 export type PlayerGrantOutcome = PlayerGrantReceipt['outcome'];
@@ -144,7 +145,7 @@ export const playerGrantTicketSchema = z.discriminatedUnion('kind', [
     kind: z.literal('dino'),
     speciesId,
     stats: dinoStatsSchema,
-    mode: dinoMode.optional(),
+    mode: dinoGrantModeSchema.optional(),
   }),
   ticket.extend({ kind: z.literal('materials'), itemIds, quantity }),
   ticket.extend({ kind: z.literal('dino-info'), speciesId }),
