@@ -3,11 +3,8 @@
 namespace Guard::Armor {
 namespace {
 constexpr auto equipHook = "UPrimalInventoryComponent.ServerEquipItem";
-constexpr auto allowedHook = "UPrimalInventoryComponent.CanEquipItem";
 DECLARE_HOOK(GuardEquip, bool, UPrimalInventoryComponent*, FItemNetID*);
-DECLARE_HOOK(GuardEquipAllowed, bool, UPrimalInventoryComponent*, UPrimalItem*);
 bool equipInstalled{};
-bool allowedInstalled{};
 std::unordered_map<uint64, Clock::time_point> lastSwap;
 
 std::string Restrained(AShooterCharacter* character, UPrimalInventoryComponent* inventory) {
@@ -25,23 +22,12 @@ bool IsArmor(UPrimalItem* item) {
   return item && item->MyItemTypeField().GetValue() == EPrimalItemType::Equipment;
 }
 
-bool Hook_GuardEquipAllowed(UPrimalInventoryComponent* inventory, UPrimalItem* item) {
-  if (!GuardEquipAllowed_original(inventory, item)) return false;
-  auto* actor = inventory ? inventory->GetOwner() : nullptr;
-  auto* player = OwnerPlayer(actor);
-  if (player && IsAuthority(actor) && IsArmor(item)) {
-    if (const auto reason = Restrained(static_cast<AShooterCharacter*>(actor), inventory); !reason.empty()) {
-      Anomaly(player, "armor-restrained", reason);
-      return false;
-    }
-  }
-  return true;
-}
-
 bool Hook_GuardEquip(UPrimalInventoryComponent* inventory, FItemNetID* id) {
-  auto* actor = inventory ? inventory->GetOwner() : nullptr;
+  if (!CanInspect() || !inventory || !id) return GuardEquip_original(inventory, id);
+  auto* actor = inventory->GetOwner();
+  if (!actor || actor->IsPendingKillPending() || !IsAuthority(actor)) return GuardEquip_original(inventory, id);
   auto* player = OwnerPlayer(actor);
-  if (!player || !id || !IsAuthority(actor)) return GuardEquip_original(inventory, id);
+  if (!player || player->GetPlayerInventoryComponent() != inventory) return GuardEquip_original(inventory, id);
   int index = 0;
   auto* item = inventory->FindItem(id, false, true, &index);
   if (!IsArmor(item))
@@ -74,16 +60,12 @@ bool Start() {
   if (!Config().armorProtection) return true;
   auto& hooks = ArkApi::GetHooks();
   equipInstalled = hooks.SetHook(equipHook, &Hook_GuardEquip, &GuardEquip_original);
-  allowedInstalled = hooks.SetHook(allowedHook, &Hook_GuardEquipAllowed, &GuardEquipAllowed_original);
-  if (!equipInstalled) Status("armor-equip", false);
-  if (!allowedInstalled) Status("armor-eligibility", false);
-  return equipInstalled || allowedInstalled;
+  return equipInstalled;
 }
 void Stop() {
   auto& hooks = ArkApi::GetHooks();
-  if (allowedInstalled) hooks.DisableHook(allowedHook, &Hook_GuardEquipAllowed);
   if (equipInstalled) hooks.DisableHook(equipHook, &Hook_GuardEquip);
-  allowedInstalled = equipInstalled = false;
+  equipInstalled = false;
   lastSwap.clear();
 }
 }

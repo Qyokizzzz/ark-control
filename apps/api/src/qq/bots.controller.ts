@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Inject, Param, Patch, Post } from '@nestjs/common';
-import { botSchema, subscriptionSchema } from '@ark-control/common';
+import { botSchema, qqBusinessSchema, subscriptionSchema } from '@ark-control/common';
 import { z } from 'zod';
 import { parse } from '@/infrastructure';
 import { BotsService } from '@/qq/bots.service';
@@ -35,6 +35,10 @@ export class BotsController {
     requireAccess('bots.write');
     return this.bots.bindingCode(id);
   }
+  @Post('bots/:id/businesses') addBusiness(@Param('id') id: string, @Body() body: unknown) {
+    requireAccess('bots.write');
+    return this.bots.addBusiness(id, parse(z.object({ kind: qqBusinessSchema }), body).kind);
+  }
   @Patch('groups/:id') group(@Param('id') id: string, @Body() body: unknown) {
     requireAccess('bots.write');
     const input = parse(
@@ -61,5 +65,24 @@ export class BotsController {
   }
   @Delete('subscriptions/:id') unsubscribe(@Param('id') id: string) {
     return this.bots.removeSubscription(id);
+  }
+  @Post('bots/:botId/tribe-logs') addTribeLog(
+    @Param('botId') botId: string,
+    @Body() body: unknown,
+  ) {
+    return this.bots.subscription(parse(subscriptionSchema, body), undefined, botId);
+  }
+  @Patch('bots/:botId/tribe-logs/:id') editTribeLog(
+    @Param('botId') botId: string,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    return this.bots.subscription(parse(subscriptionSchema, body), id, botId);
+  }
+  @Delete('bots/:botId/tribe-logs/:id') deleteTribeLog(
+    @Param('botId') botId: string,
+    @Param('id') id: string,
+  ) {
+    return this.bots.removeSubscription(id, botId);
   }
 }

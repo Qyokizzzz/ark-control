@@ -2,81 +2,59 @@
 
 namespace Guard::C4 {
 namespace {
-constexpr auto attachHook = "USceneComponent.AttachTo";
-constexpr auto placedHook = "APrimalStructure.BPPlacedStructure";
-DECLARE_HOOK(GuardAttach, void, USceneComponent*, USceneComponent*, FName, EAttachLocation::Type, bool);
-DECLARE_HOOK(GuardPlaced, void, APrimalStructure*, APlayerController*);
-bool attachInstalled{};
-bool placedInstalled{};
+constexpr auto hook = "APrimalStructure.FinalStructurePlacement";
+DECLARE_HOOK(GuardPlacement, bool, APrimalStructure*, APlayerController*, FVector, FRotator,
+             FRotator, APawn*, FName, bool);
+bool installed{};
 
 APrimalDinoCharacter* AttachedDino(AActor* actor) {
+  auto* type = APrimalDinoCharacter::GetPrivateStaticClass(L"/Script/ShooterGame");
+  if (!type) return nullptr;
   for (int depth = 0; actor && depth < 8; ++depth, actor = actor->GetAttachParentActor()) {
-    if (actor->IsA(APrimalDinoCharacter::GetPrivateStaticClass()))
-      return static_cast<APrimalDinoCharacter*>(actor);
+    if (actor->IsPendingKillPending()) return nullptr;
+    if (actor->IsA(type)) return static_cast<APrimalDinoCharacter*>(actor);
   }
   return nullptr;
 }
 
-bool IsCharge(AActor* actor) {
-  return actor && actor->IsA(APrimalStructure::GetPrivateStaticClass()) &&
-      ClassName(actor) == "C4Charge_C";
-}
-
-bool HasAnotherCharge(APrimalDinoCharacter& dino, AActor* incoming) {
+bool HasAnotherCharge(APrimalDinoCharacter& dino, APrimalStructure* incoming) {
   auto* root = dino.RootComponentField();
   if (!root) return false;
   TArray<USceneComponent*> attached;
   root->GetChildrenComponents(true, &attached);
   for (auto* component : attached) {
     auto* actor = component ? component->GetOwner() : nullptr;
-    if (actor && actor != incoming && !actor->IsPendingKillPending() && IsCharge(actor))
-      return true;
+    if (actor && actor != incoming && !actor->IsPendingKillPending() &&
+        ClassName(actor) == "C4Charge_C") return true;
   }
   return false;
 }
 
-void Reject(AActor* charge, APrimalDinoCharacter* dino, AShooterPlayerController* player) {
-  if (auto* pawn = charge->InstigatorField(); !player && pawn) player = Controller(pawn->ControllerField());
-  Anomaly(player, "c4-limit", ClassName(dino));
-  charge->Destroy(true, false);
-}
-
-void Hook_GuardAttach(USceneComponent* self, USceneComponent* parent, FName socket,
-                       EAttachLocation::Type type, bool weld) {
-  if (self && parent) {
-    auto* actor = self->GetOwner();
-    if (actor && self == actor->RootComponentField() && IsAuthority(actor) && IsCharge(actor)) {
-      if (auto* dino = AttachedDino(parent->GetOwner()); dino && HasAnotherCharge(*dino, actor)) {
-        Reject(actor, dino, nullptr);
-        return;
+bool Hook_GuardPlacement(APrimalStructure* structure, APlayerController* player, FVector location,
+                         FRotator rotation, FRotator viewRotation, APawn* parent, FName bone,
+                         bool flipped) {
+  if (CanInspect() && structure && player && parent && !structure->IsPendingKillPending() &&
+      IsAuthority(structure) && ClassName(structure) == "C4Charge_C") {
+    auto* shooter = Controller(player);
+    if (shooter) {
+      if (auto* dino = AttachedDino(parent); dino && HasAnotherCharge(*dino, structure)) {
+        Anomaly(shooter, "c4-limit", ClassName(dino));
+        return false;
       }
     }
   }
-  GuardAttach_original(self, parent, socket, type, weld);
-}
-
-void Hook_GuardPlaced(APrimalStructure* structure, APlayerController* player) {
-  GuardPlaced_original(structure, player);
-  if (!structure || !IsAuthority(structure) || structure->IsPendingKillPending() || !IsCharge(structure)) return;
-  auto* attached = structure->AttachedToField();
-  auto* dino = AttachedDino(attached ? attached : structure->GetAttachParentActor());
-  if (dino && HasAnotherCharge(*dino, structure)) Reject(structure, dino, Controller(player));
+  return GuardPlacement_original(structure, player, location, rotation, viewRotation, parent, bone, flipped);
 }
 }
 
 bool Start() {
   if (!Config().c4Limit) return true;
-  auto& hooks = ArkApi::GetHooks();
-  attachInstalled = hooks.SetHook(attachHook, &Hook_GuardAttach, &GuardAttach_original);
-  placedInstalled = hooks.SetHook(placedHook, &Hook_GuardPlaced, &GuardPlaced_original);
-  if (!attachInstalled) Status("c4-attach", false);
-  if (!placedInstalled) Status("c4-placed", false);
-  return attachInstalled || placedInstalled;
+  installed = ArkApi::GetHooks().SetHook(hook, &Hook_GuardPlacement, &GuardPlacement_original);
+  return installed;
 }
+
 void Stop() {
-  auto& hooks = ArkApi::GetHooks();
-  if (placedInstalled) hooks.DisableHook(placedHook, &Hook_GuardPlaced);
-  if (attachInstalled) hooks.DisableHook(attachHook, &Hook_GuardAttach);
-  attachInstalled = placedInstalled = false;
+  if (installed) ArkApi::GetHooks().DisableHook(hook, &Hook_GuardPlacement);
+  installed = false;
 }
 }

@@ -214,7 +214,10 @@ export default function Logs() {
               </Table>
             </TableContainer>
           ) : (
-            <Empty title="暂无推送记录" description="设置部落订阅后，日志将进入 30 秒合并窗口。" />
+            <Empty
+              title="暂无推送记录"
+              description="在 QQ 机器人的「部落日志」中添加订阅后，日志将进入 30 秒合并窗口。"
+            />
           ))}
         {tab === 'console' &&
           (consoleEntries.length ? (

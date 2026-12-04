@@ -35,7 +35,11 @@ import { AgentGuard, AgentsController, AgentsService, EnrollmentController } fro
 import { AgentPackageController } from '@/agents/agent-package.controller';
 import { AgentBackupsController, BackupsController } from '@/backups';
 import { MaintenanceService } from '@/maintenance.service';
-import { PlayerLinksService } from '@/management/player-links';
+import { PlayerLinksService } from '@/qq/player-links';
+import {
+  AgentQqPlayerCommandsController,
+  QqPlayerCommandsController,
+} from '@/qq/player-commands.controller';
 import {
   AgentPlayerGuardController,
   PlayerGuardController,
@@ -92,6 +96,8 @@ class HealthController {
     AgentDinoGrantsController,
     AgentPlayerGuardController,
     PlayerGuardController,
+    AgentQqPlayerCommandsController,
+    QqPlayerCommandsController,
     ServerFilesController,
     AgentFileTasksController,
     ServerPluginsController,

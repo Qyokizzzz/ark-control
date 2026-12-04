@@ -5,6 +5,8 @@ export * from './independent-shop';
 export * from './dino-grants';
 export * from './player-grants';
 export * from './player-guard';
+export * from './player-events';
+export * from './qq-player-commands';
 
 export const arkShopUiKeys = [
   'F1',

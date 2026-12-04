@@ -65,6 +65,7 @@ import {
 } from '@/workspaces/access';
 import { workspaceDashboard } from '@/workspaces/dashboard';
 import { withPlatformBot } from '@/qq/platform-bot';
+import { attachBotBusinesses } from '@/qq/businesses';
 
 export const nowIso = () => new Date().toISOString();
 export const activeCommand = (item: Command) =>
@@ -115,6 +116,8 @@ export class ControlService {
       instancesRaw,
       bots,
       groups,
+      businesses,
+      playerLinks,
       subscriptions,
       tribes,
       deliveries,
@@ -134,6 +137,8 @@ export class ControlService {
       this.db.list('instances'),
       this.db.list('bots'),
       this.db.list('groups'),
+      this.db.list('bot-businesses'),
+      this.db.list('player-link-settings'),
       this.db.list('subscriptions'),
       this.db.list('tribes'),
       this.db.list('deliveries', undefined, 1000),
@@ -181,29 +186,38 @@ export class ControlService {
           ? 'unknown'
           : item.status,
     }));
-    return workspaceDashboard({
-      demo: config.DEMO_MODE === 'true',
-      serverFiles: serverFiles.filter((item) => item.status !== 'deleted'),
-      fileTasks,
-      hosts,
-      instances,
-      bots: withPlatformBot(bots),
-      groups,
-      subscriptions,
-      tribes,
-      deliveries,
-      events,
-      commands,
-      backups,
-      schedules,
-      audit,
-      console,
-      summary: {
-        running: instances.filter((item) => item.status === 'running').length,
-        total: instances.length,
-        ...deliverySummary,
+    return workspaceDashboard(
+      {
+        demo: config.DEMO_MODE === 'true',
+        serverFiles: serverFiles.filter((item) => item.status !== 'deleted'),
+        fileTasks,
+        hosts,
+        instances,
+        bots: attachBotBusinesses(
+          withPlatformBot(bots),
+          businesses,
+          subscriptions,
+          groups,
+          playerLinks,
+        ),
+        groups,
+        subscriptions,
+        tribes,
+        deliveries,
+        events,
+        commands,
+        backups,
+        schedules,
+        audit,
+        console,
+        summary: {
+          running: instances.filter((item) => item.status === 'running').length,
+          total: instances.length,
+          ...deliverySummary,
+        },
       },
-    });
+      playerLinks,
+    );
   }
   async createHost(name: string, address: string) {
     const code = newToken();

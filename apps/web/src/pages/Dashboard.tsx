@@ -337,11 +337,11 @@ export default function Dashboard() {
             <Button
               fullWidth
               component={Link}
-              to="/subscriptions"
+              to="/bots"
               variant="outlined"
               endIcon={<ArrowRightIcon size={16} />}
             >
-              管理订阅
+              管理部落日志
             </Button>
           </Surface>
         </Stack>

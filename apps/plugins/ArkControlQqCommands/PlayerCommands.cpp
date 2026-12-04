@@ -1,4 +1,5 @@
-#include "Guard.h"
+#include "QqCommands.h"
+#include "../shared/PlayerState.h"
 
 #include <algorithm>
 #include <array>
@@ -8,10 +9,10 @@
 #include <sstream>
 #include <string_view>
 
-namespace Guard::PlayerCommands {
+namespace QqCommands::ChatCommands {
 namespace {
-constexpr auto replyCommand = "ArkControl.GuardReply";
-constexpr auto replyReady = "ARK_CONTROL_PLAYER_GUARD_V1";
+constexpr auto replyCommand = "ArkControl.QqReply";
+constexpr auto replyReady = "ARK_CONTROL_QQ_COMMANDS_V1";
 constexpr auto sender = L"[方舟控制台]";
 constexpr std::array<std::pair<std::wstring_view, const char*>, 5> commands{{
   {L"/绑定", "bind"}, {L"/新手礼包", "welcome"}, {L"/打卡", "check-in"},
@@ -26,7 +27,7 @@ void Tell(AShooterPlayerController* player, std::wstring_view message) {
 }
 
 void Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Type) {
-  if (!player || !message) return;
+  if (!Ready() || !player || !message) return;
   std::wistringstream input(**message);
   std::wstring word;
   input >> word;
@@ -108,8 +109,11 @@ void Reply(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
       std::wstring wide(length, L'\0');
       MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
           static_cast<int>(text.size()), wide.data(), length);
-      std::filesystem::remove(path);
-      if (auto* player = ArkApi::GetApiUtils().FindPlayerFromSteamId(steamId)) Tell(player, wide);
+      auto* player = ArkApi::GetApiUtils().FindPlayerFromSteamId(steamId);
+      if (ArkControl::ReadyPlayerState(player)) {
+        Tell(player, wide);
+        std::filesystem::remove(path);
+      }
     }
     const auto answer = std::string(replyReady) + ' ' + id;
     FString response(answer.c_str());
@@ -121,7 +125,6 @@ void Reply(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
 }
 
 bool Start() {
-  if (!Config().playerCommands) return true;
   auto& router = ArkApi::GetCommands();
   for (const auto& [name, action] : commands) {
     router.AddChatCommand(name.data(), &Chat);

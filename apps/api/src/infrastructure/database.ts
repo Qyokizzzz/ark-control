@@ -120,6 +120,7 @@ export interface RecordMap {
     expiresAt: string;
   };
   'player-command-replies': { id: string; text: string; createdAt: string; privateUntil?: string };
+  'bot-businesses': { id: string; kinds: import('@ark-control/common').QqBusiness[] };
   'player-reward-claims': {
     id: string;
     scopeId: string;
@@ -444,6 +445,10 @@ export class Database implements OnModuleInit, OnModuleDestroy {
         [stream, now - days * 86400000],
       );
     }
+  }
+
+  async pruneQqPlayerCommands() {
+    await this.ready;
     await this.pool.execute(
       "DELETE FROM resources WHERE kind='player-link-tokens' AND updated_at < CURRENT_TIMESTAMP(3) - INTERVAL 10 MINUTE LIMIT 5000",
     );

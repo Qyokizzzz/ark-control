@@ -1,7 +1,6 @@
 #pragma once
 
-#include <API/ARK/Ark.h>
-#include <json.hpp>
+#include "../shared/GameSupport.h"
 
 #include <chrono>
 #include <filesystem>
@@ -11,8 +10,13 @@
 #include <unordered_map>
 
 namespace Guard {
-using nlohmann::json;
-using Clock = std::chrono::steady_clock;
+using ArkControl::json;
+using ArkControl::Clock;
+using ArkControl::ClassName;
+using ArkControl::Controller;
+using ArkControl::Entry;
+using ArkControl::Identity;
+namespace Spool = ArkControl::Spool;
 
 struct Settings {
   bool c4Limit = true;
@@ -25,29 +29,17 @@ struct Settings {
   int minShotIntervalMs = 40;
   std::unordered_map<std::string, int> weaponMinShotIntervalMs;
   bool ballistics = true;
-  bool playerCommands = true;
 };
 
 const Settings& Config();
 void LoadConfig();
-std::filesystem::path DataPath();
-std::string Id();
-std::string ClassName(UObject* object);
-AShooterPlayerController* Controller(AController* controller);
+bool CanInspect() noexcept;
 AShooterPlayerController* OwnerPlayer(AActor* actor);
 bool IsAuthority(AActor* actor);
 FVector Position(AActor* actor);
 json Vector(const FVector& value);
-json Identity(AShooterPlayerController* player);
-json Entry(std::string_view stream, AShooterPlayerController* player);
 void Status(std::string_view module, bool loaded) noexcept;
 void Anomaly(AShooterPlayerController* player, std::string_view reason, std::string_view detail = {}) noexcept;
-
-namespace Spool {
-void Start();
-void Stop();
-bool Publish(json entry, bool urgent = false);
-}
 
 namespace C4 { bool Start(); void Stop(); }
 namespace Loot { bool Start(); void Stop(); }
@@ -74,6 +66,4 @@ public:
 };
 void Rejected(AShooterPlayerController* player, std::string_view weapon, int minIntervalMs) noexcept;
 }
-namespace PlayerCommands { bool Start(); void Stop(); }
-namespace PlayerPresence { bool Start(); void Stop(); }
 }

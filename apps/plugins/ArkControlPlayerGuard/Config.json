@@ -8,6 +8,5 @@
   "FireRateControl": true,
   "MinShotIntervalMs": 40,
   "WeaponMinShotIntervalMs": {},
-  "Ballistics": true,
-  "PlayerCommands": true
+  "Ballistics": true
 }

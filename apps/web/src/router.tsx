@@ -1,3 +1,4 @@
+import { Navigate } from 'react-router';
 import type { RouteObject } from 'react-router';
 import { Shell } from '@/layout';
 import {
@@ -19,7 +20,8 @@ import {
   NotFoundPage,
   SchedulesPage,
   SettingsPage,
-  SubscriptionsPage,
+  TribeLogsPage,
+  GroupCommandsPage,
   WorkspacesPage,
   TeamPage,
   PlatformPage,
@@ -42,8 +44,10 @@ const routes: RouteObject[] = [
       { path: 'player-guard', element: <PlayerGuardPage /> },
       { path: 'shop', element: <ShopPage /> },
       { path: 'connections', element: <ConnectionsPage /> },
-      { path: 'subscriptions', element: <SubscriptionsPage /> },
+      { path: 'subscriptions', element: <Navigate to="/bots" replace /> },
       { path: 'bots', element: <BotsPage /> },
+      { path: 'bots/:botId/tribe-logs', element: <TribeLogsPage /> },
+      { path: 'bots/:botId/group-commands', element: <GroupCommandsPage /> },
       { path: 'backups', element: <BackupsPage /> },
       { path: 'logs', element: <LogsPage /> },
       { path: 'schedules', element: <SchedulesPage /> },

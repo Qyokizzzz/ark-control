@@ -6,7 +6,7 @@ import { Database, config } from '@/infrastructure';
 import { BotsService } from '@/qq/bots.service';
 import { QqClient } from '@/qq/qq.client';
 import { runInWorkspace } from '@/workspaces/context';
-import { PlayerLinksService } from '@/management/player-links';
+import { PlayerLinksService } from './player-links';
 
 type Session = {
   workspaceId: string;

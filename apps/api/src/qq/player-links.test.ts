@@ -16,9 +16,12 @@ vi.mock('@/infrastructure', () => ({
   },
 }));
 vi.mock('@/control', () => ({ ControlService: class {} }));
-vi.mock('./management.service', () => ({ ManagementService: class {} }));
+vi.mock('../management/management.service', () => ({ ManagementService: class {} }));
 vi.mock('@/qq/qq.client', () => ({ QqClient: class {} }));
-vi.mock('@/qq/platform-bot', () => ({ isPlatformBot: () => false }));
+vi.mock('@/qq/platform-bot', () => ({
+  isPlatformBot: () => false,
+  findBot: (_db: unknown, id: string) => ({ id }),
+}));
 vi.mock('@/workspaces/access', () => ({ requireGameAccess: vi.fn() }));
 
 import { drawPlayerCoins, linkedDay, PlayerLinksService } from './player-links';

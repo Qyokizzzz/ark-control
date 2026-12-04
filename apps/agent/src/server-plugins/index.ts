@@ -17,6 +17,7 @@ import {
   PLUGIN_ARCHIVE_ENTRIES,
   PLUGIN_EXPANDED_LIMIT,
   PLUGIN_REPORT_LIMIT,
+  QQ_COMMANDS_PLUGIN,
   defaultPluginDependencies,
   defaultShopMode,
   gameBranch,
@@ -42,6 +43,7 @@ import { checksum, ensureSafeParent, extractZip, filesBelow, inside } from '@/fi
 import { hasServerPdb, info, managedId, managedPath, ownedDirectory } from '@/runtime/layout';
 import { serverExecutableAt } from '@/runtime/install';
 import type { FileLibrary } from '@/server-files';
+import { combinedPlayerGuard } from './player-guard-compat';
 
 const diaDll = 'msdia140.dll';
 const execute = promisify(execFile);
@@ -377,6 +379,9 @@ export class PluginRuntime {
     const win64 = this.win64(instance.id);
     const instanceDirectory = managedPath(this.root, 'instances', instance.id);
     await ownedDirectory(this.root, win64, true);
+    if (selection.includes(QQ_COMMANDS_PLUGIN) && (await combinedPlayerGuard(win64))) {
+      throw new Error('请先卸载该地图上的旧版玩家防护插件，再安装 QQ 群指令插件。');
+    }
     const confirmStopped = () => this.confirmStopped(instance.id, signal);
     await confirmStopped();
     const shop =

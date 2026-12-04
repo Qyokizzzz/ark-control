@@ -1,6 +1,14 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { Bot, BotInput, QqGroup, Subscription, SubscriptionInput } from '@ark-control/common';
+import { qqBusinessLabels } from '@ark-control/common';
+import type {
+  Bot,
+  BotInput,
+  QqBusiness,
+  QqGroup,
+  Subscription,
+  SubscriptionInput,
+} from '@ark-control/common';
 import {
   BusinessError,
   Database,
@@ -15,6 +23,7 @@ import { QqClient, requireBot } from '@/qq/qq.client';
 import { QuotaService } from '@/qq/quota.service';
 import { requireMapAccess, resource } from '@/workspaces/access';
 import { findBot, isPlatformBot, withPlatformBot } from './platform-bot';
+import { registerBotBusiness } from './businesses';
 
 export function groupBindingCode(content: string) {
   return content.match(/(?:绑定|bind)\s+([A-Za-z0-9_-]{16})(?![A-Za-z0-9_-])/i)?.[1]?.toUpperCase();
@@ -28,6 +37,15 @@ export class BotsService {
     @Inject(QqClient) private readonly client: QqClient,
     @Inject(QuotaService) private readonly quotas: QuotaService,
   ) {}
+  async addBusiness(botId: string, kind: QqBusiness) {
+    return this.db.transaction(async (connection) => {
+      const bot = requireBot(await findBot(this.db, botId, connection));
+      const { entry, added } = await registerBotBusiness(this.db, connection, botId, kind);
+      if (added)
+        await this.control.audit('添加机器人业务', bot.name, qqBusinessLabels[kind], connection);
+      return entry;
+    });
+  }
   async save(input: Partial<BotInput>, id?: string) {
     if ((id && isPlatformBot(id)) || (input.appId && input.appId === config.PLATFORM_QQ_APP_ID))
       throw new BusinessError('PLATFORM_BOT_MANAGED', '平台 QQ 机器人的凭据由平台设置。', 403);
@@ -168,7 +186,7 @@ export class BotsService {
       await this.control.audit(
         '绑定 QQ 群',
         group.name,
-        '群身份已取得，需要在后台测试主动发送并设置部落订阅。',
+        '群身份已取得，可在机器人业务中使用此群。',
         connection,
         'QQ 绑定事件',
       );
@@ -203,10 +221,15 @@ export class BotsService {
       throw new BusinessError('QQ_SEND_FAILED', message);
     }
   }
-  async subscription(input: SubscriptionInput, id?: string) {
+  async subscription(input: SubscriptionInput, id?: string, businessBotId?: string) {
     return this.db.transaction(async (connection) => {
       const current = id ? await this.db.get('subscriptions', id, connection) : null;
       if (id && !current) throw new BusinessError('NOT_FOUND', '订阅不存在。', 404);
+      if (
+        businessBotId &&
+        (input.botId !== businessBotId || (current && current.botId !== businessBotId))
+      )
+        throw new BusinessError('BOT_GROUP_MISMATCH', '这条部落日志不属于此机器人。', 404);
       if (current)
         await requireMapAccess(this.db, 'subscriptions.write', current.instanceId, connection);
       await requireMapAccess(this.db, 'subscriptions.write', input.instanceId, connection);
@@ -237,8 +260,11 @@ export class BotsService {
         createdAt: current?.createdAt ?? nowIso(),
       };
       await this.db.put('subscriptions', value, connection);
+      await registerBotBusiness(this.db, connection, bot.id, 'tribe-logs');
+      if (current && current.botId !== bot.id)
+        await registerBotBusiness(this.db, connection, current.botId, 'tribe-logs');
       await this.control.audit(
-        '保存部落订阅',
+        '保存部落日志订阅',
         input.customer,
         `${input.tribeName} → ${group.name}，机器人：${bot.name}`,
         connection,
@@ -246,12 +272,15 @@ export class BotsService {
       return value;
     });
   }
-  async removeSubscription(id: string) {
+  async removeSubscription(id: string, businessBotId?: string) {
     return this.db.transaction(async (connection) => {
       const value = await resource(this.db, 'subscriptions', id, connection);
+      if (businessBotId && value.botId !== businessBotId)
+        throw new BusinessError('BOT_GROUP_MISMATCH', '这条部落日志不属于此机器人。', 404);
       await requireMapAccess(this.db, 'subscriptions.write', value.instanceId, connection);
+      await registerBotBusiness(this.db, connection, value.botId, 'tribe-logs');
       await this.db.remove('subscriptions', id, connection);
-      await this.control.audit('删除部落订阅', value.tribeName, value.customer, connection);
+      await this.control.audit('删除部落日志订阅', value.tribeName, value.customer, connection);
       return null;
     });
   }
@@ -260,10 +289,17 @@ export class BotsService {
       throw new BusinessError('PLATFORM_BOT_MANAGED', '平台 QQ 机器人由平台维护。', 403);
     await this.db.transaction(async (connection) => {
       if ((await this.db.list('subscriptions', connection)).some((item) => item.botId === id))
-        throw new BusinessError('BOT_IN_USE', '请先移除使用此机器人的订阅。');
-      for (const group of await this.db.list('groups', connection))
-        if (group.botId === id) await this.db.remove('groups', group.id, connection);
+        throw new BusinessError('BOT_IN_USE', '请先移除该机器人的部落日志订阅。');
+      const groups = (await this.db.list('groups', connection)).filter(
+        (group) => group.botId === id,
+      );
+      for (const group of groups) {
+        if ((await this.db.listBy('player-links', 'groupId', group.id, connection)).length)
+          throw new BusinessError('BOT_IN_USE', '请先在群指令业务中解除此机器人的玩家绑定。');
+        await this.db.remove('groups', group.id, connection);
+      }
       await this.db.remove('bots', id, connection);
+      await this.db.remove('bot-businesses', id, connection);
       await this.db.remove('bot-credentials', id, connection);
       await this.control.audit('删除机器人', id, '已删除其加密密钥和群绑定。', connection);
     });

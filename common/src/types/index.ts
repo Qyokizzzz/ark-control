@@ -112,6 +112,7 @@ export interface Instance {
 }
 export interface Bot {
   platformManaged?: boolean;
+  businesses?: import('@common/domain/qq-businesses').QqBusiness[];
   id: string;
   name: string;
   appId: string;

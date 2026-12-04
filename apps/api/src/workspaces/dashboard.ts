@@ -2,10 +2,17 @@ import {
   commandPermission,
   effectiveGameConfig,
   instanceTarget,
+  playerScope,
   workspacePermissions,
 } from '@ark-control/common';
-import type { Dashboard, Host, Instance, WorkspacePermission } from '@ark-control/common';
-import { allowed, hostTarget } from './access';
+import type {
+  Dashboard,
+  Host,
+  Instance,
+  PlayerLinkSettings,
+  WorkspacePermission,
+} from '@ark-control/common';
+import { allowed, gameTarget, hostTarget } from './access';
 import { workspaceContext } from './context';
 
 const mapActions = workspacePermissions.filter(([, , area]) => area === 'map').map(([key]) => key);
@@ -56,7 +63,10 @@ function hostLabel(host: Host): Host {
   };
 }
 
-export function workspaceDashboard(dashboard: Dashboard): Dashboard {
+export function workspaceDashboard(
+  dashboard: Dashboard,
+  links: Pick<PlayerLinkSettings, 'scopeId' | 'groupId'>[] = [],
+): Dashboard {
   if (workspaceContext.getStore()?.workspace?.role === 'owner') return dashboard;
   const maps = new Map(
     dashboard.instances.map((instance) => [instance.id, instanceTarget(instance)]),
@@ -81,6 +91,18 @@ export function workspaceDashboard(dashboard: Dashboard): Dashboard {
   );
   const editSubscriptions = instances.some((item) => allows(item.id, 'subscriptions.write'));
   const canSeeBots = allowed('bots.read') || allowed('bots.write');
+  const subscriptionBots = new Set(subscriptions.map(({ botId }) => botId));
+  const visibleScopes = new Set(
+    dashboard.instances
+      .filter((item) => allowed('players.read', gameTarget(item)))
+      .map(playerScope),
+  );
+  const commandGroups = new Set(
+    links.filter(({ scopeId }) => visibleScopes.has(scopeId)).map(({ groupId }) => groupId),
+  );
+  const commandBots = new Set(
+    dashboard.groups.filter(({ id }) => commandGroups.has(id)).map(({ botId }) => botId),
+  );
   const deliveries = dashboard.deliveries.filter((item) =>
     allows(item.instanceId, 'logs.read', 'logs.retry'),
   );
@@ -94,15 +116,20 @@ export function workspaceDashboard(dashboard: Dashboard): Dashboard {
     deliveries,
     bots: canSeeBots
       ? dashboard.bots
-      : editSubscriptions
-        ? dashboard.bots.map((item) => ({
+      : dashboard.bots
+          .filter(({ id }) => editSubscriptions || subscriptionBots.has(id) || commandBots.has(id))
+          .map((item) => ({
             ...item,
             appId: '',
             owner: '',
             lastError: null,
             verifiedAt: null,
-          }))
-        : [],
+            businesses: item.businesses?.filter((kind) =>
+              kind === 'tribe-logs'
+                ? editSubscriptions || subscriptionBots.has(item.id)
+                : commandBots.has(item.id),
+            ),
+          })),
     groups: canSeeBots
       ? dashboard.groups
       : dashboard.groups

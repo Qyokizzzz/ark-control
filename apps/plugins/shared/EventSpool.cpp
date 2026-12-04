@@ -1,30 +1,32 @@
-#include "Guard.h"
+#include "GameSupport.h"
 
 #include <algorithm>
-#include <array>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include <vector>
 
-namespace Guard::Spool {
+namespace ArkControl::Spool {
 namespace {
-constexpr std::array<const char*, 4> streams{"commands", "presence", "anomalies", "ballistics"};
-constexpr std::array<size_t, 4> limits{256, 512, 2048, 4096};
 constexpr size_t batchSize = 120;
 constexpr size_t diskBatchLimit = 256;
-std::array<std::deque<json>, streams.size()> queues;
+struct Queue {
+  Stream stream;
+  std::deque<json> pending;
+  size_t dropped{};
+};
+std::vector<Queue> queues;
 std::mutex mutex;
 std::condition_variable_any wake;
 std::jthread writer;
 std::filesystem::path outbox;
-bool fullReported = false;
-std::array<size_t, streams.size()> dropped{};
+std::string logName;
 
-bool Save(size_t stream, const json& data) {
-  const auto dir = outbox / streams[stream];
+bool Save(std::string_view stream, const json& data) {
+  const auto dir = outbox / stream;
   std::filesystem::create_directories(dir);
   size_t queued = 0;
   for (const auto& file : std::filesystem::directory_iterator(dir)) {
@@ -50,16 +52,17 @@ bool Save(size_t stream, const json& data) {
 }
 
 void Write(std::stop_token stop) {
-  std::array<json, streams.size()> batches;
+  std::vector<json> batches(queues.size());
+  bool fullReported = false;
   auto reportAt = Clock::now();
   for (;;) {
     {
       std::unique_lock lock(mutex);
-      wake.wait_for(lock, stop, std::chrono::milliseconds(700), [] { return !queues[0].empty(); });
+      wake.wait_for(lock, stop, std::chrono::milliseconds(700), [] { return !queues.front().pending.empty(); });
       for (size_t i = 0; i < queues.size(); ++i) {
-        if (!batches[i].empty() && batches[i].is_array()) continue;
+        if (!batches[i].empty()) continue;
         auto batch = json::array();
-        auto& queue = queues[i];
+        auto& queue = queues[i].pending;
         while (!queue.empty() && batch.size() < batchSize) {
           batch.push_back(std::move(queue.front()));
           queue.pop_front();
@@ -68,42 +71,51 @@ void Write(std::stop_token stop) {
       }
     }
     bool failed = false;
-    for (size_t i = 0; i < streams.size(); ++i) {
+    for (size_t i = 0; i < queues.size(); ++i) {
       if (batches[i].empty()) continue;
       try {
-        if (Save(i, batches[i])) batches[i].clear();
+        if (Save(queues[i].stream.name, batches[i])) batches[i].clear();
         else failed = true;
       } catch (...) {
         failed = true;
       }
     }
-    if (failed && !fullReported) Status("outbox-write", false);
+    if (failed && !fullReported) LogStatus(logName, "outbox-write", false);
     fullReported = failed;
     if (const auto now = Clock::now(); now >= reportAt || stop.stop_requested()) {
-      std::array<size_t, streams.size()> totals{};
-      {
-        const std::scoped_lock lock(mutex);
-        totals.swap(dropped);
-        dropped.fill(0);
+      std::scoped_lock lock(mutex);
+      for (auto& queue : queues) {
+        if (queue.dropped) {
+          std::fprintf(stderr, "[%s] %.*s queue full; dropped %zu events\n", logName.c_str(),
+              static_cast<int>(queue.stream.name.size()), queue.stream.name.data(), queue.dropped);
+          queue.dropped = 0;
+        }
       }
-      for (size_t i = 0; i < streams.size(); ++i)
-        if (totals[i]) std::fprintf(stderr, "[ArkControlPlayerGuard] %s queue full; dropped %zu events\n", streams[i], totals[i]);
       reportAt = now + std::chrono::minutes(1);
     }
     if (stop.stop_requested()) {
       const std::scoped_lock lock(mutex);
-      if (failed || std::all_of(queues.begin(), queues.end(), [](const auto& queue) { return queue.empty(); }))
+      if (failed || std::all_of(queues.begin(), queues.end(), [](const auto& queue) { return queue.pending.empty(); }))
         return;
     }
     if (failed) std::this_thread::sleep_for(std::chrono::milliseconds(800));
   }
 }
+
+void Run(std::stop_token stop) noexcept {
+  try { Write(stop); }
+  catch (...) { LogStatus(logName, "outbox-worker", false); }
+}
 }
 
-void Start() {
-  outbox = DataPath() / L"outbox";
+void Start(std::filesystem::path data, std::span<const Stream> streams, std::string_view plugin) {
+  if (writer.joinable() || streams.empty()) return;
+  outbox = data / L"outbox";
   std::filesystem::create_directories(outbox);
-  writer = std::jthread(Write);
+  logName = plugin;
+  queues.clear();
+  for (const auto& stream : streams) queues.push_back({stream});
+  writer = std::jthread(Run);
 }
 
 void Stop() {
@@ -116,16 +128,17 @@ void Stop() {
 bool Publish(json entry, bool urgent) {
   if (!writer.joinable() || entry.is_null()) return false;
   const auto stream = entry.value("stream", "");
-  const auto found = std::find(streams.begin(), streams.end(), stream);
-  if (found == streams.end()) return false;
-  const auto index = static_cast<size_t>(std::distance(streams.begin(), found));
   {
     const std::scoped_lock lock(mutex);
-    if (queues[index].size() >= limits[index]) {
-      ++dropped[index];
+    const auto found = std::find_if(queues.begin(), queues.end(), [&](const auto& queue) {
+      return queue.stream.name == stream;
+    });
+    if (found == queues.end()) return false;
+    if (found->pending.size() >= found->stream.limit) {
+      ++found->dropped;
       return false;
     }
-    queues[index].push_back(std::move(entry));
+    found->pending.push_back(std::move(entry));
   }
   if (urgent) wake.notify_one();
   return true;

@@ -40,19 +40,23 @@ json Snapshot(AShooterPlayerController* player, std::string_view weapon) {
 
 void Hook_GuardImpact(AShooterWeapon* weapon, FHitResult* hit, FVector* direction,
                       int damage, TSubclassOf<UDamageType> type, float impulse) {
+  if (!CanInspect()) {
+    GuardImpact_original(weapon, hit, direction, damage, type, impulse);
+    return;
+  }
   const ImpactContext context(weapon, hit);
   GuardImpact_original(weapon, hit, direction, damage, type, impulse);
 }
 
-json Capture(APrimalCharacter* character, AController* instigator, AActor* causer) {
+json Capture(APrimalCharacter* character, AController* instigator, const ImpactContext& impact) {
+  if (!character || character->IsPendingKillPending() || !IsAuthority(character)) return nullptr;
+  auto* weapon = impact.weapon;
+  if (!weapon || weapon->IsPendingKillPending()) return nullptr;
   auto* shooter = Controller(instigator);
   auto* target = OwnerPlayer(character);
-  if (!shooter || !target || shooter == target || !IsAuthority(character)) return nullptr;
-  const auto* impact = ImpactContext::current;
-  static auto* weaponClass = AShooterWeapon::GetPrivateStaticClass(L"/Script/ShooterGame");
-  auto* weapon = impact && impact->weapon ? impact->weapon
-      : causer && weaponClass && causer->IsA(weaponClass) ? static_cast<AShooterWeapon*>(causer) : nullptr;
-  if (!weapon || weapon->bPrimaryFireDoesMeleeAttack()() || OwnerPlayer(weapon->MyPawnField()) != shooter) return nullptr;
+  if (!shooter || !target || shooter == target) return nullptr;
+  if (weapon->bPrimaryFireDoesMeleeAttack()() ||
+      OwnerPlayer(weapon->MyPawnField()) != shooter) return nullptr;
   auto event = Snapshot(shooter, ClassName(weapon));
   auto victim = Identity(target);
   auto targetPosition = Vector(Position(character));
@@ -61,7 +65,7 @@ json Capture(APrimalCharacter* character, AController* instigator, AActor* cause
   event["target"] = std::move(victim);
   event["targetPosition"] = std::move(targetPosition);
   if (const auto* shot = ShotCapture::Current(weapon)) event["shotId"] = shot->at("id");
-  if (auto* hit = impact ? impact->hit : nullptr; hit && hit->GetActor() == character) {
+  if (auto* hit = impact.hit; hit && hit->GetActor() == character) {
     const auto bone = hit->BoneNameField().ToString().ToString();
     if (!bone.empty() && bone != "None" && bone.size() <= 120) event["bone"] = bone;
     if (auto point = Vector(hit->ImpactPointField()); !point.is_null()) event["hitPoint"] = std::move(point);
@@ -71,9 +75,12 @@ json Capture(APrimalCharacter* character, AController* instigator, AActor* cause
 
 float Hook_GuardDamage(APrimalCharacter* character, float damage, FDamageEvent* info,
                        AController* instigator, AActor* causer) {
+  const auto* impact = ImpactContext::current;
+  if (!impact || !CanInspect() || !instigator || damage <= 0)
+    return GuardDamage_original(character, damage, info, instigator, causer);
   json event;
   try {
-    if (damage > 0) event = Capture(character, instigator, causer);
+    event = Capture(character, instigator, *impact);
   } catch (...) {
     Status("ballistics-capture", false);
   }
@@ -137,11 +144,13 @@ void Rejected(AShooterPlayerController* player, std::string_view weapon, int min
 
 bool Start() {
   if (!Config().ballistics) return true;
-  damageInstalled = ArkApi::GetHooks().SetHook(damageHook, &Hook_GuardDamage, &GuardDamage_original);
-  if (!damageInstalled) return false;
   impactInstalled = ArkApi::GetHooks().SetHook(impactHook, &Hook_GuardImpact, &GuardImpact_original);
-  if (!impactInstalled) Status("ballistics-impact", false);
-  return true;
+  if (!impactInstalled) {
+    Status("ballistics-impact", false);
+    return false;
+  }
+  damageInstalled = ArkApi::GetHooks().SetHook(damageHook, &Hook_GuardDamage, &GuardDamage_original);
+  return damageInstalled;
 }
 
 void Stop() {

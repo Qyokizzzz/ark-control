@@ -2,13 +2,17 @@ import { lstat, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import {
   guardBatchSchema,
   PLAYER_GUARD_PLUGIN,
-  playerGuardReplyCommand,
+  QQ_COMMANDS_PLUGIN,
+  qqCommandsReplyCommand,
+  qqCommandsReplyTag,
+  qqPlayerBatchSchema,
 } from '@ark-control/common';
-import type { AgentInstance } from '@ark-control/common';
+import type { AgentInstance, ServerPluginId } from '@ark-control/common';
 import { z } from 'zod';
 import type { AgentClient } from '@/client';
 import { atomicJson, ensureSafeParent, inside } from '@/files';
 import { rcon } from '@/rcon';
+import { combinedPlayerGuard } from '../server-plugins/player-guard-compat';
 
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const spoolName = new RegExp(`^\\d{13}-${uuid}\\.json$`);
@@ -24,9 +28,40 @@ const replyResponse = z.object({
     )
     .max(128),
 });
-const streamOrder = ['commands', 'presence', 'anomalies', 'ballistics'] as const;
-const ack = 'ARK_CONTROL_PLAYER_GUARD_V1';
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+type Event = { stream: string; id: string; player: { steamId: string | null } };
+type Source = {
+  plugin: ServerPluginId;
+  folder: string;
+  streams: readonly string[];
+  path: string;
+  schema: z.ZodType<{ instanceId: string; events: Event[] }>;
+  reply?: { command: string; tag: string };
+  legacy?: boolean;
+};
+
+const guardSource: Source = {
+  plugin: PLAYER_GUARD_PLUGIN,
+  folder: 'ArkControlPlayerGuard',
+  streams: ['anomalies', 'ballistics'],
+  path: '/player-guard/batch',
+  schema: guardBatchSchema,
+};
+const qqSource: Source = {
+  plugin: QQ_COMMANDS_PLUGIN,
+  folder: 'ArkControlQqCommands',
+  streams: ['commands', 'presence'],
+  path: '/qq-commands/batch',
+  schema: qqPlayerBatchSchema,
+  reply: { command: qqCommandsReplyCommand, tag: qqCommandsReplyTag },
+};
+const combinedSource: Source = {
+  ...qqSource,
+  plugin: PLAYER_GUARD_PLUGIN,
+  folder: 'ArkControlPlayerGuard',
+  reply: { command: 'ArkControl.GuardReply', tag: 'ARK_CONTROL_PLAYER_GUARD_V1' },
+  legacy: true,
+};
 
 async function files(directory: string, filter: RegExp) {
   try {
@@ -40,11 +75,12 @@ async function files(directory: string, filter: RegExp) {
   }
 }
 
-export class PlayerGuardRuntime {
+class NativePlayerEventsRuntime {
   private busy = false;
   constructor(
     private readonly root: string,
     private readonly client: Pick<AgentClient, 'request'>,
+    private readonly sources: readonly Source[],
     private readonly send = rcon,
   ) {}
 
@@ -52,7 +88,8 @@ export class PlayerGuardRuntime {
     instance: AgentInstance,
     path: string,
     inbox: string,
-    stream: (typeof streamOrder)[number],
+    stream: string,
+    source: Source,
   ) {
     await ensureSafeParent(this.root, path);
     const file = await lstat(path);
@@ -65,26 +102,28 @@ export class PlayerGuardRuntime {
         return undefined;
       }
     })();
-    const parsed = guardBatchSchema.safeParse({ instanceId: instance.id, events });
+    const parsed = source.schema.safeParse({ instanceId: instance.id, events });
     if (!parsed.success || parsed.data.events.some((event) => event.stream !== stream)) {
       await rename(path, path + '.invalid');
-      console.warn('反作弊发现格式无效的本地记录，已保留供排查。');
+      console.warn('发现格式无效的插件记录，已保留供排查。', source.folder);
       return;
     }
-    const response = replyResponse.parse(
-      await this.client.request('/player-guard/batch', parsed.data),
-    );
+    const result = await this.client.request(source.path, parsed.data);
+    if (!source.reply) {
+      await unlink(path);
+      return;
+    }
+    const response = replyResponse.parse(result);
     const expected = new Map(
       parsed.data.events
         .filter((event) => event.stream === 'commands')
         .map((entry) => [entry.id, entry.player.steamId]),
     );
     for (const reply of response.replies) {
-      if (expected.get(reply.id) !== reply.steamId)
-        throw new Error('反作弊指令回执与原请求不匹配。');
+      if (expected.get(reply.id) !== reply.steamId) throw new Error('群指令回执与原请求不匹配。');
       expected.delete(reply.id);
     }
-    if (expected.size) throw new Error('反作弊指令回执不完整。');
+    if (expected.size) throw new Error('群指令回执不完整。');
     for (const reply of response.replies) {
       const target = inside(inbox, reply.id + '.json');
       await ensureSafeParent(this.root, target);
@@ -97,7 +136,8 @@ export class PlayerGuardRuntime {
     instance: AgentInstance,
     folder: string,
     inbox: string,
-    streams: readonly (typeof streamOrder)[number][],
+    streams: readonly string[],
+    source: Source,
   ) {
     for (const stream of streams) {
       const directory = inside(folder, 'outbox', stream);
@@ -105,11 +145,15 @@ export class PlayerGuardRuntime {
         0,
         stream === 'commands' ? 4 : 8,
       ))
-        await this.importFile(instance, inside(directory, name), inbox, stream);
+        await this.importFile(instance, inside(directory, name), inbox, stream, source);
     }
   }
 
-  private async deliver(instance: AgentInstance, inbox: string) {
+  private async deliver(
+    instance: AgentInstance,
+    inbox: string,
+    reply: NonNullable<Source['reply']>,
+  ) {
     if (instance.status !== 'running') return;
     const replies = (await files(inbox, replyName)).slice(0, 8);
     for (const name of replies) {
@@ -120,11 +164,11 @@ export class PlayerGuardRuntime {
         continue;
       }
       const id = name.slice(0, -'.json'.length);
-      const response = ack + ' ' + id;
+      const response = reply.tag + ' ' + id;
       const result = await this.send(
         instance.rconPort,
         instance.rconPassword,
-        playerGuardReplyCommand + ' ' + id,
+        reply.command + ' ' + id,
         2500,
         (text) => text.trim() === response,
       ).catch(() => '');
@@ -133,31 +177,46 @@ export class PlayerGuardRuntime {
   }
 
   private async map(instance: AgentInstance) {
+    const source = this.sources.find(({ plugin }) => instance.plugins?.installed.includes(plugin));
+    if (!source) return;
+    if (
+      source.legacy &&
+      !(await combinedPlayerGuard(
+        inside(this.root, 'instances', instance.id, 'ShooterGame', 'Binaries', 'Win64'),
+      ))
+    )
+      return;
     const folder = inside(
       this.root,
       'instances',
       instance.id,
       'ShooterGame',
       'Saved',
-      'ArkControlPlayerGuard',
+      source.folder,
     );
     const inbox = inside(folder, 'inbox');
-    const [commands, ...remaining] = streamOrder;
-    await this.upload(instance, folder, inbox, [commands]);
-    await this.deliver(instance, inbox);
-    await this.upload(instance, folder, inbox, remaining);
+    if (!source.reply) {
+      await this.upload(instance, folder, inbox, source.streams, source);
+      return;
+    }
+    await this.upload(instance, folder, inbox, ['commands'], source);
+    await this.deliver(instance, inbox, source.reply);
+    await this.upload(instance, folder, inbox, ['presence'], source);
   }
 
   async cycle(instances: AgentInstance[]) {
     if (this.busy || process.platform !== 'win32') return;
     this.busy = true;
     try {
-      const maps = instances.filter((map) => map.plugins?.installed.includes(PLAYER_GUARD_PLUGIN));
+      const maps = instances.filter((map) =>
+        this.sources.some(({ plugin }) => map.plugins?.installed.includes(plugin)),
+      );
       for (let offset = 0; offset < maps.length; offset += 3) {
         await Promise.all(
           maps.slice(offset, offset + 3).map((map) =>
             this.map(map).catch((error) => {
-              if (!missing(error)) console.warn('反作弊记录同步暂未完成', map.id);
+              if (!missing(error))
+                console.warn(this.sources[0]?.folder, '插件记录同步暂未完成', map.id);
             }),
           ),
         );
@@ -167,3 +226,12 @@ export class PlayerGuardRuntime {
     }
   }
 }
+
+export const nativePlayerRelays = (
+  root: string,
+  client: Pick<AgentClient, 'request'>,
+  send = rcon,
+) => ({
+  guard: new NativePlayerEventsRuntime(root, client, [guardSource], send),
+  qq: new NativePlayerEventsRuntime(root, client, [qqSource, combinedSource], send),
+});

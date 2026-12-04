@@ -34,9 +34,11 @@ bool IsBag(AActor* actor) {
 }
 
 bool Allowed(UPrimalInventoryComponent* inventory, AShooterPlayerController* player) {
-  auto* actor = inventory ? inventory->GetOwner() : nullptr;
-  auto* character = player ? player->GetPlayerCharacter() : nullptr;
-  if (character && IsAuthority(character) && actor && actor->RootComponentField() && IsBag(actor)) {
+  if (!CanInspect() || !player || !inventory) return true;
+  auto* actor = inventory->GetOwner();
+  auto* character = player->GetPlayerCharacter();
+  if (character && !character->IsPendingKillPending() && IsAuthority(character) && actor &&
+      !actor->IsPendingKillPending() && actor->RootComponentField() && IsBag(actor)) {
     const auto from = Position(character);
     const auto to = Position(actor);
     const auto distance = std::hypot(from.X - to.X, from.Y - to.Y, from.Z - to.Z);

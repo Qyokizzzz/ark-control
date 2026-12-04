@@ -4,10 +4,9 @@ import type { PlayerScope } from '@ark-control/common';
 import { request } from '@/api';
 import { Empty, PageHeading, PageLoading } from '@/components';
 import PlayerGuardLogs from '@/components/PlayerGuardLogs';
-import PlayerLinkSettings from '@/components/PlayerLinkSettings';
 import { useWorkspaceSelection } from '@/store/workspace-selection';
 
-type View = 'anomalies' | 'ballistics' | 'links';
+type View = 'anomalies' | 'ballistics';
 
 function GuardContent() {
   const [scopes, setScopes] = useState<PlayerScope[] | null>(null);
@@ -33,10 +32,7 @@ function GuardContent() {
 
   return (
     <>
-      <PageHeading
-        title="玩家防护"
-        description="查看游戏拦截和弹道记录，管理互通组的 QQ 绑定与奖励。"
-      />
+      <PageHeading title="玩家防护" description="查看游戏拦截和弹道记录。" />
       {error ? (
         <Alert severity="error">{error}</Alert>
       ) : !scopes ? (
@@ -66,13 +62,8 @@ function GuardContent() {
           >
             <Tab value="anomalies" label="异常日志" />
             <Tab value="ballistics" label="弹道分析" />
-            <Tab value="links" label="QQ 联动" />
           </Tabs>
-          {tab === 'links' ? (
-            <PlayerLinkSettings key={scope} scopeId={scope} />
-          ) : (
-            <PlayerGuardLogs key={scope + tab} scopeId={scope} stream={tab} />
-          )}
+          <PlayerGuardLogs key={scope + tab} scopeId={scope} stream={tab} />
         </>
       )}
     </>

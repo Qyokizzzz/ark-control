@@ -20,6 +20,7 @@ import { verifyWorkspaces } from './verify-workspaces.mjs';
 import { verifyIndependentShop } from './verify-independent-shop.mjs';
 import { verifyNavigationStartup } from './verify-navigation-startup.mjs';
 import { verifyServerPlugins } from './verify-server-plugins.mjs';
+import { verifyQqBusinesses } from './verify-qq-businesses.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const work = resolve(
@@ -38,6 +39,7 @@ const configOnly = process.env.ARK_VERIFY_ONLY_CONFIG === '1';
 const workspacesOnly = process.env.ARK_VERIFY_ONLY_WORKSPACES === '1';
 const navigationStartupOnly = process.env.ARK_VERIFY_ONLY_NAVIGATION_STARTUP === '1';
 const pluginsOnly = process.env.ARK_VERIFY_ONLY_PLUGINS === '1';
+const qqBusinessesOnly = process.env.ARK_VERIFY_ONLY_QQ_BUSINESSES === '1';
 const focusedComplete = new Error('focused verification complete');
 let instance;
 let hostToken;
@@ -605,6 +607,21 @@ try {
     400,
   );
   passed('机器人与群匹配、管理员订阅配置');
+  if (qqBusinessesOnly) {
+    const page = await focusedPage(password);
+    await verifyQqBusinesses({
+      page,
+      api,
+      agent,
+      dashboard,
+      passed,
+      bots: [bot1, bot2],
+      groups,
+      instance,
+    });
+    assert.deepEqual(browserErrors, []);
+    throw focusedComplete;
+  }
   const hostRoot = join(work, 'host-files');
   const executable = join(
     hostRoot,
@@ -1057,8 +1074,9 @@ try {
     ['connections', '好友联机'],
     ['players', '用户管理'],
     ['shop', '商店管理'],
-    ['subscriptions', '部落订阅'],
     ['bots', 'QQ 机器人'],
+    [`bots/${bot1.id}/tribe-logs`, '部落日志'],
+    ['player-guard', '玩家防护'],
     ['backups', '存档备份'],
     ['logs', '运行日志'],
     ['schedules', '维护计划'],
@@ -1070,6 +1088,16 @@ try {
     assert.ok(!(await page.getByText('页面暂时无法显示', { exact: true }).count()), path);
   }
   for (const [path, heading] of routes) await openPage(path, heading);
+  await verifyQqBusinesses({
+    page,
+    api,
+    agent,
+    dashboard,
+    passed,
+    bots: [bot1, bot2],
+    groups,
+    instance,
+  });
   await openPage(`instances/${instance.id}`, instance.name);
   await page.getByRole('tab', { name: '任务', exact: true }).click();
   const installErrorCell = page
@@ -1161,8 +1189,8 @@ try {
   }
   await openPage('', '运行概况');
   await page.getByRole('button', { name: '打开导航', exact: true }).click();
-  await page.getByRole('link', { name: '部落订阅', exact: true }).click();
-  await page.getByRole('heading', { name: '部落订阅', exact: true }).waitFor();
+  await page.getByRole('link', { name: 'QQ 机器人', exact: true }).click();
+  await page.getByRole('heading', { name: 'QQ 机器人', exact: true }).waitFor();
   await openPage('', '运行概况');
   await page.getByRole('button', { name: '新建地图', exact: true }).click();
   const dialog = page.getByRole('dialog');
@@ -1275,13 +1303,15 @@ try {
         {
           ok: true,
           partial: true,
-          scope: workspacesOnly
-            ? 'workspaces'
-            : configOnly
-              ? 'game-config'
-              : navigationStartupOnly
-                ? 'navigation-startup'
-                : 'management-and-branches',
+          scope: qqBusinessesOnly
+            ? 'qq-businesses'
+            : workspacesOnly
+              ? 'workspaces'
+              : configOnly
+                ? 'game-config'
+                : navigationStartupOnly
+                  ? 'navigation-startup'
+                  : 'management-and-branches',
           checks,
         },
         null,

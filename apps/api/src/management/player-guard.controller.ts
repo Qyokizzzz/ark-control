@@ -14,10 +14,10 @@ import {
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Injectable } from '@nestjs/common';
 import {
-  guardBatchSchema,
+  guardLogEventSchema,
   playerLinkSettingsSchema,
   playerScope,
-  playerScopes,
+  qqPlayerEventSchema,
 } from '@ark-control/common';
 import type { BallisticsEntry, GuardBatch, GuardLogEntry, GuardLogPage } from '@ark-control/common';
 import { z } from 'zod';
@@ -25,9 +25,10 @@ import { AgentGuard } from '@/agents/agent.guard';
 import type { AgentRequest } from '@/agents/agent.guard';
 import { Public } from '@/auth';
 import { BusinessError, Database, parse } from '@/infrastructure';
-import { allowed, gameTarget, requireGameAccess } from '@/workspaces/access';
+import { requireGameAccess } from '@/workspaces/access';
+import { readablePlayerScopes } from '@/workspaces/player-scopes';
 import { inspectBallistics } from './guard-ballistics';
-import { PlayerLinksService } from './player-links';
+import { PlayerLinksService } from '@/qq/player-links';
 
 const scopeSchema = z.string().min(1).max(112);
 const steamSchema = z.string().regex(/^765\d{14}$/);
@@ -44,10 +45,7 @@ const querySchema = z
 @Injectable()
 export class PlayerGuardService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
-  constructor(
-    @Inject(Database) private readonly db: Database,
-    @Inject(PlayerLinksService) private readonly links: PlayerLinksService,
-  ) {}
+  constructor(@Inject(Database) private readonly db: Database) {}
 
   onModuleInit() {
     this.timer = setInterval(() => {
@@ -61,13 +59,7 @@ export class PlayerGuardService implements OnModuleInit, OnModuleDestroy {
   }
 
   async scopes() {
-    const instances = await this.db.list('instances');
-    const permitted = new Set(
-      instances
-        .filter((instance) => allowed('players.read', gameTarget(instance)))
-        .map(playerScope),
-    );
-    return playerScopes(instances).filter(({ id }) => permitted.has(id));
+    return readablePlayerScopes(this.db);
   }
 
   async batch(hostId: string, input: GuardBatch) {
@@ -75,26 +67,13 @@ export class PlayerGuardService implements OnModuleInit, OnModuleDestroy {
     if (!instance || instance.hostId !== hostId)
       throw new BusinessError('GUARD_TARGET_FORBIDDEN', '主机不能提交其他地图的记录。', 403);
     const scopeId = playerScope(instance);
-    const hasLogs = input.events.some(
-      (event) => event.stream === 'anomalies' || event.stream === 'ballistics',
-    );
-    const links = hasLogs ? await this.db.listBy('player-links', 'scopeId', scopeId) : [];
+    const links = await this.db.listBy('player-links', 'scopeId', scopeId);
     const bySteam = new Map(links.map((link) => [link.steamId, link]));
-    const presence = [];
     const logs: GuardLogEntry[] = [];
-    const replies: { id: string; steamId: string; text: string }[] = [];
     const now = Date.now();
     for (const event of input.events) {
       const age = now - Date.parse(event.at);
-      if (event.stream === 'commands') {
-        const text =
-          age > 10 * 60000 || age < -3 * 60000
-            ? '本次指令已过期，请重新发送。'
-            : await this.links.gameCommand(instance, event);
-        replies.push({ id: event.id, steamId: event.player.steamId, text });
-      } else if (event.stream === 'presence') {
-        if (age <= 20 * 60000 && age >= -3 * 60000) presence.push(event);
-      } else if (age <= (event.stream === 'ballistics' ? 3 : 30) * 86400000 && age >= -3 * 60000) {
+      if (age <= (event.stream === 'ballistics' ? 3 : 30) * 86400000 && age >= -3 * 60000) {
         const link = event.player.steamId ? bySteam.get(event.player.steamId) : undefined;
         logs.push({
           ...event,
@@ -106,11 +85,7 @@ export class PlayerGuardService implements OnModuleInit, OnModuleDestroy {
         });
       }
     }
-    await Promise.all([
-      this.db.recordGuardEvents(logs),
-      this.links.recordPresence(instance, presence),
-    ]);
-    return { replies };
+    await this.db.recordGuardEvents(logs);
   }
 
   async events(input: z.infer<typeof querySchema>): Promise<GuardLogPage> {
@@ -151,6 +126,7 @@ export class PlayerGuardController {
   @Get('logs') logs(@Query() query: unknown) {
     return this.guard.events(parse(querySchema, query));
   }
+  // Settings endpoints remain available while older panels are in use.
   @Get('links') settings(@Query('scopeId') scope: unknown) {
     return this.links.settings(parse(scopeSchema, scope));
   }
@@ -169,8 +145,31 @@ export class PlayerGuardController {
 @UseGuards(AgentGuard)
 @Controller('agent/player-guard')
 export class AgentPlayerGuardController {
-  constructor(@Inject(PlayerGuardService) private readonly guard: PlayerGuardService) {}
-  @Post('batch') batch(@Req() request: AgentRequest, @Body() body: unknown) {
-    return this.guard.batch(request.agentHostId, parse(guardBatchSchema, body));
+  constructor(
+    @Inject(PlayerGuardService) private readonly guard: PlayerGuardService,
+    @Inject(PlayerLinksService) private readonly links: PlayerLinksService,
+  ) {}
+  @Post('batch') async batch(@Req() request: AgentRequest, @Body() body: unknown) {
+    const { instanceId, events } = parse(
+      z.object({
+        instanceId: z.uuid(),
+        events: z
+          .array(z.union([guardLogEventSchema, qqPlayerEventSchema]))
+          .min(1)
+          .max(128),
+      }),
+      body,
+    );
+    const logs = events.filter(
+      (event) => event.stream === 'anomalies' || event.stream === 'ballistics',
+    );
+    const commands = events.filter(
+      (event) => event.stream === 'commands' || event.stream === 'presence',
+    );
+    // The combined plugin and older Agents used this endpoint for both streams.
+    if (logs.length) await this.guard.batch(request.agentHostId, { instanceId, events: logs });
+    return commands.length
+      ? this.links.agentBatch(request.agentHostId, { instanceId, events: commands })
+      : { replies: [] };
   }
 }

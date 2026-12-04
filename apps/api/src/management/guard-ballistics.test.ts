@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { BallisticsEntry, GuardIdentity } from '@ark-control/common';
+import type { BallisticsEntry, PlayerIdentity } from '@ark-control/common';
 import { inspectBallistics } from './guard-ballistics';
 
-const shooter: GuardIdentity = { steamId: '76561198000000001', steamName: 'One', gameName: '射手' };
-const victim: GuardIdentity = { steamId: '76561198000000002', steamName: 'Two', gameName: '目标' };
+const shooter: PlayerIdentity = {
+  steamId: '76561198000000001',
+  steamName: 'One',
+  gameName: '射手',
+};
+const victim: PlayerIdentity = { steamId: '76561198000000002', steamName: 'Two', gameName: '目标' };
 
 function samples(count: number, missed = -1) {
   const entries: (BallisticsEntry & { instanceId: string })[] = [];

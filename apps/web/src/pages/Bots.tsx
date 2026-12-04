@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Link } from 'react-router';
 import {
   Alert,
   Box,
@@ -21,6 +22,7 @@ import {
   StarIcon,
 } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
+import { qqBusinessLabels, qqBusinessSchema } from '@ark-control/common';
 import type { Bot } from '@ark-control/common';
 import { useUiStore, useWorkspaceStore } from '@/store';
 import { request } from '@/api';
@@ -58,6 +60,7 @@ export default function Bots() {
   const [testId, setTestId] = useState<string | null>(null);
   const [groupEdit, setGroupEdit] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [businessBot, setBusinessBot] = useState<Bot | null>(null);
   const handleCreateClick = useCallback(() => setEdit('new'), []);
   const handleCallbackCopyClick = useCallback(
     (id: string) => {
@@ -140,7 +143,7 @@ export default function Bots() {
     <>
       <PageHeading
         title={t('QQ 机器人')}
-        description="默认机器人与客户自带机器人分别管理，订阅选择后才会向对应群发送。"
+        description="在每个机器人下绑定 QQ 群，添加部落日志或群指令业务。"
         action={
           botWrite && (
             <Button
@@ -153,16 +156,12 @@ export default function Bots() {
           )
         }
       />
-      <Alert severity="info" sx={{ mb: 3 }}>
-        接入顺序：保存凭据 → 验证凭据 → 配置事件入口 → 生成绑定码并在群里发送 →
-        测试主动推送。密钥不会在列表或日志中展示。
-      </Alert>
       {bots.length ? (
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', xl: '1fr 1fr' }, gap: 3 }}>
           {bots.map((bot) => {
             const groups = data?.groups.filter((item) => item.botId === bot.id) ?? [];
             return (
-              <Surface key={bot.id} sx={{ p: 3 }}>
+              <Surface key={bot.id} role="region" aria-label={bot.name} sx={{ p: 3 }}>
                 <Stack
                   direction={{ xs: 'column', sm: 'row' }}
                   alignItems={{ xs: 'flex-start', sm: 'center' }}
@@ -181,9 +180,11 @@ export default function Bots() {
                           <Chip label={t('默认机器人')} color="primary" variant="outlined" />
                         )}
                       </Stack>
-                      <Typography variant="caption" color="text.secondary">
-                        AppID {bot.appId} · {bot.owner || '平台管理'}
-                      </Typography>
+                      {bot.appId && (
+                        <Typography variant="caption" color="text.secondary">
+                          AppID {bot.appId} · {bot.owner || '平台管理'}
+                        </Typography>
+                      )}
                     </Box>
                   </Stack>
                   <Status value={bot.enabled ? bot.status : 'offline'} />
@@ -193,6 +194,39 @@ export default function Bots() {
                     {bot.lastError}
                   </Alert>
                 )}
+                <Stack spacing={1.5} sx={{ my: 2.5 }}>
+                  <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+                    <Typography variant="subtitle1">业务</Typography>
+                    {botWrite &&
+                      qqBusinessSchema.options.some((kind) => !bot.businesses?.includes(kind)) && (
+                        <Button
+                          size="small"
+                          startIcon={<PlusIcon size={16} />}
+                          onClick={() => setBusinessBot(bot)}
+                        >
+                          添加业务
+                        </Button>
+                      )}
+                  </Stack>
+                  {bot.businesses?.length ? (
+                    <Stack direction="row" flexWrap="wrap" gap={1}>
+                      {bot.businesses.map((kind) => (
+                        <Button
+                          key={kind}
+                          component={Link}
+                          to={`/bots/${bot.id}/${kind}`}
+                          variant="outlined"
+                        >
+                          {qqBusinessLabels[kind]}
+                        </Button>
+                      ))}
+                    </Stack>
+                  ) : (
+                    <Typography variant="body2" color="text.secondary">
+                      暂无业务
+                    </Typography>
+                  )}
+                </Stack>
                 {botWrite && (
                   <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mb: 3 }}>
                     <Button
@@ -237,7 +271,7 @@ export default function Bots() {
                   凭据验证：{formatDate(bot.verifiedAt)} ·{' '}
                   {bot.certified ? '按认证机器人配额' : '按未认证机器人配额'}
                 </Typography>
-                {bot.eventMode === 'webhook' && (!bot.platformManaged || botWrite) && (
+                {bot.appId && bot.eventMode === 'webhook' && (!bot.platformManaged || botWrite) && (
                   <Box sx={{ mt: 3, p: 2, bgcolor: 'action.hover', borderRadius: 2, minWidth: 0 }}>
                     <Typography sx={{ mb: 1 }}>HTTPS 事件回调</Typography>
                     <Typography
@@ -276,7 +310,8 @@ export default function Bots() {
                           <Box sx={{ minWidth: 0 }}>
                             <Typography noWrap>{item.name}</Typography>
                             <Typography variant="caption" color="text.secondary">
-                              {item.groupNumber || `ID …${item.openId.slice(-8)}`}
+                              {item.groupNumber ||
+                                (item.openId ? `ID …${item.openId.slice(-8)}` : '')}
                             </Typography>
                           </Box>
                           {botWrite && (
@@ -324,6 +359,33 @@ export default function Bots() {
             }
           />
         </Surface>
+      )}
+      {businessBot && (
+        <FormDialog
+          title="添加机器人业务"
+          description={businessBot.name}
+          initial={{ kind: '' }}
+          fields={[
+            {
+              key: 'kind',
+              label: '业务',
+              kind: 'select',
+              required: true,
+              options: qqBusinessSchema.options
+                .filter((kind) => !businessBot.businesses?.includes(kind))
+                .map((kind) => ({ value: kind, label: qqBusinessLabels[kind] })),
+            },
+          ]}
+          submitLabel="添加业务"
+          onClose={() => setBusinessBot(null)}
+          onSubmit={async ({ kind }) => {
+            const business = qqBusinessSchema.parse(kind);
+            await mutate(
+              () => request(`/bots/${businessBot.id}/businesses`, 'POST', { kind: business }),
+              `已添加「${qqBusinessLabels[business]}」业务`,
+            );
+          }}
+        />
       )}
       {edit && (
         <FormDialog
@@ -434,7 +496,7 @@ export default function Bots() {
       {remove && (
         <ConfirmDialog
           title="删除机器人"
-          message="删除此机器人的凭据和群绑定。已有订阅引用时需要先移除订阅。"
+          message="删除此机器人的凭据和群绑定。请先移除该机器人的部落日志订阅并解除玩家绑定。"
           onClose={() => setRemove(null)}
           onConfirm={() => mutate(() => request(`/bots/${remove.id}`, 'DELETE'))}
           destructive

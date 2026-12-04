@@ -3,6 +3,7 @@ import type { ShopMode } from '@common/management';
 import { DINO_GRANT_PLUGIN } from '@common/management/dino-grants';
 import { PLAYER_GRANTS_FEATURE } from '@common/management/player-grants';
 import { PLAYER_GUARD_FEATURE, PLAYER_GUARD_PLUGIN } from '@common/management/player-guard';
+import { QQ_COMMANDS_FEATURE, QQ_COMMANDS_PLUGIN } from '@common/management/qq-player-commands';
 import type { Command, GameBranch, PlayerScope } from '@common/types';
 
 export const SERVER_PLUGINS_FEATURE = 'server-plugins-v1';
@@ -24,6 +25,7 @@ export const pluginIdSchema = z.enum([
   'improved-commands',
   DINO_GRANT_PLUGIN,
   PLAYER_GUARD_PLUGIN,
+  QQ_COMMANDS_PLUGIN,
 ]);
 export const pluginBranchSchema = z.enum(['public', 'preaquatica']);
 export type ServerPluginId = z.infer<typeof pluginIdSchema>;
@@ -67,9 +69,14 @@ export const serverPlugins: Record<
     dll: 'ArkControlDinoGrant.dll',
   },
   [PLAYER_GUARD_PLUGIN]: {
-    name: '反作弊与玩家联动插件',
+    name: '玩家防护插件',
     folder: 'ArkControlPlayerGuard',
     dll: 'ArkControlPlayerGuard.dll',
+  },
+  [QQ_COMMANDS_PLUGIN]: {
+    name: 'QQ 群指令插件',
+    folder: 'ArkControlQqCommands',
+    dll: 'ArkControlQqCommands.dll',
   },
   'improved-commands': {
     name: 'ImprovedCommands',
@@ -118,6 +125,7 @@ const pluginFeatures: Partial<Record<PluginKey, string>> = {
   'improved-commands': IMPROVED_COMMANDS_PLUGIN_FEATURE,
   [DINO_GRANT_PLUGIN]: PLAYER_GRANTS_FEATURE,
   [PLAYER_GUARD_PLUGIN]: PLAYER_GUARD_FEATURE,
+  [QQ_COMMANDS_PLUGIN]: QQ_COMMANDS_FEATURE,
 };
 
 export function unsupportedPlugin(ids: readonly PluginKey[], features: readonly string[] = []) {

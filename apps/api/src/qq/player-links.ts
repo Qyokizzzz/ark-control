@@ -1,24 +1,28 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { emptyPlayer, playerKey, playerScope } from '@ark-control/common';
 import type {
   Bot,
-  GuardIdentity,
-  GuardPresence,
+  PlayerIdentity,
+  PlayerPresenceEvent,
   Instance,
   ManagedPlayer,
   NativePlayerCommand,
   PlayerLinkSettings,
+  PlayerLinkView,
+  QqPlayerBatch,
   QqGroup,
 } from '@ark-control/common';
 import { z } from 'zod';
 import { ControlService } from '@/control';
 import { BusinessError, Database } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
-import { ManagementService } from './management.service';
-import type { ManagementAction } from './management.service';
+import { ManagementService } from '../management/management.service';
+import type { ManagementAction } from '../management/management.service';
 import { QqClient } from '@/qq/qq.client';
-import { isPlatformBot } from '@/qq/platform-bot';
+import { findBot, isPlatformBot } from '@/qq/platform-bot';
+import { registerBotBusiness } from './businesses';
 import { requireGameAccess } from '@/workspaces/access';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
 
@@ -118,7 +122,8 @@ function eventCommand(text: string) {
 }
 
 @Injectable()
-export class PlayerLinksService {
+export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
+  private cleanup?: ReturnType<typeof setInterval>;
   constructor(
     @Inject(Database) private readonly db: Database,
     @Inject(ManagementService) private readonly management: ManagementService,
@@ -126,17 +131,45 @@ export class PlayerLinksService {
     @Inject(QqClient) private readonly client: QqClient,
   ) {}
 
-  async settings(scopeId: string) {
+  onModuleInit() {
+    this.cleanup = setInterval(() => {
+      void this.db.pruneQqPlayerCommands().catch(() => console.warn('清理群指令回执失败'));
+    }, 20 * 60000);
+    this.cleanup.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.cleanup) clearInterval(this.cleanup);
+  }
+
+  async settings(scopeId: string, botId?: string): Promise<PlayerLinkView> {
     await requireGameAccess(this.db, 'players.read', scopeId);
+    if (botId && !(await findBot(this.db, botId)))
+      throw new BusinessError('BOT_NOT_FOUND', '机器人不存在。', 404);
     const owner = workspaceContext.getStore()?.workspace?.role === 'owner';
     const [settings, links, groups] = await Promise.all([
       this.db.get('player-link-settings', scopeId),
       this.db.listBy('player-links', 'scopeId', scopeId),
-      owner ? this.db.list('groups') : Promise.resolve([]),
+      owner || botId ? this.db.list('groups') : Promise.resolve([]),
     ]);
+    const botForGroup = new Map(groups.map(({ id, botId }) => [id, botId]));
+    const configuredBot = settings && botForGroup.get(settings.groupId);
+    const otherBot = Boolean(botId && configuredBot && configuredBot !== botId);
+    const visibleGroups = owner ? groups.filter((group) => !botId || group.botId === botId) : [];
+    const visibleLinks = links.filter((link) => {
+      if (!botId) return true;
+      if (otherBot) return false;
+      const linkedBot = botForGroup.get(link.groupId);
+      return linkedBot === botId || (owner && !linkedBot);
+    });
     return {
-      settings: settings && { ...settings, revision: settings.revision ?? 0 },
-      links: links.map(({ id, scopeId, groupId, steamId, qqNumber, nickname, boundAt }) => ({
+      settings:
+        !otherBot && settings && (!botId || configuredBot || owner)
+          ? { ...settings, revision: settings.revision ?? 0 }
+          : null,
+      revision: settings?.revision ?? 0,
+      otherBot,
+      links: visibleLinks.map(({ id, scopeId, groupId, steamId, qqNumber, nickname, boundAt }) => ({
         id,
         scopeId,
         groupId,
@@ -145,19 +178,22 @@ export class PlayerLinksService {
         nickname,
         boundAt,
       })),
-      groups: groups.map(({ id, name, groupNumber }) => ({ id, name, groupNumber })),
-      canConfigure: owner,
+      groups: visibleGroups.map(({ id, name, groupNumber }) => ({ id, name, groupNumber })),
+      canConfigure: owner && (!otherBot || links.length === 0),
     };
   }
 
-  async configure(input: PlayerLinkSettings) {
+  async configure(input: PlayerLinkSettings, botId?: string) {
     const ownWorkspace = workspaceContext.getStore()?.workspace;
     if (ownWorkspace?.role !== 'owner')
-      throw new BusinessError('WORKSPACE_FORBIDDEN', '只有服主可以配置群联动和经济权限。', 403);
+      throw new BusinessError('WORKSPACE_FORBIDDEN', '只有服主可以配置群指令和经济权限。', 403);
     return this.db.transaction(async (connection) => {
       await requireGameAccess(this.db, 'players.write', input.scopeId, connection);
       const group = await this.db.get('groups', input.groupId, connection);
-      if (!group) throw fail('QQ_GROUP_REQUIRED', '请选择此工作空间已绑定的 QQ 群。');
+      if (!group || (botId && group.botId !== botId))
+        throw fail('QQ_GROUP_REQUIRED', '请选择此机器人已绑定的 QQ 群。');
+      if (botId && !(await findBot(this.db, botId, connection)))
+        throw new BusinessError('BOT_NOT_FOUND', '机器人不存在。', 404);
       if (
         isPlatformBot(group.botId) &&
         (await this.db.locateQqGroupWorkspace(group.botId, group.openId)) !== ownWorkspace.id
@@ -174,7 +210,7 @@ export class PlayerLinksService {
         throw fail('QQ_ADMIN_NOT_LINKED', '只可授权此群里已经绑定的玩家。');
       const previous = await this.db.get('player-link-settings', input.scopeId, connection);
       if ((previous?.revision ?? 0) !== input.revision)
-        throw fail('QQ_CONFIG_CHANGED', 'QQ 联动配置已更新，请刷新页面后编辑。');
+        throw fail('QQ_CONFIG_CHANGED', '群指令配置已更新，请刷新页面后编辑。');
       if (previous && previous.groupId !== input.groupId && links.length)
         throw fail('QQ_GROUP_HAS_LINKS', '请先解除这组旧群的玩家绑定，再更换群。');
       const record = {
@@ -184,17 +220,33 @@ export class PlayerLinksService {
         moderatorSteamIds: [...new Set(input.moderatorSteamIds)],
       };
       await this.db.put('player-link-settings', record, connection);
-      await this.control.audit('更新玩家联动', input.scopeId, group.name, connection);
+      await registerBotBusiness(this.db, connection, group.botId, 'group-commands');
+      if (previous && previous.groupId !== group.id) {
+        const oldGroup = await this.db.get('groups', previous.groupId, connection);
+        if (oldGroup && oldGroup.botId !== group.botId)
+          await registerBotBusiness(this.db, connection, oldGroup.botId, 'group-commands');
+      }
+      await this.control.audit('更新群指令配置', input.scopeId, group.name, connection);
       return record;
     });
   }
 
-  async unlink(scopeId: string, steamId: string) {
+  async unlink(scopeId: string, steamId: string, botId?: string) {
     if (workspaceContext.getStore()?.workspace?.role !== 'owner')
       throw new BusinessError('WORKSPACE_FORBIDDEN', '只有服主可以解除绑定。', 403);
     return this.db.transaction(async (connection) => {
       await requireGameAccess(this.db, 'players.write', scopeId, connection);
       const id = playerKey(scopeId, steamId);
+      const settings = await this.db.get('player-link-settings', scopeId, connection);
+      if (botId) {
+        if (!(await findBot(this.db, botId, connection)))
+          throw new BusinessError('BOT_NOT_FOUND', '机器人不存在。', 404);
+        const link = await this.db.get('player-links', id, connection);
+        const groupId = link?.groupId ?? settings?.groupId;
+        const group = groupId && (await this.db.get('groups', groupId, connection));
+        if (group && group.botId !== botId)
+          throw new BusinessError('GROUP_NOT_FOUND', '这名玩家未绑定此机器人的群。', 404);
+      }
       await this.db.remove('player-links', id, connection);
       for (const token of await this.db.listBy(
         'player-link-tokens',
@@ -204,7 +256,6 @@ export class PlayerLinksService {
       ))
         if (token.scopeId === scopeId)
           await this.db.remove('player-link-tokens', token.id, connection);
-      const settings = await this.db.get('player-link-settings', scopeId, connection);
       const previousRevision = settings?.revision ?? 0;
       const revoke = settings?.moderatorSteamIds.includes(steamId) ?? false;
       if (settings && revoke)
@@ -226,7 +277,7 @@ export class PlayerLinksService {
 
   private async observedPlayer(
     instance: Instance,
-    identity: GuardIdentity,
+    identity: PlayerIdentity,
     at: string,
     connection: Connection,
   ) {
@@ -259,7 +310,7 @@ export class PlayerLinksService {
     return player;
   }
 
-  async recordPresence(instance: Instance, events: GuardPresence[]) {
+  async recordPresence(instance: Instance, events: PlayerPresenceEvent[]) {
     if (!events.length) return;
     await this.db.transaction(async (connection) => {
       const current = await this.db.get('instances', instance.id, connection);
@@ -272,6 +323,29 @@ export class PlayerLinksService {
       for (const event of events)
         await this.observedPlayer(current, event.player, event.at, connection);
     });
+  }
+
+  async agentBatch(hostId: string, input: QqPlayerBatch) {
+    const instance = await this.db.get('instances', input.instanceId);
+    if (!instance || instance.hostId !== hostId)
+      throw new BusinessError('QQ_COMMAND_TARGET_FORBIDDEN', '主机不能提交其他地图的群指令。', 403);
+    const presence: PlayerPresenceEvent[] = [];
+    const replies: { id: string; steamId: string; text: string }[] = [];
+    const now = Date.now();
+    for (const event of input.events) {
+      const age = now - Date.parse(event.at);
+      if (event.stream === 'presence') {
+        if (age <= 20 * 60000 && age >= -3 * 60000) presence.push(event);
+        continue;
+      }
+      const text =
+        age > 10 * 60000 || age < -3 * 60000
+          ? '本次指令已过期，请重新发送。'
+          : await this.gameCommand(instance, event);
+      replies.push({ id: event.id, steamId: event.player.steamId, text });
+    }
+    await this.recordPresence(instance, presence);
+    return { replies };
   }
 
   private async savedReply(
@@ -315,10 +389,10 @@ export class PlayerLinksService {
       async (connection) => {
         const current = await this.db.get('instances', instance.id, connection);
         if (!current || current.hostId !== instance.hostId || playerScope(current) !== scopeId)
-          throw fail('GUARD_TARGET_CHANGED', '地图归属已变化，请重新发送指令。');
+          throw fail('QQ_COMMAND_TARGET_CHANGED', '地图归属已变化，请重新发送指令。');
         const player = await this.observedPlayer(current, event.player, event.at, connection);
         const settings = await this.db.get('player-link-settings', scopeId, connection);
-        if (!settings) return '服主尚未为这张地图配置 QQ 玩家联动。';
+        if (!settings) return '服主尚未为这张地图配置群指令。';
         const group = await this.db.get('groups', settings.groupId, connection);
         if (!group) return '当前互通组的 QQ 群未绑定。';
         const link = await this.db.get('player-links', id, connection);

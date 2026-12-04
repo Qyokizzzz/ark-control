@@ -33,12 +33,19 @@ struct FiringScope {
 };
 
 uint64 ShooterId(AShooterWeapon* weapon) {
-  auto* player = weapon && IsAuthority(weapon) ? OwnerPlayer(weapon->MyPawnField()) : nullptr;
+  auto* player = weapon && !weapon->IsPendingKillPending() && IsAuthority(weapon)
+      ? OwnerPlayer(weapon->MyPawnField()) : nullptr;
   return player ? ArkApi::GetApiUtils().GetSteamIdFromController(player) : 0;
 }
 
 void Hook_GuardWeaponEquip(AShooterWeapon* weapon) {
+  if (!CanInspect() || !weapon || weapon->IsPendingKillPending()) {
+    GuardWeaponEquip_original(weapon);
+    return;
+  }
+  auto weak = GetWeakReference(weapon);
   GuardWeaponEquip_original(weapon);
+  weapon = weak.Get();
   if (const auto steam = ShooterId(weapon); steam) {
     if (players.size() >= 4096 && !players.contains(steam)) return;
     auto& state = players[steam];
@@ -50,9 +57,9 @@ void Hook_GuardWeaponEquip(AShooterWeapon* weapon) {
 
 template <typename Fire>
 bool GuardedFire(AShooterWeapon* weapon, Fire fire) {
-  if (!weapon || firing == weapon || weapon->bPrimaryFireDoesMeleeAttack()()) return fire();
+  if (!CanInspect() || !weapon || firing == weapon) return fire();
   const auto steam = ShooterId(weapon);
-  if (!steam) return fire();
+  if (!steam || weapon->bPrimaryFireDoesMeleeAttack()()) return fire();
   auto* player = OwnerPlayer(weapon->MyPawnField());
   const auto now = Clock::now();
   if (players.size() >= 4096 && !players.contains(steam)) {
@@ -103,15 +110,17 @@ bool Hook_GuardFire(AShooterWeapon* weapon) {
 }
 
 void Hook_GuardHandleFire(AShooterWeapon* weapon) {
-  if (!weapon || firing == weapon || !IsAuthority(weapon)) {
+  if (!CanInspect() || !weapon || firing == weapon || !ShooterId(weapon)) {
     GuardHandleFire_original(weapon);
     return;
   }
   GuardedFire(weapon, [weapon] {
     const auto lastFire = weapon->LastFireTimeField();
     const auto ammo = weapon->CurrentAmmoInClipField();
+    auto weak = GetWeakReference(weapon);
     GuardHandleFire_original(weapon);
-    return weapon->LastFireTimeField() > lastFire || weapon->CurrentAmmoInClipField() < ammo;
+    auto* live = weak.Get();
+    return live && (live->LastFireTimeField() > lastFire || live->CurrentAmmoInClipField() < ammo);
   });
 }
 }

@@ -86,7 +86,9 @@ function LinkEditor({
           </TextField>
         ) : (
           <Typography variant="body2" color="text.secondary">
-            {settings.groupId ? '已配置 QQ 群。群和奖励由服主维护。' : '服主尚未配置 QQ 联动。'}
+            {settings.groupId
+              ? '已配置 QQ 群。群和奖励由服主维护。'
+              : '此机器人尚未配置该服的群指令。'}
           </Typography>
         )}
         {!groups.length && canConfigure && (
@@ -211,7 +213,7 @@ function LinkEditor({
   );
 }
 
-export default function PlayerLinkSettings({ scopeId }: { scopeId: string }) {
+export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string; botId: string }) {
   const [view, setView] = useState<PlayerLinkView | null>(null);
   const [draft, setDraft] = useState<LinkSettings | null>(null);
   const [unlinking, setUnlinking] = useState<PlayerLinkSummary | null>(null);
@@ -219,16 +221,17 @@ export default function PlayerLinkSettings({ scopeId }: { scopeId: string }) {
   const [busy, setBusy] = useState(false);
   const notify = useUiStore((state) => state.notify);
   const query = new URLSearchParams({ scopeId }).toString();
+  const business = `/bots/${encodeURIComponent(botId)}/group-commands`;
   useEffect(() => {
     let active = true;
-    void request<PlayerLinkView>(`/player-guard/links?${query}`).then(
+    void request<PlayerLinkView>(`${business}/settings?${query}`).then(
       (data) => {
         if (!active) return;
         setView(data);
         setDraft(
           data.settings ?? {
             scopeId,
-            revision: 0,
+            revision: data.revision,
             groupId: '',
             welcomeCoins: 0,
             checkInCoins: 0,
@@ -238,23 +241,26 @@ export default function PlayerLinkSettings({ scopeId }: { scopeId: string }) {
         );
       },
       (failure: unknown) => {
-        if (active) setError(failure instanceof Error ? failure.message : '无法加载 QQ 联动。');
+        if (active) setError(failure instanceof Error ? failure.message : '无法加载群指令配置。');
       },
     );
     return () => {
       active = false;
     };
-  }, [query, scopeId]);
+  }, [business, query, scopeId]);
 
   if (!view || !draft) return error ? <Alert severity="error">{error}</Alert> : <LinearProgress />;
   const save = async (settings: LinkSettings) => {
     setBusy(true);
     setError('');
     try {
-      const saved = await request<LinkSettings>('/player-guard/links', 'PUT', settings);
+      const saved = await request<LinkSettings>(`${business}/settings`, 'PUT', settings);
       setDraft(saved);
-      setView((current) => current && { ...current, settings: saved });
-      notify('QQ 联动配置已保存。');
+      setView(
+        (current) =>
+          current && { ...current, settings: saved, otherBot: false, revision: saved.revision },
+      );
+      notify('群指令配置已保存。');
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '保存失败。');
     } finally {
@@ -265,7 +271,7 @@ export default function PlayerLinkSettings({ scopeId }: { scopeId: string }) {
     if (!unlinking) return;
     const steamId = unlinking.steamId;
     const result = await request<{ previousRevision: number; revision: number }>(
-      `/player-guard/links/${encodeURIComponent(steamId)}?${query}`,
+      `${business}/links/${encodeURIComponent(steamId)}?${query}`,
       'DELETE',
     );
     const drop = (settings: LinkSettings) => ({
@@ -288,6 +294,13 @@ export default function PlayerLinkSettings({ scopeId }: { scopeId: string }) {
   return (
     <Stack spacing={2}>
       {error && <Alert severity="error">{error}</Alert>}
+      {view.otherBot && (
+        <Alert severity="info">
+          {view.canConfigure
+            ? '此服当前使用另一机器人。保存后将改用当前机器人。'
+            : '此服的群指令由另一机器人提供。'}
+        </Alert>
+      )}
       <LinkEditor
         value={{ ...view, settings: draft }}
         busy={busy}

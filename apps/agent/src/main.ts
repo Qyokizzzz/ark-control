@@ -8,6 +8,7 @@ import {
   CONFIG_SYNC_FEATURE,
   PLAYER_GRANTS_FEATURE,
   PLAYER_GUARD_FEATURE,
+  QQ_COMMANDS_FEATURE,
   DINO_MAP_RULES_FEATURE,
   TITAN_SOUL_GRANTS_FEATURE,
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
@@ -42,7 +43,7 @@ import { ConnectionRuntime } from '@/connections';
 import { FileLibrary } from '@/server-files';
 import { IndependentShopBridge, ManagementRuntime } from '@/management';
 import { DinoGrantRuntime } from '@/management/dino-grants';
-import { PlayerGuardRuntime } from '@/management/player-guard';
+import { nativePlayerRelays } from '@/management/native-player-events';
 import { queryBranchBuilds } from '@/runtime/branches';
 import { steamCmd } from '@/runtime/install';
 import { redactText } from '@/privacy';
@@ -134,7 +135,7 @@ async function main() {
   });
   const management = new ManagementRuntime(config, client, activeMaps);
   const dinoGrants = new DinoGrantRuntime(config.root, client, activeMaps);
-  const playerGuard = new PlayerGuardRuntime(config.root, client);
+  const relays = nativePlayerRelays(config.root, client);
   const independentShop = new IndependentShopBridge(config.root, client);
   await runtime.initialize();
   const reader = new LogReader(
@@ -266,7 +267,8 @@ async function main() {
         privateValues.set(instance.id, [instance.rconPassword, instance.config.serverPassword]);
       library.sync(instances);
       if (!data.disconnectRequested) {
-        void playerGuard.cycle(instances);
+        void relays.guard.cycle(instances);
+        void relays.qq.cycle(instances);
         void independentShop.cycle(instances);
         void dinoGrants
           .cycle(instances)
@@ -374,6 +376,7 @@ async function main() {
             'management-v1',
             PLAYER_GRANTS_FEATURE,
             PLAYER_GUARD_FEATURE,
+            QQ_COMMANDS_FEATURE,
             DINO_MAP_RULES_FEATURE,
             TITAN_SOUL_GRANTS_FEATURE,
             independentShopFeature,

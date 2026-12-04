@@ -7,7 +7,7 @@ import { BotsService, groupBindingCode } from '@/qq/bots.service';
 import { signQqChallenge, verifyQqRequest } from '@/qq/signatures';
 import { runInWorkspace } from '@/workspaces/context';
 import { findBot, isPlatformBot } from './platform-bot';
-import { PlayerLinksService } from '@/management/player-links';
+import { PlayerLinksService } from './player-links';
 
 export interface QqWebhookRequest extends Request {
   rawBody?: Buffer;
