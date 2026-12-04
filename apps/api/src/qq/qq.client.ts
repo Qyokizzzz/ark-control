@@ -76,7 +76,10 @@ export class QqClient {
       throw new QqFailure('QQ 事件连接地址不可用，请检查机器人权限。', 'retry');
     return data.url;
   }
-  async send(bot: Bot, openId: string, content: string): Promise<string> {
+  async reply(bot: Bot, openId: string, messageId: string, content: string) {
+    return this.send(bot, openId, content, messageId);
+  }
+  async send(bot: Bot, openId: string, content: string, messageId?: string): Promise<string> {
     if (!bot.enabled) throw new QqFailure('机器人已停用。', 'blocked');
     const token = await this.token(bot);
     let response: Response;
@@ -86,7 +89,11 @@ export class QqClient {
         {
           method: 'POST',
           headers: { Authorization: `QQBot ${token}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ msg_type: 0, content }),
+          body: JSON.stringify({
+            msg_type: 0,
+            content,
+            ...(messageId ? { msg_id: messageId, msg_seq: 1 } : {}),
+          }),
           signal: AbortSignal.timeout(15000),
         },
       );
@@ -112,7 +119,7 @@ export class QqClient {
     if (response.status >= 500)
       throw new QqFailure('QQ 服务暂时异常，发送结果需要人工确认。', 'uncertain', data.code);
     throw new QqFailure(
-      `QQ 拒绝发送（${data.code ?? response.status}），请检查主动消息权限、群设置和消息长度。`,
+      `QQ 拒绝发送（${data.code ?? response.status}），请检查消息权限、群设置和消息长度。`,
       'blocked',
       data.code,
     );

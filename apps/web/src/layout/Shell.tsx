@@ -33,6 +33,7 @@ import {
   PulseIcon,
   RobotIcon,
   ScrollIcon,
+  ShieldCheckIcon,
   SquaresFourIcon,
   UsersThreeIcon,
 } from '@phosphor-icons/react';
@@ -64,6 +65,12 @@ const navigation = [
     permission: /^(players|commerce|branches)\./,
   },
   { path: '/server-files', label: '服务端文件', icon: HardDrivesIcon, permission: /^files\./ },
+  {
+    path: '/player-guard',
+    label: '玩家防护',
+    icon: ShieldCheckIcon,
+    permission: /^players\.read$/,
+  },
   { path: '/connections', label: '好友联机', icon: UsersThreeIcon, permission: /^connections\./ },
   {
     path: '/subscriptions',

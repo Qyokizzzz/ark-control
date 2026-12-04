@@ -42,6 +42,9 @@ import type {
   PluginPackage,
   PlayerGrantJob,
   ClusterPreset,
+  PlayerLink,
+  PlayerLinkSettings,
+  GuardLogEntry,
 } from '@ark-control/common';
 import { config } from '@/infrastructure/config';
 import { BusinessError } from '@/infrastructure/errors';
@@ -106,6 +109,25 @@ export interface Session {
 }
 export interface RecordMap {
   'managed-players': ManagedPlayer;
+  'player-links': PlayerLink;
+  'player-link-settings': PlayerLinkSettings & { id: string };
+  'player-link-tokens': {
+    id: string;
+    scopeId: string;
+    groupId: string;
+    steamId: string;
+    qqNumber: string;
+    expiresAt: string;
+  };
+  'player-command-replies': { id: string; text: string; createdAt: string; privateUntil?: string };
+  'player-reward-claims': {
+    id: string;
+    scopeId: string;
+    steamId: string;
+    amount: number;
+    at: string;
+    taskId: string | null;
+  };
   'player-presence': PlayerPresence & { id: string };
   'dino-grants': PlayerGrantJob;
   'player-bans': PlayerBan;
@@ -223,6 +245,14 @@ export class Database implements OnModuleInit, OnModuleDestroy {
       INDEX idx_workspace_updated(workspace_id,kind,updated_at), INDEX idx_public_resource(kind,id)
     ) ENGINE=InnoDB`);
     await ensureResourceSchema(this.pool);
+    await this.pool.execute(`CREATE TABLE IF NOT EXISTS player_guard_events (
+      workspace_id CHAR(36) NOT NULL, id CHAR(36) NOT NULL, scope_id VARCHAR(112) NOT NULL,
+      stream VARCHAR(12) NOT NULL, steam_id CHAR(17) NOT NULL, observed_at BIGINT NOT NULL,
+      instance_id CHAR(36) NOT NULL, body JSON NOT NULL,
+      PRIMARY KEY(workspace_id,id), INDEX idx_guard_scope(workspace_id,scope_id,stream,observed_at),
+      INDEX idx_guard_player(workspace_id,scope_id,stream,steam_id,observed_at),
+      INDEX idx_guard_retention(stream,observed_at)
+    ) ENGINE=InnoDB`);
     await this.pool.execute(
       'CREATE TABLE IF NOT EXISTS workspace_event_keys (workspace_id CHAR(36) NOT NULL, instance_id VARCHAR(100) NOT NULL, source_id VARCHAR(200) NOT NULL, event_id VARCHAR(100) NOT NULL, PRIMARY KEY(workspace_id,instance_id,source_id)) ENGINE=InnoDB',
     );
@@ -346,6 +376,82 @@ export class Database implements OnModuleInit, OnModuleDestroy {
       [botId, codeHash],
     );
     return rows.length === 1 ? String(rows[0]!.workspace_id) : null;
+  }
+  async locateQqGroupWorkspace(botId: string, openId: string) {
+    await this.ready;
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT workspace_id FROM resources WHERE kind='groups' AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.botId'))=? AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.openId'))=? LIMIT 2",
+      [botId, openId],
+    );
+    return rows.length === 1 ? String(rows[0]!.workspace_id) : null;
+  }
+
+  async recordGuardEvents(events: GuardLogEntry[]) {
+    if (!events.length) return;
+    await this.ready;
+    const workspaceId = this.workspaceId;
+    const values = events.map((event) => [
+      workspaceId,
+      event.id,
+      event.scopeId,
+      event.stream,
+      event.player.steamId ?? '',
+      Date.parse(event.at),
+      event.instanceId,
+      JSON.stringify(event),
+    ]);
+    await this.pool.query(
+      'INSERT IGNORE INTO player_guard_events(workspace_id,id,scope_id,stream,steam_id,observed_at,instance_id,body) VALUES ?',
+      [values],
+    );
+  }
+
+  async guardEvents(
+    scopeId: string,
+    stream: GuardLogEntry['stream'],
+    steamId: string,
+    before: { at: number; id: string },
+    limit: number,
+  ) {
+    await this.ready;
+    const params: (string | number)[] = [
+      this.workspaceId,
+      scopeId,
+      stream,
+      before.at,
+      before.at,
+      before.id,
+    ];
+    if (steamId) params.push(steamId);
+    params.push(limit);
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT body FROM player_guard_events WHERE workspace_id=? AND scope_id=? AND stream=? AND (observed_at<? OR (observed_at=? AND id<?))' +
+        (steamId ? ' AND steam_id=?' : '') +
+        ' ORDER BY observed_at DESC,id DESC LIMIT ?',
+      params,
+    );
+    return rows.map(parseBody<GuardLogEntry>);
+  }
+
+  async pruneGuardEvents(now: number) {
+    await this.ready;
+    for (const [stream, days] of [
+      ['ballistics', 3],
+      ['anomalies', 30],
+    ] as const) {
+      await this.pool.execute(
+        'DELETE FROM player_guard_events WHERE stream=? AND observed_at<? LIMIT 25000',
+        [stream, now - days * 86400000],
+      );
+    }
+    await this.pool.execute(
+      "DELETE FROM resources WHERE kind='player-link-tokens' AND updated_at < CURRENT_TIMESTAMP(3) - INTERVAL 10 MINUTE LIMIT 5000",
+    );
+    await this.pool.execute(
+      "DELETE FROM resources WHERE kind='player-command-replies' " +
+        'AND (updated_at < CURRENT_TIMESTAMP(3) - INTERVAL 7 DAY OR ' +
+        "(JSON_CONTAINS_PATH(body,'one','$.privateUntil') AND updated_at < CURRENT_TIMESTAMP(3) - INTERVAL 12 MINUTE)) LIMIT 5000",
+    );
   }
   async forEachActiveWorkspace(callback: (workspaceId: string) => Promise<void>) {
     const active = await this.inStates('workspaces', ['active']);

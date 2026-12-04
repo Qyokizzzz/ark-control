@@ -35,6 +35,12 @@ import { AgentGuard, AgentsController, AgentsService, EnrollmentController } fro
 import { AgentPackageController } from '@/agents/agent-package.controller';
 import { AgentBackupsController, BackupsController } from '@/backups';
 import { MaintenanceService } from '@/maintenance.service';
+import { PlayerLinksService } from '@/management/player-links';
+import {
+  AgentPlayerGuardController,
+  PlayerGuardController,
+  PlayerGuardService,
+} from '@/management/player-guard.controller';
 import {
   AgentServerPluginsController,
   ServerPluginsController,
@@ -84,6 +90,8 @@ class HealthController {
     AgentManagementController,
     DinoGrantsController,
     AgentDinoGrantsController,
+    AgentPlayerGuardController,
+    PlayerGuardController,
     ServerFilesController,
     AgentFileTasksController,
     ServerPluginsController,
@@ -107,6 +115,8 @@ class HealthController {
     WorkspacesService,
     ManagementService,
     DinoGrantsService,
+    PlayerGuardService,
+    PlayerLinksService,
     IndependentShopService,
     BranchUpdatesService,
     ServerFilesService,

@@ -3,6 +3,7 @@ import { Shell } from '@/layout';
 import {
   BackupsPage,
   PlayersPage,
+  PlayerGuardPage,
   ShopPage,
   ConnectionsPage,
   ClusterSettingsPage,
@@ -38,6 +39,7 @@ const routes: RouteObject[] = [
       { path: 'instances/:id', element: <InstanceDetailsPage /> },
       { path: 'hosts', element: <HostsPage /> },
       { path: 'players', element: <PlayersPage /> },
+      { path: 'player-guard', element: <PlayerGuardPage /> },
       { path: 'shop', element: <ShopPage /> },
       { path: 'connections', element: <ConnectionsPage /> },
       { path: 'subscriptions', element: <SubscriptionsPage /> },

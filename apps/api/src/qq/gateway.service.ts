@@ -6,6 +6,7 @@ import { Database, config } from '@/infrastructure';
 import { BotsService } from '@/qq/bots.service';
 import { QqClient } from '@/qq/qq.client';
 import { runInWorkspace } from '@/workspaces/context';
+import { PlayerLinksService } from '@/management/player-links';
 
 type Session = {
   workspaceId: string;
@@ -25,6 +26,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
     @Inject(Database) private readonly db: Database,
     @Inject(QqClient) private readonly client: QqClient,
     @Inject(BotsService) private readonly bots: BotsService,
+    @Inject(PlayerLinksService) private readonly playerLinks: PlayerLinksService,
   ) {}
   onModuleInit() {
     if (config.QQ_GATEWAY_ENABLED === 'false') return;
@@ -119,8 +121,10 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
             ['GROUP_AT_MESSAGE_CREATE', 'GROUP_MESSAGE_CREATE'].includes(packet.t ?? '') &&
             packet.d?.group_openid &&
             packet.d.content
-          )
+          ) {
             await this.bots.receiveGroupBinding(bot.id, packet.d.group_openid, packet.d.content);
+            await this.playerLinks.receiveGroup(bot, packet.d);
+          }
         }).catch(() => undefined);
       });
       socket.on('error', () => socket.close());

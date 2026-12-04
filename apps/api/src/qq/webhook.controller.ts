@@ -7,6 +7,7 @@ import { BotsService, groupBindingCode } from '@/qq/bots.service';
 import { signQqChallenge, verifyQqRequest } from '@/qq/signatures';
 import { runInWorkspace } from '@/workspaces/context';
 import { findBot, isPlatformBot } from './platform-bot';
+import { PlayerLinksService } from '@/management/player-links';
 
 export interface QqWebhookRequest extends Request {
   rawBody?: Buffer;
@@ -39,6 +40,7 @@ export class QqWebhookController {
   constructor(
     @Inject(Database) private readonly db: Database,
     @Inject(BotsService) private readonly bots: BotsService,
+    @Inject(PlayerLinksService) private readonly playerLinks: PlayerLinksService,
   ) {}
 
   @Post(':botId') async receive(
@@ -98,6 +100,7 @@ export class QqWebhookController {
           );
         }
       } else await this.bots.receiveGroupBinding(bot.id, packet.d.group_openid, packet.d.content);
+      await this.playerLinks.receiveGroup(bot, packet.d);
       await this.bots.setStatus(bot.id, 'verified', null, true);
     }
     // QQ callbacks require their native acknowledgment, outside the admin envelope.

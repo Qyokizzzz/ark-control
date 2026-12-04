@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ShopMode } from '@common/management';
 import { DINO_GRANT_PLUGIN } from '@common/management/dino-grants';
 import { PLAYER_GRANTS_FEATURE } from '@common/management/player-grants';
+import { PLAYER_GUARD_FEATURE, PLAYER_GUARD_PLUGIN } from '@common/management/player-guard';
 import type { Command, GameBranch, PlayerScope } from '@common/types';
 
 export const SERVER_PLUGINS_FEATURE = 'server-plugins-v1';
@@ -22,6 +23,7 @@ export const pluginIdSchema = z.enum([
   'ark-control-shop',
   'improved-commands',
   DINO_GRANT_PLUGIN,
+  PLAYER_GUARD_PLUGIN,
 ]);
 export const pluginBranchSchema = z.enum(['public', 'preaquatica']);
 export type ServerPluginId = z.infer<typeof pluginIdSchema>;
@@ -63,6 +65,11 @@ export const serverPlugins: Record<
     name: '恐龙与物资发放插件',
     folder: 'ArkControlDinoGrant',
     dll: 'ArkControlDinoGrant.dll',
+  },
+  [PLAYER_GUARD_PLUGIN]: {
+    name: '反作弊与玩家联动插件',
+    folder: 'ArkControlPlayerGuard',
+    dll: 'ArkControlPlayerGuard.dll',
   },
   'improved-commands': {
     name: 'ImprovedCommands',
@@ -110,6 +117,7 @@ const pluginFeatures: Partial<Record<PluginKey, string>> = {
   'arkshop-ui': ARKSHOP_UI_PLUGIN_FEATURE,
   'improved-commands': IMPROVED_COMMANDS_PLUGIN_FEATURE,
   [DINO_GRANT_PLUGIN]: PLAYER_GRANTS_FEATURE,
+  [PLAYER_GUARD_PLUGIN]: PLAYER_GUARD_FEATURE,
 };
 
 export function unsupportedPlugin(ids: readonly PluginKey[], features: readonly string[] = []) {

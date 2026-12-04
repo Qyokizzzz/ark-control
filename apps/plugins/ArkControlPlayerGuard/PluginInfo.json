@@ -1,0 +1,7 @@
+{
+  "FullName": "ArkControlPlayerGuard",
+  "Description": "ASE gameplay safeguards, ballistics telemetry and linked player commands.",
+  "Version": 1.0,
+  "MinApiVersion": 3.55,
+  "Dependencies": []
+}

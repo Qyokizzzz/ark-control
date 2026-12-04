@@ -1,0 +1,13 @@
+{
+  "C4Limit": true,
+  "LootProtection": true,
+  "LootDistanceCm": 450,
+  "LootLineOfSight": true,
+  "ArmorProtection": true,
+  "ArmorSwapCooldownMs": 350,
+  "FireRateControl": true,
+  "MinShotIntervalMs": 40,
+  "WeaponMinShotIntervalMs": {},
+  "Ballistics": true,
+  "PlayerCommands": true
+}

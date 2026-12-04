@@ -103,7 +103,7 @@ http.interceptors.response.use(
 );
 export async function request<T>(
   path: string,
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET',
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' = 'GET',
   data?: unknown,
 ): Promise<T> {
   return (await http.request<ApiEnvelope<T>>({ url: path, method, data })).data.data;

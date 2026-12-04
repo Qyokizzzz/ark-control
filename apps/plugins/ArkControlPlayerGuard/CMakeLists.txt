@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.24)
+project(ArkControlPlayerGuard LANGUAGES CXX)
+
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "Build ArkControlPlayerGuard with Windows x64 MSVC")
+endif()
+
+set(ARKAPI_SDK "" CACHE PATH "ASE ArkApi SDK")
+find_path(ARKAPI_INCLUDE API/ARK/Ark.h HINTS "${ARKAPI_SDK}/version/Core/Public" "${ARKAPI_SDK}/include" REQUIRED)
+find_library(ARKAPI_LIBRARY ArkApi HINTS "${ARKAPI_SDK}/out_lib" "${ARKAPI_SDK}/lib" REQUIRED)
+
+add_library(ArkControlPlayerGuard SHARED
+  Plugin.cpp Guard.cpp Spool.cpp C4.cpp Loot.cpp Armor.cpp Weapons.cpp Ballistics.cpp
+  PlayerCommands.cpp PlayerPresence.cpp)
+target_compile_features(ArkControlPlayerGuard PRIVATE cxx_std_20)
+target_include_directories(ArkControlPlayerGuard SYSTEM PRIVATE "${ARKAPI_INCLUDE}")
+target_compile_definitions(ArkControlPlayerGuard PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(ArkControlPlayerGuard PRIVATE /utf-8 /bigobj)
+target_precompile_headers(ArkControlPlayerGuard PRIVATE <API/ARK/Ark.h> <json.hpp>)
+target_link_libraries(ArkControlPlayerGuard PRIVATE "${ARKAPI_LIBRARY}" ole32)
+
+install(TARGETS ArkControlPlayerGuard RUNTIME DESTINATION ArkControlPlayerGuard)
+install(FILES Config.json PluginInfo.json DESTINATION ArkControlPlayerGuard)

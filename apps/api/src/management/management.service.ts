@@ -26,7 +26,9 @@ import type {
   EconomyLink,
   GameCommerceEvent,
   Instance,
+  IndependentWallet,
   Json,
+  ManagedPlayer,
   ManagementKind,
   ManagementState,
   ManagementTask,
@@ -68,6 +70,13 @@ const gameActions = workspacePermissions
   .filter(([, , area]) => area === 'game')
   .map(([action]) => action);
 const ledgerKinds = ['sync', 'coins', 'vip-grant', 'vip-revoke'] as const;
+const independentEconomy = (wallet?: IndependentWallet | null) => ({
+  balance: wallet?.balance ?? 0,
+  balanceUpdatedAt: wallet?.updatedAt ?? null,
+  vip: wallet?.vip ?? [],
+  vipUpdatedAt: wallet?.updatedAt ?? null,
+  permissionGroups: undefined,
+});
 
 function shopChanges(current: Record<string, Json>, draft: Record<string, Json>) {
   const fields = (value: Json | undefined) =>
@@ -113,6 +122,12 @@ export class ManagementService {
     if (!instances.length)
       throw new BusinessError('SCOPE_NOT_FOUND', '请选择有效的互通组或独立服。', 404);
     return instances;
+  }
+  async playerEconomy(player: ManagedPlayer, connection: Connection) {
+    const mode = await this.independent.mode(player.scopeId, connection);
+    if (mode === 'arkshop') return { mode, data: player };
+    const wallet = await this.db.get('independent-wallets', player.id, connection);
+    return { mode, data: { ...player, ...independentEconomy(wallet) } };
   }
   async state(scopeId = '', query = '', page = 1, filter = 'all'): Promise<ManagementState> {
     const instances = await this.db.list('instances');
@@ -187,15 +202,7 @@ export class ManagementService {
               permissionGroups: undefined,
             }
           : {}),
-        ...(commerce && shopMode === 'independent'
-          ? {
-              balance: wallets.get(item.id)?.balance ?? 0,
-              balanceUpdatedAt: wallets.get(item.id)?.updatedAt ?? null,
-              vip: wallets.get(item.id)?.vip ?? [],
-              vipUpdatedAt: wallets.get(item.id)?.updatedAt ?? null,
-              permissionGroups: undefined,
-            }
-          : {}),
+        ...(commerce && shopMode === 'independent' ? independentEconomy(wallets.get(item.id)) : {}),
         onlineMaps: presence
           .filter((sample) => sample.players.some((p) => p.steamId === item.steamId))
           .map((sample) => sample.instanceId),
@@ -382,8 +389,8 @@ export class ManagementService {
       return draft;
     });
   }
-  async enqueue(input: ManagementAction) {
-    return this.db.transaction(async (connection) => {
+  async enqueue(input: ManagementAction, transaction?: Connection) {
+    const queue = async (connection: Connection) => {
       if (workspaceContext.getStore()?.actor)
         await requireGameAccess(
           this.db,
@@ -725,7 +732,8 @@ export class ManagementService {
       );
       player = null;
       return created;
-    });
+    };
+    return transaction ? queue(transaction) : this.db.transaction(queue);
   }
   async shopPreview(scopeId: string, id: string): Promise<ShopPublishPreview> {
     await requireGameAccess(this.db, 'shop.write', scopeId);
@@ -1136,7 +1144,8 @@ export class ManagementService {
             'managed-players',
             {
               ...player,
-              name: observed.name,
+              name: player.gameName || observed.name,
+              steamName: player.steamName || (sample.source === 'rcon' ? observed.name : undefined),
               names: [...new Set([...player.names, observed.name])].slice(-30),
               lastSeenAt: sample.sampledAt,
               lastMapId: instance.id,

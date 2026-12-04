@@ -476,6 +476,8 @@ export interface PlayerPresence {
   }[];
 }
 export interface ManagedPlayer {
+  steamName?: string;
+  gameName?: string;
   permissionGroups?: string[];
   id: string;
   scopeId: string;

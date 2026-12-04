@@ -4,6 +4,7 @@ import type { GameBranch, Instance, Json, PlayerScope } from '@common/types';
 export * from './independent-shop';
 export * from './dino-grants';
 export * from './player-grants';
+export * from './player-guard';
 
 export const arkShopUiKeys = [
   'F1',

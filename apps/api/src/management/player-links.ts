@@ -1,0 +1,665 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { emptyPlayer, playerKey, playerScope } from '@ark-control/common';
+import type {
+  Bot,
+  GuardIdentity,
+  GuardPresence,
+  Instance,
+  ManagedPlayer,
+  NativePlayerCommand,
+  PlayerLinkSettings,
+  QqGroup,
+} from '@ark-control/common';
+import { z } from 'zod';
+import { ControlService } from '@/control';
+import { BusinessError, Database } from '@/infrastructure';
+import type { Connection } from '@/infrastructure';
+import { ManagementService } from './management.service';
+import type { ManagementAction } from './management.service';
+import { QqClient } from '@/qq/qq.client';
+import { isPlatformBot } from '@/qq/platform-bot';
+import { requireGameAccess } from '@/workspaces/access';
+import { runInWorkspace, workspaceContext } from '../workspaces/context';
+
+const openId = z.string().min(1).max(200);
+const qqEvent = z.object({
+  id: openId,
+  group_openid: openId,
+  content: z.string().max(64000),
+  timestamp: z.union([z.string().max(80), z.number().finite()]).optional(),
+  author: z.object({
+    member_openid: openId,
+    bot: z.boolean().optional(),
+    member_role: z.string().max(30).optional(),
+    nickname: z.string().max(120).optional(),
+    username: z.string().max(120).optional(),
+    nick: z.string().max(120).optional(),
+  }),
+  mentions: z
+    .array(
+      z.union([
+        openId,
+        z.object({
+          member_openid: openId.optional(),
+          user_openid: openId.optional(),
+          openid: openId.optional(),
+          id: openId.optional(),
+        }),
+      ]),
+    )
+    .max(30)
+    .nullish(),
+});
+type QqEvent = z.infer<typeof qqEvent>;
+
+const weekdays = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const economyTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+const shortName = (value: string) =>
+  value
+    .replace(/[\p{Cc}<>@]/gu, '')
+    .trim()
+    .slice(0, 80);
+const hash = (...parts: string[]) =>
+  createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const fail = (code: string, message: string) => new BusinessError(code, message, 409);
+type RequestedReward = 'welcome' | 'check-in' | 'lottery';
+const labels: Record<RequestedReward, string> = {
+  welcome: '新手礼包',
+  'check-in': '打卡',
+  lottery: '抽奖',
+};
+const rewardCommands: Record<string, RequestedReward> = {
+  '/新手礼包': 'welcome',
+  '/打卡': 'check-in',
+  '/抽奖': 'lottery',
+};
+const commands = new Set([
+  '/绑定',
+  '/昵称',
+  '/资料',
+  '/新手礼包',
+  '/打卡',
+  '/抽奖',
+  '/加金币',
+  '/加VIP',
+  '/授权',
+  '/撤销授权',
+]);
+
+export function linkedDay(at = new Date()) {
+  return weekdays.format(at);
+}
+
+export function drawPlayerCoins(prizes: PlayerLinkSettings['lottery'], random = randomInt) {
+  const total = prizes.reduce((sum, prize) => sum + prize.weight, 0);
+  if (!total) return null;
+  let ticket = random(total);
+  for (const prize of prizes) {
+    ticket -= prize.weight;
+    if (ticket < 0) return prize.coins;
+  }
+  throw new Error('Lottery ticket was outside the configured range');
+}
+
+function eventCommand(text: string) {
+  return /^\s*(?:<@!?[^\s<>]+>\s*)*(\/[^\s]+)(?:\s+([^\r\n]*))?$/u.exec(text.trim());
+}
+
+@Injectable()
+export class PlayerLinksService {
+  constructor(
+    @Inject(Database) private readonly db: Database,
+    @Inject(ManagementService) private readonly management: ManagementService,
+    @Inject(ControlService) private readonly control: ControlService,
+    @Inject(QqClient) private readonly client: QqClient,
+  ) {}
+
+  async settings(scopeId: string) {
+    await requireGameAccess(this.db, 'players.read', scopeId);
+    const owner = workspaceContext.getStore()?.workspace?.role === 'owner';
+    const [settings, links, groups] = await Promise.all([
+      this.db.get('player-link-settings', scopeId),
+      this.db.listBy('player-links', 'scopeId', scopeId),
+      owner ? this.db.list('groups') : Promise.resolve([]),
+    ]);
+    return {
+      settings: settings && { ...settings, revision: settings.revision ?? 0 },
+      links: links.map(({ id, scopeId, groupId, steamId, qqNumber, nickname, boundAt }) => ({
+        id,
+        scopeId,
+        groupId,
+        steamId,
+        qqNumber,
+        nickname,
+        boundAt,
+      })),
+      groups: groups.map(({ id, name, groupNumber }) => ({ id, name, groupNumber })),
+      canConfigure: owner,
+    };
+  }
+
+  async configure(input: PlayerLinkSettings) {
+    const ownWorkspace = workspaceContext.getStore()?.workspace;
+    if (ownWorkspace?.role !== 'owner')
+      throw new BusinessError('WORKSPACE_FORBIDDEN', '只有服主可以配置群联动和经济权限。', 403);
+    return this.db.transaction(async (connection) => {
+      await requireGameAccess(this.db, 'players.write', input.scopeId, connection);
+      const group = await this.db.get('groups', input.groupId, connection);
+      if (!group) throw fail('QQ_GROUP_REQUIRED', '请选择此工作空间已绑定的 QQ 群。');
+      if (
+        isPlatformBot(group.botId) &&
+        (await this.db.locateQqGroupWorkspace(group.botId, group.openId)) !== ownWorkspace.id
+      )
+        throw fail('QQ_GROUP_AMBIGUOUS', '该群在平台机器人下需要唯一对应一个工作空间。');
+      const scopes = await this.db.listBy('player-link-settings', 'groupId', group.id, connection);
+      if (scopes.some((item) => item.scopeId !== input.scopeId))
+        throw fail('QQ_GROUP_IN_USE', '这个 QQ 群已经用于其他互通组。');
+      const links = await this.db.listBy('player-links', 'scopeId', input.scopeId, connection);
+      const enabled = new Set(
+        links.filter((link) => link.groupId === group.id).map((link) => link.steamId),
+      );
+      if (input.moderatorSteamIds.some((id) => !enabled.has(id)))
+        throw fail('QQ_ADMIN_NOT_LINKED', '只可授权此群里已经绑定的玩家。');
+      const previous = await this.db.get('player-link-settings', input.scopeId, connection);
+      if ((previous?.revision ?? 0) !== input.revision)
+        throw fail('QQ_CONFIG_CHANGED', 'QQ 联动配置已更新，请刷新页面后编辑。');
+      if (previous && previous.groupId !== input.groupId && links.length)
+        throw fail('QQ_GROUP_HAS_LINKS', '请先解除这组旧群的玩家绑定，再更换群。');
+      const record = {
+        ...input,
+        id: input.scopeId,
+        revision: input.revision + 1,
+        moderatorSteamIds: [...new Set(input.moderatorSteamIds)],
+      };
+      await this.db.put('player-link-settings', record, connection);
+      await this.control.audit('更新玩家联动', input.scopeId, group.name, connection);
+      return record;
+    });
+  }
+
+  async unlink(scopeId: string, steamId: string) {
+    if (workspaceContext.getStore()?.workspace?.role !== 'owner')
+      throw new BusinessError('WORKSPACE_FORBIDDEN', '只有服主可以解除绑定。', 403);
+    return this.db.transaction(async (connection) => {
+      await requireGameAccess(this.db, 'players.write', scopeId, connection);
+      const id = playerKey(scopeId, steamId);
+      await this.db.remove('player-links', id, connection);
+      for (const token of await this.db.listBy(
+        'player-link-tokens',
+        'steamId',
+        steamId,
+        connection,
+      ))
+        if (token.scopeId === scopeId)
+          await this.db.remove('player-link-tokens', token.id, connection);
+      const settings = await this.db.get('player-link-settings', scopeId, connection);
+      const previousRevision = settings?.revision ?? 0;
+      const revoke = settings?.moderatorSteamIds.includes(steamId) ?? false;
+      if (settings && revoke)
+        await this.db.put(
+          'player-link-settings',
+          {
+            ...settings,
+            revision: previousRevision + 1,
+            moderatorSteamIds: settings.moderatorSteamIds.filter(
+              (candidate) => candidate !== steamId,
+            ),
+          },
+          connection,
+        );
+      await this.control.audit('解除玩家 QQ 绑定', steamId, scopeId, connection);
+      return { removed: true, previousRevision, revision: previousRevision + Number(revoke) };
+    });
+  }
+
+  private async observedPlayer(
+    instance: Instance,
+    identity: GuardIdentity,
+    at: string,
+    connection: Connection,
+  ) {
+    const scopeId = playerScope(instance);
+    const key = playerKey(scopeId, identity.steamId);
+    const previous = await this.db.get('managed-players', key, connection);
+    const gameName = shortName(identity.gameName) || previous?.gameName;
+    const steamName = shortName(identity.steamName) || previous?.steamName;
+    const name = gameName || steamName || previous?.name || identity.steamId;
+    if (
+      previous &&
+      Date.parse(previous.lastSeenAt) > Date.parse(at) &&
+      previous.gameName &&
+      previous.steamName
+    )
+      return previous;
+    const player: ManagedPlayer = {
+      ...(previous ?? emptyPlayer(scopeId, identity.steamId, name)),
+      name,
+      gameName,
+      steamName,
+      names: [
+        ...new Set([...(previous?.names ?? []), name, ...(steamName ? [steamName] : [])]),
+      ].slice(-30),
+      ...(!previous || Date.parse(previous.lastSeenAt) <= Date.parse(at)
+        ? { lastMapId: instance.id, lastSeenAt: at }
+        : {}),
+    };
+    await this.db.put('managed-players', player, connection);
+    return player;
+  }
+
+  async recordPresence(instance: Instance, events: GuardPresence[]) {
+    if (!events.length) return;
+    await this.db.transaction(async (connection) => {
+      const current = await this.db.get('instances', instance.id, connection);
+      if (
+        !current ||
+        current.hostId !== instance.hostId ||
+        playerScope(current) !== playerScope(instance)
+      )
+        return;
+      for (const event of events)
+        await this.observedPlayer(current, event.player, event.at, connection);
+    });
+  }
+
+  private async savedReply(
+    id: string,
+    execute: (connection: Connection) => Promise<string>,
+    privateReply = false,
+  ) {
+    try {
+      return await this.db.transaction(async (connection) => {
+        const previous = await this.db.get('player-command-replies', id, connection);
+        if (previous)
+          return previous.privateUntil && Date.parse(previous.privateUntil) <= Date.now()
+            ? '绑定码已过期，请重新发送 /绑定 你的QQ号。'
+            : previous.text;
+        const text = await execute(connection);
+        await this.db.put(
+          'player-command-replies',
+          {
+            id,
+            text,
+            createdAt: new Date().toISOString(),
+            ...(privateReply
+              ? { privateUntil: new Date(Date.now() + 5 * 60000).toISOString() }
+              : {}),
+          },
+          connection,
+        );
+        return text;
+      });
+    } catch (error) {
+      if (error instanceof BusinessError) return error.message;
+      throw error;
+    }
+  }
+
+  async gameCommand(instance: Instance, event: NativePlayerCommand) {
+    const scopeId = playerScope(instance);
+    const id = playerKey(scopeId, event.player.steamId);
+    return this.savedReply(
+      hash('game', instance.id, event.id),
+      async (connection) => {
+        const current = await this.db.get('instances', instance.id, connection);
+        if (!current || current.hostId !== instance.hostId || playerScope(current) !== scopeId)
+          throw fail('GUARD_TARGET_CHANGED', '地图归属已变化，请重新发送指令。');
+        const player = await this.observedPlayer(current, event.player, event.at, connection);
+        const settings = await this.db.get('player-link-settings', scopeId, connection);
+        if (!settings) return '服主尚未为这张地图配置 QQ 玩家联动。';
+        const group = await this.db.get('groups', settings.groupId, connection);
+        if (!group) return '当前互通组的 QQ 群未绑定。';
+        const link = await this.db.get('player-links', id, connection);
+        if (event.kind === 'bind') {
+          if (link) return '你已绑定 QQ。换号时请联系服主解除原绑定。';
+          if (!event.qq) return '请在游戏内输入 /绑定 你的QQ号。';
+          const token = randomBytes(9).toString('base64url');
+          for (const prior of await this.db.listBy(
+            'player-link-tokens',
+            'steamId',
+            player.steamId,
+            connection,
+          ))
+            if (prior.scopeId === scopeId)
+              await this.db.remove('player-link-tokens', prior.id, connection);
+          await this.db.put(
+            'player-link-tokens',
+            {
+              id: hash('link', token),
+              scopeId,
+              groupId: group.id,
+              steamId: player.steamId,
+              qqNumber: event.qq,
+              expiresAt: new Date(Date.now() + 5 * 60000).toISOString(),
+            },
+            connection,
+          );
+          return `请到「${shortName(group.name)}」群，在 5 分钟内 @机器人 /绑定 ${token}。请由你自己的 QQ 发送。`;
+        }
+        if (!link || link.groupId !== group.id) return '请先在游戏里输入 /绑定 你的QQ号。';
+        if (event.kind === 'profile') return this.profile(player, connection);
+        return this.reward(settings, player, event.kind, connection);
+      },
+      event.kind === 'bind',
+    );
+  }
+
+  private async profile(observed: ManagedPlayer, connection: Connection) {
+    const { mode, data: player } = await this.management.playerEconomy(observed, connection);
+    const now = Date.now();
+    const knownVip = mode === 'independent' || player.vipUpdatedAt !== null;
+    const vip = knownVip
+      ? player.vip
+          .filter((entry) => !entry.expiresAt || Date.parse(entry.expiresAt) > now)
+          .map((entry) => shortName(entry.group))
+          .join('、') || '普通玩家'
+      : '待同步';
+    const balance = player.balance === null ? '待同步' : player.balance.toString();
+    const age = player.balanceUpdatedAt
+      ? `（更新于 ${economyTime.format(new Date(player.balanceUpdatedAt))}）`
+      : '';
+    const result = `${shortName(player.name)} · VIP ${vip} · 金币 ${balance}${age}`;
+    const stale = (value: string | null) => !value || now - Date.parse(value) > 120000;
+    if (mode === 'independent' || (!stale(player.vipUpdatedAt) && !stale(player.balanceUpdatedAt)))
+      return result;
+    try {
+      const task = await this.change(
+        player,
+        { kind: 'sync' },
+        '玩家联动 · 查询资料',
+        hash('profile-sync', player.id, String(Math.floor(now / 120000))),
+        connection,
+      );
+      return ['queued', 'leased', 'executing'].includes(task.status)
+        ? result + '。正在向游戏服同步，稍后可再次查询。'
+        : result;
+    } catch (error) {
+      if (error instanceof BusinessError && error.code === 'RUNNING_REQUIRED') return result;
+      throw error;
+    }
+  }
+
+  private async reward(
+    settings: PlayerLinkSettings,
+    player: ManagedPlayer,
+    kind: RequestedReward,
+    connection: Connection,
+  ) {
+    const now = new Date();
+    const claim = hash(player.id, kind, kind === 'welcome' ? 'once' : linkedDay(now));
+    const previous = await this.db.get('player-reward-claims', claim, connection);
+    if (previous) {
+      const task =
+        previous.taskId && (await this.db.get('management-tasks', previous.taskId, connection));
+      if (task && (task.status === 'failed' || task.status === 'uncertain'))
+        return `${labels[kind]}的发放需要服主在经济流水核对。`;
+      if (task && task.status !== 'succeeded') return `${labels[kind]}已提交，等待商店到账。`;
+      return `${labels[kind]}已经领取。本次奖励 ${previous.amount} 金币。`;
+    }
+    const reward =
+      kind === 'lottery'
+        ? drawPlayerCoins(settings.lottery)
+        : kind === 'check-in'
+          ? settings.checkInCoins
+          : settings.welcomeCoins;
+    if (reward === null || (kind !== 'lottery' && !reward)) return `${labels[kind]}暂未配置奖励。`;
+    const task =
+      reward > 0
+        ? await this.change(
+            player,
+            { kind: 'coins', amount: reward },
+            `玩家联动 · ${labels[kind]}`,
+            randomUUID(),
+            connection,
+          )
+        : null;
+    await this.db.put(
+      'player-reward-claims',
+      {
+        id: claim,
+        scopeId: player.scopeId,
+        steamId: player.steamId,
+        amount: reward,
+        at: now.toISOString(),
+        taskId: task?.id ?? null,
+      },
+      connection,
+    );
+    if (!reward) return '本次未中奖，今天的抽奖机会已使用。';
+    return task?.status === 'succeeded'
+      ? `获得 ${reward} 金币。`
+      : `已提交 ${reward} 金币奖励，到账以经济流水为准。`;
+  }
+
+  private async change(
+    player: ManagedPlayer,
+    action: Pick<ManagementAction, 'kind' | 'amount' | 'group' | 'hours'>,
+    reason: string,
+    idempotencyKey: string,
+    connection: Connection,
+  ) {
+    const [task] = await this.management.enqueue(
+      {
+        ...action,
+        scopeId: player.scopeId,
+        steamId: player.steamId,
+        idempotencyKey,
+        reason,
+      },
+      connection,
+    );
+    if (!task) throw fail('REWARD_TARGET_UNAVAILABLE', '当前互通组没有可用的商店执行目标。');
+    return task;
+  }
+
+  async receiveGroup(bot: Bot, raw: unknown) {
+    const parsed = qqEvent.safeParse(raw);
+    if (!parsed.success) return;
+    const event = parsed.data;
+    if (event.author.bot) return;
+    const time = event.timestamp;
+    if (time !== undefined) {
+      const numeric = Number(time);
+      const at = Number.isFinite(numeric)
+        ? numeric * (numeric < 1e12 ? 1000 : 1)
+        : Date.parse(String(time));
+      if (Number.isFinite(at) && Math.abs(Date.now() - at) > 10 * 60000) return;
+    }
+    const match = eventCommand(event.content);
+    const command = match?.[1]?.replace(/^\/加vip$/iu, '/加VIP');
+    if (!command || !commands.has(command)) return;
+    const workspaceId = isPlatformBot(bot.id)
+      ? await this.db.locateQqGroupWorkspace(bot.id, event.group_openid)
+      : workspaceContext.getStore()?.workspaceId;
+    if (!workspaceId || (await this.db.get('workspaces', workspaceId))?.status !== 'active') return;
+    return runInWorkspace(workspaceId, async () => {
+      const group = (await this.db.listBy('groups', 'openId', event.group_openid)).find(
+        (group) => group.botId === bot.id,
+      );
+      if (!group || !(await this.db.listBy('player-link-settings', 'groupId', group.id)).length)
+        return;
+      const response = await this.savedReply(hash('qq', bot.id, group.id, event.id), (connection) =>
+        this.handleQq(group, event, command, match?.[2]?.trim() ?? '', connection),
+      );
+      if (response)
+        void this.client.reply(bot, event.group_openid, event.id, response).catch(() => {
+          console.warn('QQ 玩家指令回复失败', group.id);
+        });
+    });
+  }
+
+  private async handleQq(
+    group: QqGroup,
+    event: QqEvent,
+    command: string,
+    args: string,
+    connection: Connection,
+  ) {
+    const current = await this.db.get('groups', group.id, connection);
+    if (!current || current.botId !== group.botId || current.openId !== group.openId) return '';
+    const [settings] = await this.db.listBy(
+      'player-link-settings',
+      'groupId',
+      group.id,
+      connection,
+    );
+    if (!settings) return '';
+    const links = (
+      await this.db.listBy('player-links', 'scopeId', settings.scopeId, connection)
+    ).filter((link) => link.groupId === group.id);
+    const actor = links.find((link) => link.memberOpenId === event.author.member_openid);
+    const nickname = shortName(
+      event.author.nickname || event.author.nick || event.author.username || '',
+    );
+    const owner = event.author.member_role === 'owner';
+    const manager = owner || (!!actor && settings.moderatorSteamIds.includes(actor.steamId));
+
+    if (command === '/绑定') {
+      if (actor) return '此 QQ 已绑定此互通组的游戏角色。';
+      if (!/^[A-Za-z0-9_-]{12}$/.test(args))
+        return '先在游戏里发送 /绑定 你的QQ号，再把游戏返回的接入码发给机器人。';
+      const token = await this.db.get('player-link-tokens', hash('link', args), connection);
+      if (
+        !token ||
+        token.scopeId !== settings.scopeId ||
+        token.groupId !== group.id ||
+        Date.parse(token.expiresAt) <= Date.now()
+      )
+        return '接入码已失效或不属于此群，请在游戏内重新申请。';
+      const id = playerKey(token.scopeId, token.steamId);
+      if (await this.db.get('player-links', id, connection)) return '这个游戏角色已经绑定。';
+      await this.db.put(
+        'player-links',
+        {
+          id,
+          scopeId: token.scopeId,
+          groupId: group.id,
+          steamId: token.steamId,
+          qqNumber: token.qqNumber,
+          nickname: nickname || null,
+          memberOpenId: event.author.member_openid,
+          boundAt: new Date().toISOString(),
+        },
+        connection,
+      );
+      await this.db.remove('player-link-tokens', token.id, connection);
+      await this.control.audit('玩家绑定 QQ', token.steamId, shortName(group.name), connection);
+      return '绑定成功。现在可以使用 /新手礼包、/打卡、/抽奖 和 /资料。';
+    }
+    if (nickname && actor && actor.nickname !== nickname)
+      await this.db.put('player-links', { ...actor, nickname }, connection);
+    if (command === '/昵称') {
+      if (!actor) return '请先绑定游戏角色。';
+      const alias = shortName(args);
+      if (!alias) return '请输入 /昵称 显示名称。';
+      await this.db.put('player-links', { ...actor, nickname: alias }, connection);
+      return '群联动昵称已更新。';
+    }
+
+    const mentionIds = new Set(
+      event.mentions?.map((mention) =>
+        typeof mention === 'string'
+          ? mention
+          : (mention.member_openid ?? mention.user_openid ?? mention.openid ?? mention.id),
+      ) ?? [],
+    );
+    for (const [, memberId] of args.matchAll(/<@!?([^<>\s]{1,200})>/gu)) mentionIds.add(memberId);
+    const mentioned = links.filter((link) => mentionIds.has(link.memberOpenId));
+    const tokens = args.split(/\s+/u).filter(Boolean);
+    const [first] = tokens;
+    const explicit =
+      first && /^765\d{14}$/.test(first) ? links.find((link) => link.steamId === first) : undefined;
+    const selected =
+      mentioned.length === 1 && (!explicit || explicit.id === mentioned[0]!.id)
+        ? mentioned[0]
+        : mentioned.length === 0
+          ? explicit
+          : undefined;
+
+    if (command === '/资料' || rewardCommands[command]) {
+      const target =
+        command === '/资料' && (args || mentioned.length)
+          ? manager
+            ? selected
+            : undefined
+          : actor;
+      if (!target)
+        return command === '/资料'
+          ? '请先绑定后查自己的资料，或由有权限的管理员指定玩家。'
+          : '请先绑定游戏角色。';
+      const player = await this.db.get('managed-players', target.id, connection);
+      if (!player) return '还没有同步到这名玩家的角色信息。';
+      return command === '/资料'
+        ? this.profile(player, connection)
+        : this.reward(settings, player, rewardCommands[command]!, connection);
+    }
+    if (!manager) return '此指令需要群主权限或群主授权。';
+    if (!selected) return '请 @ 一名在本群绑定的玩家。若 QQ 未传递 @ 信息，可用该玩家的 SteamID。';
+    if (command === '/授权' || command === '/撤销授权') {
+      if (!owner) return '只能由 QQ 回调中已确认的群主授权或撤权。';
+      const moderators = new Set(settings.moderatorSteamIds);
+      if (command === '/授权') moderators.add(selected.steamId);
+      else moderators.delete(selected.steamId);
+      if (moderators.size > 50) return '管理员人数已达上限。';
+      await this.db.put(
+        'player-link-settings',
+        { ...settings, revision: (settings.revision ?? 0) + 1, moderatorSteamIds: [...moderators] },
+        connection,
+      );
+      await this.control.audit(
+        'QQ 群权限变更',
+        selected.steamId,
+        `${command} · ${shortName(group.name)}`,
+        connection,
+      );
+      return command === '/授权' ? '玩家已获群内发金币和 VIP 权限。' : '已撤销群内发放权限。';
+    }
+
+    const target = await this.db.get('managed-players', selected.id, connection);
+    if (!target) return '该玩家资料暂未同步。';
+    const id = hash('qq-award', group.botId, group.id, event.id);
+    const reason = `QQ 群发放 · ${shortName(group.name)} · ${actor?.steamId ?? '群主 ' + hash(event.author.member_openid).slice(0, 12)}`;
+    if (command === '/加金币') {
+      const amount = Number(tokens.at(-1));
+      if (
+        !/^\d{1,9}$/.test(tokens.at(-1) ?? '') ||
+        !Number.isInteger(amount) ||
+        amount < 1 ||
+        amount > 100000000
+      )
+        return '用法 /加金币 @玩家 金额。';
+      await this.change(target, { kind: 'coins', amount }, reason, id, connection);
+      return `已提交给 ${shortName(target.name)} 的 ${amount} 金币发放，到账以经济流水为准。`;
+    }
+    const vip = tokens.at(-2) ?? '';
+    const daysText = tokens.at(-1) ?? '';
+    const days = Number(daysText.replace(/天$/u, ''));
+    if (
+      !/^[A-Za-z0-9_-]{1,40}$/.test(vip) ||
+      !/^\d{1,3}天?$/u.test(daysText) ||
+      days < 1 ||
+      days > 365
+    )
+      return '用法 /加VIP @玩家 权限组 天数。例如 /加VIP @玩家 vip3 30。';
+    await this.change(
+      target,
+      { kind: 'vip-grant', group: vip, hours: days * 24 },
+      reason,
+      id,
+      connection,
+    );
+    return `已提交给 ${shortName(target.name)} 的 ${vip} 发放，有效期 ${days} 天。`;
+  }
+}

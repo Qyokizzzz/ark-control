@@ -7,6 +7,7 @@ import {
   CLUSTER_ADMIN_PASSWORD_FEATURE,
   CONFIG_SYNC_FEATURE,
   PLAYER_GRANTS_FEATURE,
+  PLAYER_GUARD_FEATURE,
   DINO_MAP_RULES_FEATURE,
   TITAN_SOUL_GRANTS_FEATURE,
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
@@ -41,6 +42,7 @@ import { ConnectionRuntime } from '@/connections';
 import { FileLibrary } from '@/server-files';
 import { IndependentShopBridge, ManagementRuntime } from '@/management';
 import { DinoGrantRuntime } from '@/management/dino-grants';
+import { PlayerGuardRuntime } from '@/management/player-guard';
 import { queryBranchBuilds } from '@/runtime/branches';
 import { steamCmd } from '@/runtime/install';
 import { redactText } from '@/privacy';
@@ -132,6 +134,7 @@ async function main() {
   });
   const management = new ManagementRuntime(config, client, activeMaps);
   const dinoGrants = new DinoGrantRuntime(config.root, client, activeMaps);
+  const playerGuard = new PlayerGuardRuntime(config.root, client);
   const independentShop = new IndependentShopBridge(config.root, client);
   await runtime.initialize();
   const reader = new LogReader(
@@ -263,6 +266,7 @@ async function main() {
         privateValues.set(instance.id, [instance.rconPassword, instance.config.serverPassword]);
       library.sync(instances);
       if (!data.disconnectRequested) {
+        void playerGuard.cycle(instances);
         void independentShop.cycle(instances);
         void dinoGrants
           .cycle(instances)
@@ -369,6 +373,7 @@ async function main() {
             CLUSTER_ADMIN_PASSWORD_FEATURE,
             'management-v1',
             PLAYER_GRANTS_FEATURE,
+            PLAYER_GUARD_FEATURE,
             DINO_MAP_RULES_FEATURE,
             TITAN_SOUL_GRANTS_FEATURE,
             independentShopFeature,
