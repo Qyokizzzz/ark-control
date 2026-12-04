@@ -284,8 +284,6 @@ export class DinoGrantsService {
         kind === 'materials-info',
         connection,
       );
-      if (input.kind === 'dino-info' && !getDinoGrantSpecies(input.speciesId)?.grantable)
-        throw new BusinessError('GRANT_SPECIES_UNAVAILABLE', '此生物没有可用的发放方式。', 422);
       const [instances, samples, previous] = await Promise.all([
         this.db.list('instances', connection),
         this.db.list('player-presence', connection),

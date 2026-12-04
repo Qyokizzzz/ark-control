@@ -135,24 +135,42 @@ struct DinoProfile {
   int reserved{};
   int budget{};
   int fixed{};
+  bool mapCapExempt{};
   std::string mode;
   std::vector<std::string> stats;
 };
 
-int EffectiveCap(int mapCap, int offset, int speciesMax) {
-  // An unset map cap stays unset. Special creatures can have their own cap.
-  if (mapCap <= 0) return speciesMax;
+constexpr bool IsExtinctionTitan(std::string_view blueprint) {
+  constexpr std::array<std::string_view, 3> titanClasses{
+      ".DesertKaiju_Character_BP'", ".ForestKaiju_Character_BP'", ".IceKaiju_Character_BP'"};
+  return blueprint.starts_with("Blueprint'/Game/Extinction/Dinos/") &&
+      std::any_of(titanClasses.begin(), titanClasses.end(),
+                  [blueprint](std::string_view name) { return blueprint.ends_with(name); });
+}
+
+constexpr int EffectiveCap(int mapCap, int offset, int speciesMax, bool mapCapExempt) {
+  if (mapCapExempt || mapCap <= 0) return speciesMax;
   const auto cap = std::clamp(static_cast<long long>(mapCap) + offset, 1LL,
                               static_cast<long long>(INT_MAX));
   return static_cast<int>(speciesMax > 0 ? std::min<long long>(cap, speciesMax) : cap);
 }
 
-DinoProfile Profile(const json& request, AShooterGameMode& mode, APrimalDinoCharacter& prototype) {
+static_assert(IsExtinctionTitan(
+    "Blueprint'/Game/Extinction/Dinos/ForestKaiju/ForestKaiju_Character_BP.ForestKaiju_Character_BP'"));
+static_assert(!IsExtinctionTitan(
+    "Blueprint'/Game/Extinction/Dinos/KingKaiju/KingKaiju_Character_BP.KingKaiju_Character_BP'"));
+static_assert(EffectiveCap(450, 0, 2250, true) == 2250);
+static_assert(EffectiveCap(450, 50, 0, false) == 500);
+static_assert(EffectiveCap(450, 0, 471, false) == 450);
+
+DinoProfile Profile(const json& request, AShooterGameMode& mode,
+                    APrimalDinoCharacter& prototype, bool mapCapExempt) {
   DinoProfile profile;
+  profile.mapCapExempt = mapCapExempt;
   profile.mapCap = std::max(0, mode.DestroyTamesOverLevelClampField());
-  profile.offset = prototype.DestroyTamesOverLevelClampOffsetField();
+  profile.offset = mapCapExempt ? 0 : prototype.DestroyTamesOverLevelClampOffsetField();
   profile.speciesMax = request.at("speciesMax").get<int>();
-  profile.cap = EffectiveCap(profile.mapCap, profile.offset, profile.speciesMax);
+  profile.cap = EffectiveCap(profile.mapCap, profile.offset, profile.speciesMax, mapCapExempt);
   profile.fixed = request.at("fixedLevel").get<int>();
   profile.reserved = request.at("reservedLevels").get<int>();
   profile.mode = request.at("mode").get<std::string>();
@@ -174,13 +192,12 @@ DinoProfile Profile(const json& request, AShooterGameMode& mode, APrimalDinoChar
 
 json Dino(const json& request, bool inspection, AShooterPlayerController* player,
           UWorld& world, AShooterGameMode& mode, bool& attempted) {
-  if (!request.at("grantable").get<bool>()) return {{"outcome", "species-unavailable"}};
   const auto blueprint = request.at("blueprint").get<std::string>();
   auto* type = LoadClass(blueprint, APrimalDinoCharacter::GetPrivateStaticClass());
   auto* prototype = type ? static_cast<APrimalDinoCharacter*>(type->GetDefaultObject(true)) : nullptr;
   if (!prototype) return {{"outcome", "species-unavailable"}};
 
-  const auto profile = Profile(request, mode, *prototype);
+  const auto profile = Profile(request, mode, *prototype, IsExtinctionTitan(blueprint));
   if (profile.cap && (profile.fixed ? profile.fixed > profile.cap : profile.cap <= profile.reserved))
     return {{"outcome", "level-limit"}};
   if (inspection) {
@@ -226,7 +243,9 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
     return {{"outcome", "species-unavailable"}};
   auto* status = dino->MyCharacterStatusComponentField();
   if (!status) return {{"outcome", "stats-rejected"}};
-  const int actualCap = EffectiveCap(profile.mapCap, dino->DestroyTamesOverLevelClampOffsetField(), profile.speciesMax);
+  const int actualCap = profile.mapCapExempt ? profile.cap :
+      EffectiveCap(profile.mapCap, dino->DestroyTamesOverLevelClampOffsetField(),
+                   profile.speciesMax, false);
   if (actualCap && static_cast<long long>(level) + profile.reserved > actualCap)
     return {{"outcome", "level-limit"}};
   if (profile.fixed) {

@@ -61,7 +61,7 @@ export default function DinoGrantDialog({
   const lastRequest = useRef<{ value: string; id: string } | null>(null);
   const { scopeId, steamId } = player;
   const inspection = useGrantInspection(
-    species?.grantable ? { kind: 'dino-info', scopeId, steamId, speciesId: species.id } : null,
+    species ? { kind: 'dino-info', scopeId, steamId, speciesId: species.id } : null,
     [...player.onlineMaps].sort().join(',') || player.lastMapId || player.scopeId,
   );
   const profile = inspection.value?.profile;
@@ -81,7 +81,9 @@ export default function DinoGrantDialog({
     inspection.error ||
     (inspection.value?.status === 'failed' &&
       (inspection.value.outcome === 'level-limit'
-        ? '此地图生效的等级上限不足以发放所选生物。'
+        ? species?.mapCapExempt
+          ? '请在目标地图更新恐龙与物资发放插件后重试。'
+          : '此地图生效的等级上限不足以发放所选生物。'
         : dinoGrantOutcomeLabels[inspection.value.outcome as keyof typeof dinoGrantOutcomeLabels]));
   const target =
     profile && species && inspection.value
@@ -154,7 +156,6 @@ export default function DinoGrantDialog({
               filterOptions={filterSpecies}
               getOptionLabel={(option) => option.name}
               getOptionKey={(option) => option.id}
-              getOptionDisabled={(option) => !option.grantable}
               isOptionEqualToValue={(option, selected) => option.id === selected.id}
               onChange={(_event, option) => {
                 setSpecies(option);
@@ -167,7 +168,7 @@ export default function DinoGrantDialog({
                   <li key={key} {...attributes}>
                     <Stack>
                       {option.name}
-                      {!option.grantable && (
+                      {!option.standardGrant && (
                         <Typography variant="caption" color="text.secondary">
                           此变体无法作为普通驯养生物发放
                         </Typography>
@@ -181,21 +182,29 @@ export default function DinoGrantDialog({
             />
             <TextField
               label="物种等级上限"
-              value={profile ? (profile.effectiveCap ?? '地图上限关闭') : ''}
+              value={
+                species?.mapCapExempt
+                  ? species.fixedLevel
+                  : profile
+                    ? (profile.effectiveCap ?? '地图上限关闭')
+                    : ''
+              }
               disabled
               helperText={
-                profile
-                  ? (inspection.value?.mapName ?? '目标地图') +
-                    ' · 基础值 ' +
-                    profile.mapCap +
-                    ' · 物种偏移 ' +
-                    profile.speciesOffset +
-                    ' · 预留升级 ' +
-                    profile.reservedLevels +
-                    ' 级'
-                  : inspection.loading
-                    ? '正在读取目标地图的生效配置…'
-                    : '选择物种后读取目标地图的当前上限。'
+                species?.mapCapExempt
+                  ? '灭绝泰坦采用固定等级，忽略地图等级上限。'
+                  : profile
+                    ? (inspection.value?.mapName ?? '目标地图') +
+                      ' · 基础值 ' +
+                      profile.mapCap +
+                      ' · 物种偏移 ' +
+                      profile.speciesOffset +
+                      ' · 预留升级 ' +
+                      profile.reservedLevels +
+                      ' 级'
+                    : inspection.loading
+                      ? '正在读取目标地图的生效配置…'
+                      : '选择物种后读取目标地图的当前上限。'
               }
             />
             {profile && (

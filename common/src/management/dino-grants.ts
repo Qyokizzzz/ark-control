@@ -27,16 +27,14 @@ export const dinoStatLabels: Record<DinoStat, string> = {
   crafting: '制作技能',
 };
 
-const fixedDinoLevels: Record<string, number> = {
-  desertkaiju_character_bp: 2250,
-  forestkaiju_character_bp: 2250,
-  icekaiju_character_bp: 2250,
-  titanosaur_character_bp: 5,
-};
-const landDelivery = new Set([
+const extinctionTitans = new Set([
   'desertkaiju_character_bp',
   'forestkaiju_character_bp',
   'icekaiju_character_bp',
+]);
+const fixedDinoLevels: Record<string, number> = { titanosaur_character_bp: 5 };
+const landDelivery = new Set([
+  ...extinctionTitans,
   'titanosaur_character_bp',
   'tekstrider_character_bp',
   'chalkgolem_character_bp',
@@ -45,14 +43,16 @@ const landDelivery = new Set([
 ]);
 
 export const dinoGrantSpecies = aseDinoCatalog.map(
-  ([id, name, blueprint, disabledStats, grantable]) => {
-    const fixedLevel = fixedDinoLevels[id] ?? 0;
+  ([id, name, blueprint, disabledStats, standardGrant]) => {
+    const mapCapExempt = extinctionTitans.has(id);
+    const fixedLevel = mapCapExempt ? 2250 : (fixedDinoLevels[id] ?? 0);
     const speciesMax = id === 'mek_character_bp' ? 471 : fixedLevel;
     return {
       id,
       name,
       blueprint,
-      grantable,
+      standardGrant,
+      mapCapExempt,
       fixedLevel,
       speciesMax,
       mode: landDelivery.has(id) ? ('spawn' as const) : ('pod' as const),

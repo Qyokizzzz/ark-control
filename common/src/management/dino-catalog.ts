@@ -8,7 +8,7 @@ type Species = readonly [
   name: string,
   blueprint: string,
   disabledStats: readonly DinoStat[],
-  grantable: boolean,
+  standardGrant: boolean,
 ];
 
 // prettier-ignore

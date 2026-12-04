@@ -5,6 +5,7 @@ import { dinoGrantSpecies, dinoLevel, dinoStatsSchema, getDinoGrantSpecies } fro
 import {
   PLAYER_INVENTORY_SLOTS,
   getMaterialGrantItem,
+  grantInspectionInputSchema,
   materialGrantEstimate,
   materialGrantInputSchema,
   materialGrantItems,
@@ -40,15 +41,23 @@ describe('Player grants', () => {
   });
 
   it('distinguishes fixed-level Titans, Mek and species forbidden in a Cryopod', () => {
-    expect(getDinoGrantSpecies('desertkaiju_character_bp')).toMatchObject({
-      fixedLevel: 2250,
-      reservedLevels: 0,
-      mode: 'spawn',
-      stats: [],
-    });
+    for (const id of [
+      'desertkaiju_character_bp',
+      'forestkaiju_character_bp',
+      'icekaiju_character_bp',
+    ])
+      expect(getDinoGrantSpecies(id)).toMatchObject({
+        fixedLevel: 2250,
+        mapCapExempt: true,
+        reservedLevels: 0,
+        mode: 'spawn',
+        stats: [],
+      });
+    expect(getDinoGrantSpecies('titanosaur_character_bp')?.mapCapExempt).toBe(false);
     expect(getDinoGrantSpecies('mek_character_bp')).toMatchObject({
       fixedLevel: 0,
       speciesMax: 471,
+      mapCapExempt: false,
       reservedLevels: 0,
       mode: 'pod',
     });
@@ -56,11 +65,27 @@ describe('Player grants', () => {
       mode: 'spawn',
       reservedLevels: 88,
     });
-    expect(getDinoGrantSpecies('kingkaiju_character_bp_alpha')?.grantable).toBe(false);
-    expect(getDinoGrantSpecies('ocepechelon_character_bp')?.grantable).toBe(true);
-    expect(getDinoGrantSpecies('wyvern_character_bp_water')?.grantable).toBe(true);
+    expect(getDinoGrantSpecies('kingkaiju_character_bp_alpha')?.standardGrant).toBe(false);
+    expect(getDinoGrantSpecies('ocepechelon_character_bp')?.standardGrant).toBe(true);
+    expect(getDinoGrantSpecies('wyvern_character_bp_water')?.standardGrant).toBe(true);
     expect(getDinoGrantSpecies('manta_character_bp')?.stats).not.toContain('oxygen');
     expect(new Set(dinoGrantSpecies.map(({ id }) => id)).size).toBe(dinoGrantSpecies.length);
+  });
+
+  it('keeps the nonstandard variant warning while accepting a test grant', () => {
+    const speciesId = 'reaper_character_bp_offspring_abyssal';
+    expect(getDinoGrantSpecies(speciesId)?.standardGrant).toBe(false);
+    expect(
+      grantInspectionInputSchema.safeParse({ ...target, kind: 'dino-info', speciesId }).success,
+    ).toBe(true);
+    expect(
+      playerDinoGrantInputSchema.safeParse({
+        ...target,
+        speciesId,
+        stats: points,
+        inspectionId: target.idempotencyKey,
+      }).success,
+    ).toBe(true);
   });
 
   it('estimates 299 slots and still allows over-budget material quantities', () => {

@@ -46,7 +46,7 @@ function nativeRequest(job: PlayerGrantTicket) {
   return {
     ...base,
     blueprint: species.blueprint,
-    grantable: species.grantable,
+    grantable: species.standardGrant, // Compatibility with the previous v2 DLL.
     fixedLevel: species.fixedLevel,
     speciesMax: species.speciesMax,
     reservedLevels: species.reservedLevels,
