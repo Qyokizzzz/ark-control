@@ -5,6 +5,19 @@ import { request } from '@/api';
 const path = '/management/dino-grants/inspect';
 type InspectionState = { key: string; value?: GrantInspectionView; error?: string };
 
+export async function readGrantInspection(input: GrantInspectionInput, signal?: AbortSignal) {
+  const deadline = Date.now() + 35000;
+  let value = await request<GrantInspectionView>(path, 'POST', input);
+  while (['queued', 'leased', 'executing'].includes(value.status)) {
+    if (Date.now() >= deadline)
+      throw new Error('地图暂未返回数据，请确认已加载新版发放插件后重试。');
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    signal?.throwIfAborted();
+    value = await request<GrantInspectionView>(path + '/' + value.id);
+  }
+  return value;
+}
+
 export function useGrantInspection(input: GrantInspectionInput | null, location: string) {
   const [attempt, retry] = useState(0);
   const [state, setState] = useState<InspectionState>();
@@ -12,36 +25,22 @@ export function useGrantInspection(input: GrantInspectionInput | null, location:
   const key = body + '|' + location + '|' + attempt;
   useEffect(() => {
     if (!body) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const deadline = Date.now() + 35000;
-    const load = async (id?: string) => {
+    const controller = new AbortController();
+    const load = async () => {
       try {
-        const value = id
-          ? await request<GrantInspectionView>(path + '/' + id)
-          : await request<GrantInspectionView>(path, 'POST', JSON.parse(body));
-        if (cancelled) return;
-        if (
-          value.status === 'queued' ||
-          value.status === 'leased' ||
-          value.status === 'executing'
-        ) {
-          if (Date.now() < deadline) timer = setTimeout(() => void load(value.id), 1200);
-          else setState({ key, error: '地图暂未返回数据，请确认已加载新版发放插件后重试。' });
-          return;
-        }
-        setState({ key, value });
+        const value = await readGrantInspection(JSON.parse(body), controller.signal);
+        if (!controller.signal.aborted) setState({ key, value });
       } catch (failure) {
-        if (!cancelled)
+        if (!controller.signal.aborted)
           setState({
             key,
             error: failure instanceof Error ? failure.message : '读取失败，请重试。',
           });
       }
     };
-    timer = setTimeout(() => void load(), 350);
+    const timer = setTimeout(() => void load(), 350);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [body, key]);

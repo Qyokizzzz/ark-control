@@ -23,10 +23,17 @@ import {
   dinoLevel,
   dinoStatLabels,
   playerDinoGrantInputSchema,
+  previewDinoGrant,
 } from '@ark-control/common';
-import type { DinoStats, ManagedPlayer } from '@ark-control/common';
+import type {
+  DinoGrantOutcome,
+  DinoGrantProfile,
+  DinoStats,
+  GrantInspectionView,
+  ManagedPlayer,
+} from '@ark-control/common';
 import { request } from '@/api';
-import { useGrantInspection } from './useGrantInspection';
+import { readGrantInspection, useGrantInspection } from './useGrantInspection';
 
 type Species = (typeof dinoGrantSpecies)[number];
 const zero: DinoStats = {
@@ -43,6 +50,15 @@ const filterSpecies = createFilterOptions<Species>({
   stringify: ({ name, id }) => name + ' ' + id,
 });
 
+const invalidStats = (stats: DinoStats, profile: DinoGrantProfile) =>
+  Object.entries(stats).some(
+    ([stat, value]) =>
+      !Number.isInteger(value) ||
+      value < 0 ||
+      value > DINO_GRANT_STAT_MAX ||
+      (value > 0 && !profile.stats.includes(stat as keyof DinoStats)),
+  );
+
 export default function DinoGrantDialog({
   player,
   installed,
@@ -58,63 +74,79 @@ export default function DinoGrantDialog({
   const [stats, setStats] = useState<DinoStats>(zero);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [verified, setVerified] = useState<{ key: string; result: GrantInspectionView }>();
   const lastRequest = useRef<{ value: string; id: string } | null>(null);
   const { scopeId, steamId } = player;
   const inspection = useGrantInspection(
-    species ? { kind: 'dino-info', scopeId, steamId, speciesId: species.id } : null,
+    installed ? { kind: 'dino-map-info', scopeId, steamId } : null,
     [...player.onlineMaps].sort().join(',') || player.lastMapId || player.scopeId,
   );
-  const profile = inspection.value?.profile;
-  const soulPluginOutdated = species?.mapCapExempt && profile && profile.mode !== 'soul';
+  const mapRules = inspection.value?.mapRules;
+  const profileKey = `${inspection.value?.id ?? ''}/${species?.id ?? ''}`;
+  const checked = verified?.key === profileKey ? verified.result : undefined;
+  const profile =
+    checked?.profile ?? (species && mapRules ? previewDinoGrant(species, mapRules.mapCap) : null);
+  const soulMissing = species?.mode === 'soul' && mapRules && !mapRules.soulStorageAvailable;
+  const capTooLow =
+    profile &&
+    profile.effectiveCap !== null &&
+    (profile.fixedLevel
+      ? profile.fixedLevel > profile.effectiveCap
+      : profile.effectiveCap <= profile.reservedLevels);
   const level = profile?.fixedLevel ?? dinoLevel(stats);
   const budget = profile?.pointBudget ?? 0;
   const remaining = budget - (dinoLevel(stats) - 1);
-  const invalid =
-    profile &&
-    Object.entries(stats).some(
-      ([stat, value]) =>
-        !Number.isInteger(value) ||
-        value < 0 ||
-        value > DINO_GRANT_STAT_MAX ||
-        (value > 0 && !profile.stats.includes(stat as keyof DinoStats)),
-    );
+  const invalid = profile && invalidStats(stats, profile);
   const inspectionError =
     inspection.error ||
-    (soulPluginOutdated && '请在目标地图安装支持泰坦灵魂球发放的新版插件。') ||
     (inspection.value?.status === 'failed' &&
-      (inspection.value.outcome === 'level-limit'
-        ? species?.mapCapExempt
-          ? '请在目标地图更新恐龙与物资发放插件后重试。'
-          : '此地图生效的等级上限不足以发放所选生物。'
-        : dinoGrantOutcomeLabels[inspection.value.outcome as keyof typeof dinoGrantOutcomeLabels]));
-  const target =
-    profile && species && inspection.value && !soulPluginOutdated
-      ? {
-          speciesId: species.id,
-          stats,
-          scopeId,
-          steamId,
-          inspectionId: inspection.value.id,
-        }
-      : null;
+      (inspection.value.outcome === 'plugin-unavailable'
+        ? '请在目标地图安装新版恐龙与物资发放插件并重启地图。'
+        : '暂时无法读取目标地图的等级配置。'));
+  const canSubmit = Boolean(
+    species && profile && !capTooLow && !soulMissing && !invalid && remaining >= 0,
+  );
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (submitting || !target || invalid || remaining < 0) return;
+    if (submitting || !species || !profile || !canSubmit) return;
     setSubmitting(true);
     setError(null);
-    const value = JSON.stringify({ speciesId: target.speciesId, stats, scopeId, steamId });
+    const target = { speciesId: species.id, stats, scopeId, steamId };
+    const value = JSON.stringify(target);
     if (lastRequest.current?.value !== value)
       lastRequest.current = { value, id: createOperationId() };
     try {
+      const result =
+        checked ??
+        (await readGrantInspection({ kind: 'dino-info', scopeId, steamId, speciesId: species.id }));
+      const actual = result.profile;
+      if (result.status !== 'succeeded' || !actual)
+        throw new Error(
+          dinoGrantOutcomeLabels[result.outcome as DinoGrantOutcome] ??
+            '无法确认所选生物的发放规则。',
+        );
+      if (actual.mode !== species.mode || actual.fixedLevel !== (species.fixedLevel || null))
+        throw new Error('请在目标地图安装新版恐龙与物资发放插件并重启地图。');
+      setVerified({ key: profileKey, result });
+      if (invalidStats(stats, actual) || dinoLevel(stats) - 1 > actual.pointBudget) {
+        setStats((current) => {
+          const next = { ...zero };
+          for (const stat of actual.stats) next[stat] = current[stat];
+          return next;
+        });
+        throw new Error('游戏返回的可用属性或总点数与预览不同，请核对当前数值后重新提交。');
+      }
       const body = playerDinoGrantInputSchema.parse({
         ...target,
+        inspectionId: result.id,
         idempotencyKey: lastRequest.current.id,
       });
       await request('/management/dino-grants', 'POST', body);
       onQueued();
     } catch (failure) {
-      if (failure instanceof Error && failure.cause === 'GRANT_PROFILE_EXPIRED') inspection.retry();
+      if (failure instanceof Error && failure.cause === 'GRANT_PROFILE_EXPIRED')
+        setVerified(undefined);
       setError(failure instanceof Error ? failure.message : '发放请求提交失败。');
     } finally {
       setSubmitting(false);
@@ -161,6 +193,7 @@ export default function DinoGrantDialog({
               isOptionEqualToValue={(option, selected) => option.id === selected.id}
               onChange={(_event, option) => {
                 setSpecies(option);
+                setVerified(undefined);
                 setStats(zero);
                 setError(null);
               }}
@@ -185,18 +218,16 @@ export default function DinoGrantDialog({
             <TextField
               label="物种等级上限"
               value={
-                species?.mapCapExempt
-                  ? species.fixedLevel
-                  : profile
-                    ? (profile.effectiveCap ?? '地图上限关闭')
-                    : ''
+                profile
+                  ? (profile.fixedLevel ?? profile.effectiveCap ?? '地图上限关闭')
+                  : species?.fixedLevel || ''
               }
               disabled
               helperText={
                 species?.mapCapExempt
                   ? '灭绝泰坦采用固定等级，忽略地图等级上限。'
                   : profile
-                    ? (inspection.value?.mapName ?? '目标地图') +
+                    ? (checked?.mapName ?? inspection.value?.mapName ?? '目标地图') +
                       ' · 基础值 ' +
                       profile.mapCap +
                       ' · 物种偏移 ' +
@@ -206,14 +237,16 @@ export default function DinoGrantDialog({
                       ' 级'
                     : inspection.loading
                       ? '正在读取目标地图的生效配置…'
-                      : '选择物种后读取目标地图的当前上限。'
+                      : '选择物种以查看等级上限。'
               }
             />
-            {profile && (
+            {mapRules && (
               <Button
                 size="small"
                 onClick={() => {
                   setStats(zero);
+                  setVerified(undefined);
+                  setError(null);
                   inspection.retry();
                 }}
                 sx={{ alignSelf: 'start' }}
@@ -234,7 +267,15 @@ export default function DinoGrantDialog({
                 {inspectionError}
               </Alert>
             )}
-            {profile && !soulPluginOutdated && (
+            {capTooLow && (
+              <Alert severity="warning">
+                此地图生效的等级上限为 {profile.effectiveCap}，不足以发放所选生物。
+              </Alert>
+            )}
+            {soulMissing && (
+              <Alert severity="warning">{dinoGrantOutcomeLabels['soul-mod-unavailable']}</Alert>
+            )}
+            {profile && (
               <>
                 {profile.fixedLevel ? (
                   <Typography variant="body2">
@@ -294,7 +335,7 @@ export default function DinoGrantDialog({
                 ) : (
                   <Typography variant="body2" color="text.secondary">
                     {profile.mode === 'soul'
-                      ? '装有 2250 级泰坦的 Dino Storage v2 灵魂球会发到这名玩家的背包。'
+                      ? '装有该生物的 Dino Storage v2 灵魂球会发到玩家背包。'
                       : '低温舱会发到玩家背包。'}
                   </Typography>
                 )}
@@ -307,11 +348,7 @@ export default function DinoGrantDialog({
           <Button onClick={onClose} disabled={submitting}>
             取消
           </Button>
-          <Button
-            type="submit"
-            variant="contained"
-            disabled={!target || Boolean(invalid) || remaining < 0 || submitting}
-          >
+          <Button type="submit" variant="contained" disabled={!canSubmit || submitting}>
             {submitting ? '正在提交…' : '确定'}
           </Button>
         </DialogActions>

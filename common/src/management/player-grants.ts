@@ -11,6 +11,7 @@ import { aseMaterialCatalog } from './material-catalog';
 
 export const PLAYER_GRANTS_FEATURE = 'player-grants-v2';
 export const TITAN_SOUL_GRANTS_FEATURE = 'titan-soul-grants-v1';
+export const DINO_MAP_RULES_FEATURE = 'dino-map-rules-v1';
 export const PLAYER_GRANTS_READY = 'ARK_CONTROL_PLAYER_GRANTS_V2';
 export const PLAYER_INVENTORY_SLOTS = 299;
 export const GAME_ITEM_QUANTITY_MAX = 2147483647;
@@ -52,6 +53,7 @@ export type PlayerDinoGrantInput = z.infer<typeof playerDinoGrantInputSchema>;
 export type MaterialGrantInput = z.infer<typeof materialGrantInputSchema>;
 
 export const grantInspectionInputSchema = z.discriminatedUnion('kind', [
+  target.extend({ kind: z.literal('dino-map-info') }),
   target.extend({ kind: z.literal('dino-info'), speciesId }),
   target.extend({ kind: z.literal('materials-info'), itemIds }),
 ]);
@@ -68,6 +70,38 @@ export const dinoGrantProfileSchema = z.object({
   stats: z.array(z.enum(dinoStatKeys)).max(dinoStatKeys.length),
 });
 export type DinoGrantProfile = z.infer<typeof dinoGrantProfileSchema>;
+export const dinoMapRulesSchema = z.object({
+  mapCap: z.number().int().nonnegative(),
+  soulStorageAvailable: z.boolean(),
+});
+
+// The initial form uses the species catalog. The server checks the actual blueprint on submit.
+export function previewDinoGrant(
+  species: NonNullable<ReturnType<typeof getDinoGrantSpecies>>,
+  mapCap: number,
+): DinoGrantProfile {
+  const speciesOffset = species.mapCapExempt ? 0 : species.levelOffset;
+  const liveCap = mapCap > 0 && !species.mapCapExempt ? Math.max(1, mapCap + speciesOffset) : null;
+  const effectiveCap = species.speciesMax
+    ? Math.min(liveCap ?? species.speciesMax, species.speciesMax)
+    : liveCap;
+  return {
+    mapCap,
+    speciesOffset,
+    effectiveCap,
+    fixedLevel: species.fixedLevel || null,
+    reservedLevels: species.reservedLevels,
+    pointBudget: species.fixedLevel
+      ? 0
+      : Math.min(
+          species.stats.length * 254,
+          effectiveCap === null ? 411 : Math.max(0, effectiveCap - species.reservedLevels - 1),
+        ),
+    mode: species.mode,
+    stats: species.stats,
+  };
+}
+
 export const materialStacksSchema = z.array(z.object({ id: slug, stack: quantity.nullable() }));
 export type MaterialStacks = z.infer<typeof materialStacksSchema>;
 const materialAmountsSchema = z.array(
@@ -84,6 +118,7 @@ export const playerGrantReceiptSchema = z.object({
   leaseId: z.uuid(),
   outcome: grantsOutcomeSchema,
   profile: dinoGrantProfileSchema.optional(),
+  mapRules: dinoMapRulesSchema.optional(),
   stacks: materialStacksSchema.optional(),
   amounts: materialAmountsSchema.optional(),
   mode: dinoGrantModeSchema.optional(),
@@ -121,15 +156,16 @@ export type GrantInspection = Job &
     mapName: string;
     outcome: PlayerGrantOutcome | null;
     profile?: DinoGrantProfile;
+    mapRules?: PlayerGrantReceipt['mapRules'];
     stacks?: MaterialStacks;
   };
 export type PlayerGrantJob = DinoGrant | MaterialGrant | GrantInspection;
 export function isGrantInspection(job: PlayerGrantJob): job is GrantInspection {
-  return job.kind === 'dino-info' || job.kind === 'materials-info';
+  return job.kind === 'dino-map-info' || job.kind === 'dino-info' || job.kind === 'materials-info';
 }
 export type GrantInspectionView = Pick<
   GrantInspection,
-  'id' | 'instanceId' | 'mapName' | 'status' | 'outcome' | 'profile' | 'stacks'
+  'id' | 'instanceId' | 'mapName' | 'status' | 'outcome' | 'profile' | 'mapRules' | 'stacks'
 >;
 
 const ticket = z.object({
@@ -146,9 +182,11 @@ export const playerGrantTicketSchema = z.discriminatedUnion('kind', [
     speciesId,
     stats: dinoStatsSchema,
     mode: dinoGrantModeSchema.optional(),
+    level: z.number().int().positive().optional(),
   }),
   ticket.extend({ kind: z.literal('materials'), itemIds, quantity }),
   ticket.extend({ kind: z.literal('dino-info'), speciesId }),
+  ticket.extend({ kind: z.literal('dino-map-info') }),
   ticket.extend({ kind: z.literal('materials-info'), itemIds }),
 ]);
 export type PlayerGrantTicket = z.infer<typeof playerGrantTicketSchema>;

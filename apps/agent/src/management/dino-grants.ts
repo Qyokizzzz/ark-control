@@ -2,10 +2,13 @@ import { unlink } from 'node:fs/promises';
 import {
   DINO_GRANT_PLUGIN,
   DINO_GRANT_RCON,
+  DINO_GRANT_RULES_RCON,
+  DINO_GRANT_RULES_READY,
   PLAYER_GRANTS_READY,
   dinoStatKeys,
   getDinoGrantSpecies,
   getMaterialGrantItem,
+  needsUpdatedSoulGrant,
   playerGrantReceiptSchema,
   playerGrantTicketSchema,
 } from '@ark-control/common';
@@ -21,7 +24,7 @@ const send = (job: PlayerGrantTicket, command: string, accepts: (reply: string) 
     job.rconPort,
     job.rconPassword,
     command,
-    command === DINO_GRANT_RCON ? 10000 : 30000,
+    command === DINO_GRANT_RCON || command === DINO_GRANT_RULES_RCON ? 10000 : 30000,
     accepts,
   );
 
@@ -32,6 +35,7 @@ function nativeRequest(job: PlayerGrantTicket) {
     steamId: job.steamId,
     expiresAt: Date.now() + 60000,
   };
+  if (job.kind === 'dino-map-info') return base;
   if (job.kind === 'materials' || job.kind === 'materials-info') {
     return {
       ...base,
@@ -53,6 +57,7 @@ function nativeRequest(job: PlayerGrantTicket) {
     mode: species.mode,
     stats: dinoStatKeys.filter((stat) => species.stats.includes(stat)),
     expectedMode: job.kind === 'dino' ? job.mode : undefined,
+    expectedLevel: job.kind === 'dino' ? job.level : undefined,
     points: job.kind === 'dino' ? dinoStatKeys.map((stat) => job.stats[stat]) : undefined,
   };
 }
@@ -84,12 +89,17 @@ export class DinoGrantRuntime {
   private async deliver(job: PlayerGrantTicket): Promise<PlayerGrantReceipt | null> {
     const { leaseId } = job;
     const unavailable = { leaseId, outcome: 'plugin-unavailable' } as const;
+    const usesNewRules =
+      job.kind === 'dino-map-info' ||
+      (job.kind === 'dino-info' && needsUpdatedSoulGrant(job.speciesId)) ||
+      (job.kind === 'dino' && job.mode === 'soul' && needsUpdatedSoulGrant(job.speciesId));
+    const readyTag = usesNewRules ? DINO_GRANT_RULES_READY : PLAYER_GRANTS_READY;
     const ready = await this.requestRcon(
       job,
-      DINO_GRANT_RCON,
-      (reply) => reply.trim() === PLAYER_GRANTS_READY,
+      usesNewRules ? DINO_GRANT_RULES_RCON : DINO_GRANT_RCON,
+      (reply) => reply.trim() === readyTag,
     ).catch(() => '');
-    if (ready.trim() !== PLAYER_GRANTS_READY) return unavailable;
+    if (ready.trim() !== readyTag) return unavailable;
     const folder = ['instances', job.instanceId, 'ShooterGame', 'Saved', 'ArkControlGrants'];
     const requestPath = inside(this.root, ...folder, leaseId + '.json');
     const receiptPath = inside(this.root, ...folder, leaseId + '.receipt.json');

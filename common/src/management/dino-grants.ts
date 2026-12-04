@@ -3,6 +3,8 @@ import { aseDinoCatalog } from './dino-catalog';
 
 export const DINO_GRANT_PLUGIN = 'ark-control-dino-grant';
 export const DINO_GRANT_RCON = 'ArkControl.GrantDino';
+export const DINO_GRANT_RULES_RCON = DINO_GRANT_RCON + ' map-rules';
+export const DINO_GRANT_RULES_READY = 'ARK_CONTROL_DINO_MAP_RULES_V1';
 export const DINO_GRANT_STAT_MAX = 254;
 
 export const dinoStatKeys = [
@@ -32,12 +34,18 @@ const extinctionTitans = new Set([
   'forestkaiju_character_bp',
   'icekaiju_character_bp',
 ]);
-const fixedDinoLevels: Record<string, number> = { titanosaur_character_bp: 5 };
-const landDelivery = new Set([
+const fixedDinoLevels: Record<string, number> = {
+  titanosaur_character_bp: 5,
+  megamek_character_bp: 471,
+};
+const soulDelivery = new Set([
   ...extinctionTitans,
+  'chalkgolem_character_bp',
+  'megamek_character_bp',
+]);
+const landDelivery = new Set([
   'titanosaur_character_bp',
   'tekstrider_character_bp',
-  'chalkgolem_character_bp',
   'icegolem_character_bp',
   'liopleurodon_character_bp',
 ]);
@@ -55,7 +63,8 @@ export const dinoGrantSpecies = aseDinoCatalog.map(
       mapCapExempt,
       fixedLevel,
       speciesMax,
-      mode: landDelivery.has(id) ? ('spawn' as const) : ('pod' as const),
+      mode: soulDelivery.has(id) ? 'soul' : landDelivery.has(id) ? 'spawn' : 'pod',
+      levelOffset: /^[RX]-/.test(name) ? 50 : 0,
       reservedLevels: speciesMax ? 0 : 88,
       stats: fixedLevel
         ? []
@@ -63,11 +72,16 @@ export const dinoGrantSpecies = aseDinoCatalog.map(
             (stat) =>
               !disabledStats.includes(stat) && !(id === 'mek_character_bp' && stat === 'speed'),
           ),
-    };
+    } as const;
   },
 );
 const bySpecies = new Map(dinoGrantSpecies.map((species) => [species.id, species]));
 export const getDinoGrantSpecies = (id: string) => bySpecies.get(id);
+
+export function needsUpdatedSoulGrant(speciesId: string, mode: DinoGrantMode = 'soul') {
+  const species = getDinoGrantSpecies(speciesId);
+  return mode === 'soul' && species?.mode === 'soul' && !species.mapCapExempt;
+}
 
 const point = z.number().int().min(0).max(DINO_GRANT_STAT_MAX);
 export const dinoStatsSchema = z
@@ -112,7 +126,7 @@ export const dinoGrantOutcomeLabels: Record<DinoGrantOutcome, string> = {
   'stats-rejected': '游戏校验恐龙属性失败',
   'pod-failed': '游戏未能封装低温舱',
   'soul-mod-unavailable': '请在目标地图启用 Dino Storage v2（1609138312）',
-  'soul-failed': '游戏未能封装泰坦灵魂球',
+  'soul-failed': '游戏未能封装灵魂球',
   uncertain: '发放结果待核对，系统已停止自动重试',
 };
 export type DinoGrantStatus =
@@ -124,7 +138,7 @@ export type DinoGrantMode = z.infer<typeof dinoGrantModeSchema>;
 export function dinoGrantResultLabel(outcome: DinoGrantOutcome, mode?: DinoGrantMode) {
   if (outcome === 'delivered') {
     if (mode === 'spawn') return '已在玩家附近生成';
-    if (mode === 'soul') return '泰坦灵魂球已发到玩家背包';
+    if (mode === 'soul') return '灵魂球已发到玩家背包';
   }
   return dinoGrantOutcomeLabels[outcome];
 }

@@ -52,6 +52,8 @@ const en: Record<string, string> = {
   此地图无法生成所选恐龙: 'The creature cannot spawn on this map',
   游戏校验恐龙属性失败: 'The game rejected the creature’s stats',
   游戏未能封装低温舱: 'The game could not fill the Cryopod',
+  游戏未能封装灵魂球: 'The game could not fill the Soul Trap',
+  灵魂球已发到玩家背包: 'Soul Trap delivered to the player’s inventory',
   '发放结果待核对，系统已停止自动重试': 'Delivery needs verification. Automatic retry stopped.',
   上传插件包: 'Upload plugin package',
   服务端插件列表: 'Server plugins',

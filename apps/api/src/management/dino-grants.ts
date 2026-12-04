@@ -14,6 +14,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {
   DINO_GRANT_PLUGIN,
+  DINO_MAP_RULES_FEATURE,
   PLAYER_GRANTS_FEATURE,
   TITAN_SOUL_GRANTS_FEATURE,
   dinoGrantResultLabel,
@@ -24,6 +25,7 @@ import {
   grantInspectionInputSchema,
   isGrantInspection,
   materialGrantInputSchema,
+  needsUpdatedSoulGrant,
   playerDinoGrantInputSchema,
   playerGrantReceiptSchema,
   playerKey,
@@ -106,6 +108,7 @@ const inspectionView = ({
   status,
   outcome,
   profile,
+  mapRules,
   stacks,
 }: GrantInspection): GrantInspectionView => ({
   id,
@@ -114,6 +117,7 @@ const inspectionView = ({
   status,
   outcome,
   profile,
+  mapRules,
   stacks,
 });
 
@@ -212,10 +216,10 @@ export class DinoGrantsService {
       )
         throw new BusinessError('GRANT_PROFILE_EXPIRED', '请重新读取玩家所在地图的生物规则。', 409);
       const profile = inspection.profile;
-      if (getDinoGrantSpecies(speciesId)?.mapCapExempt && profile.mode !== 'soul')
+      if (getDinoGrantSpecies(speciesId)?.mode === 'soul' && profile.mode !== 'soul')
         throw new BusinessError(
-          'TITAN_SOUL_PLUGIN_OUTDATED',
-          '请在目标地图安装支持泰坦灵魂球发放的新版插件。',
+          'DINO_SOUL_PLUGIN_OUTDATED',
+          '请在目标地图安装支持该物种灵魂球发放的新版插件。',
           409,
         );
       const level = profile.fixedLevel ?? dinoLevel(stats);
@@ -330,12 +334,14 @@ export class DinoGrantsService {
           '请在目标地图安装新版发放插件并启动地图。',
           409,
         );
-      if (input.kind === 'dino-info' && getDinoGrantSpecies(input.speciesId)?.mapCapExempt) {
+      const species = input.kind === 'dino-info' ? getDinoGrantSpecies(input.speciesId) : undefined;
+      if (kind === 'dino-map-info' || species?.mode === 'soul') {
+        const feature = species?.mapCapExempt ? TITAN_SOUL_GRANTS_FEATURE : DINO_MAP_RULES_FEATURE;
         const host = await this.db.get('hosts', target.hostId, connection);
-        if (!host?.features?.includes(TITAN_SOUL_GRANTS_FEATURE))
+        if (!host?.features?.includes(feature))
           throw new BusinessError(
-            'TITAN_SOUL_AGENT_OUTDATED',
-            '请更新目标地图所在的主机助手后读取泰坦灵魂球规则。',
+            'DINO_GRANT_AGENT_OUTDATED',
+            '请更新目标地图所在的主机助手后读取生物发放规则。',
             409,
           );
       }
@@ -463,6 +469,14 @@ export class DinoGrantsService {
       }
       for (const job of jobs.sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
         if (job.status !== 'queued' || (job.retryAt && job.retryAt > now)) continue;
+        const requiresUpdatedAgent =
+          job.kind === 'dino-map-info' ||
+          (job.kind === 'dino-info' && needsUpdatedSoulGrant(job.speciesId)) ||
+          (!isGrantInspection(job) &&
+            job.kind !== 'materials' &&
+            job.mode === 'soul' &&
+            needsUpdatedSoulGrant(job.speciesId));
+        if (requiresUpdatedAgent && !host.features.includes(DINO_MAP_RULES_FEATURE)) continue;
         const requiresSoulSupport = isGrantInspection(job)
           ? job.kind === 'dino-info' && getDinoGrantSpecies(job.speciesId)?.mapCapExempt
           : job.kind !== 'materials' && job.mode === 'soul';
@@ -503,12 +517,14 @@ export class DinoGrantsService {
           return { ...ticket, kind: job.kind, itemIds: job.itemIds };
         if (job.kind === 'dino-info')
           return { ...ticket, kind: job.kind, speciesId: job.speciesId };
+        if (job.kind === 'dino-map-info') return { ...ticket, kind: job.kind };
         return {
           ...ticket,
           kind: 'dino',
           speciesId: job.speciesId,
           stats: job.stats,
           mode: job.mode,
+          level: job.level,
         };
       }
       return null;
@@ -562,7 +578,7 @@ export class DinoGrantsService {
       const job = await this.db.get('dino-grants', id, connection);
       if (!job || job.hostId !== hostId || job.leaseId !== receipt.leaseId)
         return { accepted: false };
-      const { outcome, amounts, profile, stacks, mode } = receipt;
+      const { outcome, amounts, profile, mapRules, stacks, mode } = receipt;
       const preflightOnly = job.status === 'leased' && outcome === 'plugin-unavailable';
       if (
         !preflightOnly &&
@@ -573,7 +589,9 @@ export class DinoGrantsService {
       const now = timestamp();
       if (
         outcome === 'delivered' &&
-        ((job.kind === 'dino-info' && !profile) || (job.kind === 'materials-info' && !stacks))
+        ((job.kind === 'dino-info' && !profile) ||
+          (job.kind === 'dino-map-info' && !mapRules) ||
+          (job.kind === 'materials-info' && !stacks))
       )
         return { accepted: false };
       if (
@@ -602,6 +620,7 @@ export class DinoGrantsService {
             status,
             outcome,
             profile,
+            mapRules,
             stacks,
             leaseUntil: null,
             updatedAt: now,

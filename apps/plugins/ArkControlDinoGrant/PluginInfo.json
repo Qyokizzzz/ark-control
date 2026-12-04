@@ -1,7 +1,7 @@
 {
   "FullName": "ArkControlDinoGrant",
   "Description": "Deliver ASE creatures and materials and inspect the running map stacking and tame rules.",
-  "Version": 4,
+  "Version": 5,
   "MinApiVersion": 3.55,
   "Dependencies": []
 }

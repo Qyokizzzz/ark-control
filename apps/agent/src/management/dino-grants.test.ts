@@ -6,6 +6,8 @@ import { expect, it } from 'vitest';
 import {
   DINO_GRANT_PLUGIN,
   DINO_GRANT_RCON,
+  DINO_GRANT_RULES_RCON,
+  DINO_GRANT_RULES_READY,
   PLAYER_GRANTS_READY,
   getDinoGrantSpecies,
   getMaterialGrantItem,
@@ -14,7 +16,9 @@ import type { AgentInstance, PlayerGrantReceipt, PlayerGrantTicket } from '@ark-
 import { atomicJson, inside, readJson } from '@/files';
 import { DinoGrantRuntime } from './dino-grants';
 
-it.runIf(process.platform === 'win32').each(['partial materials', 'Titan soul trap'] as const)(
+it
+  .runIf(process.platform === 'win32')
+  .each(['partial materials', 'Titan soul trap', 'map rules'] as const)(
   'replays the %s receipt without granting it twice',
   async (operation) => {
     const root = await mkdtemp(join(tmpdir(), 'ark-player-grant-'));
@@ -29,13 +33,17 @@ it.runIf(process.platform === 'win32').each(['partial materials', 'Titan soul tr
       rconPassword: 'fixture',
     };
     const speciesId = 'forestkaiju_character_bp';
-    const ticket: PlayerGrantTicket =
-      operation === 'Titan soul trap'
-        ? {
+    const ticket: PlayerGrantTicket = (() => {
+      switch (operation) {
+        case 'map rules':
+          return { ...delivery, kind: 'dino-map-info' };
+        case 'Titan soul trap':
+          return {
             ...delivery,
             kind: 'dino',
             speciesId,
             mode: 'soul',
+            level: 2250,
             stats: {
               health: 0,
               food: 0,
@@ -46,8 +54,11 @@ it.runIf(process.platform === 'win32').each(['partial materials', 'Titan soul tr
               melee: 0,
               weight: 0,
             },
-          }
-        : { ...delivery, kind: 'materials', itemIds: [itemId], quantity: 30000 };
+          };
+        default:
+          return { ...delivery, kind: 'materials', itemIds: [itemId], quantity: 30000 };
+      }
+    })();
     const map = {
       id: instanceId,
       status: 'running',
@@ -58,14 +69,24 @@ it.runIf(process.platform === 'win32').each(['partial materials', 'Titan soul tr
         pid: 1,
       },
     } as AgentInstance;
-    const receipt: PlayerGrantReceipt =
-      ticket.kind === 'dino'
-        ? { leaseId: ticket.leaseId, outcome: 'delivered', mode: 'soul' }
-        : {
+    const receipt: PlayerGrantReceipt = (() => {
+      switch (ticket.kind) {
+        case 'dino':
+          return { leaseId: ticket.leaseId, outcome: 'delivered', mode: 'soul' };
+        case 'dino-map-info':
+          return {
+            leaseId: ticket.leaseId,
+            outcome: 'delivered',
+            mapRules: { mapCap: 450, soulStorageAvailable: false },
+          };
+        default:
+          return {
             leaseId: ticket.leaseId,
             outcome: 'partial',
             amounts: [{ id: itemId, delivered: 29900 }],
           };
+      }
+    })();
     const receipts: PlayerGrantReceipt[] = [];
     let deliveries = 0;
     let polls = 0;
@@ -88,7 +109,13 @@ it.runIf(process.platform === 'win32').each(['partial materials', 'Titan soul tr
       command: string,
       accepts: (reply: string) => boolean,
     ) => {
+      if (ticket.kind === 'dino-map-info' && command === DINO_GRANT_RULES_RCON) {
+        expect(accepts(DINO_GRANT_RULES_READY)).toBe(true);
+        expect(accepts(PLAYER_GRANTS_READY)).toBe(false);
+        return DINO_GRANT_RULES_READY;
+      }
       if (command === DINO_GRANT_RCON) {
+        expect(ticket.kind).not.toBe('dino-map-info');
         expect(accepts(PLAYER_GRANTS_READY)).toBe(true);
         expect(accepts('ARK_CONTROL_DINO_GRANT_V1')).toBe(false);
         return PLAYER_GRANTS_READY;
@@ -108,9 +135,10 @@ it.runIf(process.platform === 'win32').each(['partial materials', 'Titan soul tr
         expect(request).toMatchObject({
           blueprint: getDinoGrantSpecies(speciesId)?.blueprint,
           fixedLevel: 2250,
+          expectedLevel: 2250,
           expectedMode: 'soul',
         });
-      } else {
+      } else if (ticket.kind === 'materials') {
         expect(request).toMatchObject({
           quantity: 30000,
           items: [{ id: itemId, blueprint: getMaterialGrantItem(itemId)?.blueprint }],

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { INI_SECTIONS, MAX_TAME_LEVEL_CLAMP, gameIniIssue } from '../game-config';
 import { gameConfigSchema } from '../schemas';
-import { dinoGrantSpecies, dinoLevel, dinoStatsSchema, getDinoGrantSpecies } from './dino-grants';
+import {
+  dinoGrantSpecies,
+  dinoLevel,
+  dinoStatsSchema,
+  getDinoGrantSpecies,
+  needsUpdatedSoulGrant,
+} from './dino-grants';
 import {
   PLAYER_INVENTORY_SLOTS,
   getMaterialGrantItem,
@@ -12,6 +18,7 @@ import {
   materialGrantInputSchema,
   materialGrantItems,
   playerDinoGrantInputSchema,
+  previewDinoGrant,
 } from './player-grants';
 
 const points = {
@@ -52,7 +59,7 @@ describe('Player grants', () => {
         fixedLevel: 2250,
         mapCapExempt: true,
         reservedLevels: 0,
-        mode: 'spawn',
+        mode: 'soul',
         stats: [],
       });
     expect(getDinoGrantSpecies('titanosaur_character_bp')?.mapCapExempt).toBe(false);
@@ -63,6 +70,21 @@ describe('Player grants', () => {
       reservedLevels: 0,
       mode: 'pod',
     });
+    expect(getDinoGrantSpecies('chalkgolem_character_bp')?.mode).toBe('soul');
+    expect(getDinoGrantSpecies('megamek_character_bp')).toMatchObject({
+      fixedLevel: 471,
+      speciesMax: 471,
+      reservedLevels: 0,
+      mode: 'soul',
+      stats: [],
+    });
+    expect(needsUpdatedSoulGrant('chalkgolem_character_bp')).toBe(true);
+    expect(needsUpdatedSoulGrant('megamek_character_bp')).toBe(true);
+    expect(needsUpdatedSoulGrant('forestkaiju_character_bp')).toBe(false);
+    expect(dinoGrantSpecies.find(({ name }) => name.startsWith('死神之王'))).toMatchObject({
+      id: 'xenomorph_character_bp_male_tamed',
+      standardGrant: true,
+    });
     expect(getDinoGrantSpecies('tekstrider_character_bp')).toMatchObject({
       mode: 'spawn',
       reservedLevels: 88,
@@ -72,6 +94,38 @@ describe('Player grants', () => {
     expect(getDinoGrantSpecies('wyvern_character_bp_water')?.standardGrant).toBe(true);
     expect(getDinoGrantSpecies('manta_character_bp')?.stats).not.toContain('oxygen');
     expect(new Set(dinoGrantSpecies.map(({ id }) => id)).size).toBe(dinoGrantSpecies.length);
+  });
+
+  it('uses a single map cap to preview species offsets and fixed Mek levels', () => {
+    const snapshot = playerGrantReceiptSchema.parse({
+      leaseId: target.idempotencyKey,
+      outcome: 'delivered',
+      mapRules: { mapCap: 450, soulStorageAvailable: true },
+    });
+    const mapCap = snapshot.mapRules!.mapCap;
+    expect(grantInspectionInputSchema.parse({ ...target, kind: 'dino-map-info' }).kind).toBe(
+      'dino-map-info',
+    );
+    expect(previewDinoGrant(getDinoGrantSpecies('rex_character_bp')!, mapCap)).toMatchObject({
+      effectiveCap: 450,
+      pointBudget: 361,
+    });
+    expect(
+      previewDinoGrant(getDinoGrantSpecies('xenomorph_character_bp_male_tamed_gen2')!, mapCap),
+    ).toMatchObject({
+      effectiveCap: 500,
+      pointBudget: 411,
+    });
+    expect(
+      previewDinoGrant(getDinoGrantSpecies('forestkaiju_character_bp')!, mapCap).effectiveCap,
+    ).toBe(2250);
+    const megaMek = getDinoGrantSpecies('megamek_character_bp')!;
+    expect(previewDinoGrant(megaMek, mapCap)).toMatchObject({
+      fixedLevel: 471,
+      effectiveCap: 450,
+      pointBudget: 0,
+    });
+    expect(previewDinoGrant(megaMek, 500).effectiveCap).toBe(471);
   });
 
   it('keeps the nonstandard variant warning while accepting a test grant', () => {

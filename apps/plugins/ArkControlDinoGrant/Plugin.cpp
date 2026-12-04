@@ -21,6 +21,7 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 constexpr char command[] = "ArkControl.GrantDino";
 constexpr char responseTag[] = "ARK_CONTROL_PLAYER_GRANTS_V2";
+constexpr char mapRulesTag[] = "ARK_CONTROL_DINO_MAP_RULES_V1";
 constexpr char soulTrapBlueprint[] =
     "Blueprint'/Game/Mods/DinoStorage2/SoulTrap_DS.SoulTrap_DS'";
 constexpr char cryopodBlueprint[] =
@@ -211,12 +212,13 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
 
   auto profile = Profile(request, mode, *prototype, IsExtinctionTitan(blueprint));
   const auto expectedMode = request.value("expectedMode", std::string("pod"));
-  const bool soul = profile.mapCapExempt && (inspection || expectedMode == "soul");
+  if (profile.mapCapExempt && (inspection || expectedMode == "soul")) profile.mode = "soul";
+  if (!inspection && expectedMode != profile.mode) return {{"outcome", "species-unavailable"}};
+  const bool soul = profile.mode == "soul";
   UClass* soulClass = nullptr;
   if (soul) {
     soulClass = LoadClass(soulTrapBlueprint, UPrimalItem::GetPrivateStaticClass());
     if (!soulClass) return {{"outcome", "soul-mod-unavailable"}};
-    profile.mode = "soul";
   }
   if (profile.cap && (profile.fixed ? profile.fixed > profile.cap : profile.cap <= profile.reserved))
     return {{"outcome", "level-limit"}};
@@ -243,8 +245,8 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
   }
   const int used = std::accumulate(points.begin(), points.end(), 0);
   if (used > profile.budget) return {{"outcome", "level-limit"}};
-  if (expectedMode != profile.mode) return {{"outcome", "species-unavailable"}};
   const int level = profile.fixed ? profile.fixed : used + 1;
+  if (request.value("expectedLevel", level) != level) return {{"outcome", "level-limit"}};
   const bool toInventory = profile.mode != "spawn";
   auto* inventory = toInventory ? player->GetPlayerInventoryComponent() : nullptr;
   if (toInventory && !inventory) return {{"outcome", "not-ready"}};
@@ -448,6 +450,12 @@ json Process(const json& request, UWorld* world, RCONClientConnection& connectio
       std::chrono::system_clock::now().time_since_epoch()).count();
   if (request.at("expiresAt").get<long long>() <= now) return {{"outcome", "not-ready"}};
   const auto kind = request.at("kind").get<std::string>();
+  if (kind == "dino-map-info") {
+    return {{"outcome", "delivered"}, {"mapRules", {
+      {"mapCap", std::max(0, mode->DestroyTamesOverLevelClampField())},
+      {"soulStorageAvailable", LoadClass(soulTrapBlueprint, UPrimalItem::GetPrivateStaticClass()) != nullptr},
+    }}};
+  }
   const bool inspection = kind == "dino-info" || kind == "materials-info";
   AShooterPlayerController* player = nullptr;
   if (!inspection) {
@@ -489,6 +497,11 @@ void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* wor
   input >> verb;
   if (!(input >> lease)) {
     FString reply(responseTag);
+    connection->SendMessageW(packet->Id, 0, &reply);
+    return;
+  }
+  if (lease == "map-rules" && !(input >> extra)) {
+    FString reply(mapRulesTag);
     connection->SendMessageW(packet->Id, 0, &reply);
     return;
   }
