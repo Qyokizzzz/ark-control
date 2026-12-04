@@ -6,6 +6,7 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -26,6 +27,10 @@ constexpr char soulTrapBlueprint[] =
     "Blueprint'/Game/Mods/DinoStorage2/SoulTrap_DS.SoulTrap_DS'";
 constexpr char cryopodBlueprint[] =
     "Blueprint'/Game/Extinction/CoreBlueprints/Weapons/PrimalItem_WeaponEmptyCryopod.PrimalItem_WeaponEmptyCryopod'";
+constexpr char reaperKingBlueprint[] =
+    "Blueprint'/Game/Aberration/Dinos/Nameless/Xenomorph_Character_BP_Male_Tamed.Xenomorph_Character_BP_Male_Tamed'";
+constexpr char rReaperKingBlueprint[] =
+    "Blueprint'/Game/Genesis2/Dinos/BiomeVariants/Xenomorph_Character_BP_Male_Tamed_Gen2.Xenomorph_Character_BP_Male_Tamed_Gen2'";
 
 using namespace EPrimalCharacterStatusValue;
 constexpr std::array grantStats{Health, Stamina, Oxygen, Food, Weight, MeleeDamageMultiplier,
@@ -55,11 +60,25 @@ bool IsBlueprint(std::string_view path) {
                                 11) == path.size() - 1;
 }
 
+constexpr bool IsTamedReaper(std::string_view blueprint) {
+  return blueprint == reaperKingBlueprint || blueprint == rReaperKingBlueprint;
+}
+
 UClass* LoadClass(const std::string& blueprint, UClass* parent) {
   if (!IsBlueprint(blueprint)) return nullptr;
   FString path(blueprint.c_str());
   auto* type = UVictoryCore::BPLoadClass(&path);
   return type && type->IsChildOf(parent) ? type : nullptr;
+}
+
+void TameForDelivery(APrimalDinoCharacter& dino, AShooterPlayerController& player) {
+  auto* state = static_cast<AShooterPlayerState*>(player.PlayerStateField());
+  FString name;
+  state->GetPlayerName(&name);
+  dino.TamingTeamIDField() = player.TargetingTeamField();
+  dino.TamerStringField() = std::move(name);
+  state->SetTribeTamingDinoSettings(&dino);
+  dino.TameDino(&player, true, 0, true, true, true);
 }
 
 bool SetStats(APrimalDinoCharacter& dino, UPrimalCharacterStatusComponent& status,
@@ -85,13 +104,12 @@ bool SetStats(APrimalDinoCharacter& dino, UPrimalCharacterStatusComponent& statu
 }
 
 // Layout consumed by ASE's vanilla Cryopod. The dino bytes come from the engine serializer.
-bool FillPod(UPrimalItem& item, APrimalDinoCharacter& dino, UPrimalCharacterStatusComponent& status,
-             double worldTime) {
+bool MakePodData(FCustomItemData& pod, APrimalDinoCharacter& dino,
+                 UPrimalCharacterStatusComponent& status, double worldTime) {
   FARKDinoData data{};
   dino.GetDinoData(&data);
   if (!data.DinoClass || data.DinoData.Num() == 0) return false;
 
-  FCustomItemData pod{};
   pod.CustomDataName = FName("Dino", EFindName::FNAME_Add);
   pod.CustomDataNames.Add(FName("MissionTemporary", EFindName::FNAME_Add));
   pod.CustomDataNames.Add(FName("None", EFindName::FNAME_Find));
@@ -125,9 +143,62 @@ bool FillPod(UPrimalItem& item, APrimalDinoCharacter& dino, UPrimalCharacterStat
   bytes.Bytes = std::move(data.DinoData);
   pod.CustomDataBytes.ByteArrays.Add(std::move(bytes));
 
-  item.SetCustomItemData(&pod);
-  item.UpdatedItem(true);
   return true;
+}
+
+bool HasPodData(UPrimalItem& item, const FCustomItemData& expected) {
+  const auto& bytes = expected.CustomDataBytes.ByteArrays[0].Bytes;
+  for (const auto& stored : item.CustomItemDatasField()) {
+    if (stored.CustomDataName != expected.CustomDataName || stored.CustomDataClasses.Num() != 1 ||
+        stored.CustomDataClasses[0] != expected.CustomDataClasses[0] ||
+        stored.CustomDataBytes.ByteArrays.Num() == 0) continue;
+    const auto& actual = stored.CustomDataBytes.ByteArrays[0].Bytes;
+    if (actual.Num() == bytes.Num() &&
+        std::equal(bytes.GetData(), bytes.GetData() + bytes.Num(), actual.GetData())) return true;
+  }
+  return false;
+}
+
+bool SameItemId(const FItemNetID& before, const FItemNetID& after) {
+  return (before.ItemID1 || before.ItemID2) &&
+      before.ItemID1 == after.ItemID1 && before.ItemID2 == after.ItemID2;
+}
+
+void SetPodData(UPrimalItem& item, const FCustomItemData& data) {
+  auto copy = data;
+  item.SetCustomItemData(&copy);
+}
+
+bool InsertPod(UPrimalInventoryComponent& inventory, UPrimalItem& item, const FCustomItemData& data) {
+  auto* type = item.ClassField();
+  auto* source = &item;
+  SetPodData(item, data);
+  item.UpdatedItem(true);
+  const auto id = item.ItemIDField();
+  std::vector<UPrimalItem*> existing;
+  for (auto* current : inventory.InventoryItemsField()) existing.push_back(current);
+  auto* added = inventory.AddItemObject(&item);
+
+  const auto findInserted = [&]() -> UPrimalItem* {
+    for (auto* current : inventory.InventoryItemsField()) {
+      if (!current || current->ClassField() != type || current->bIsBlueprint()() ||
+          current->GetItemQuantity() != 1) continue;
+      if (current != added && current != source && !SameItemId(id, current->ItemIDField())) continue;
+      if (std::find(existing.begin(), existing.end(), current) == existing.end()) return current;
+    }
+    return nullptr;
+  };
+  auto* received = findInserted();
+  if (!received) return false;
+  if (!HasPodData(*received, data)) SetPodData(*received, data);
+  received->UpdatedItem(true);
+  received = findInserted();
+  return received && HasPodData(*received, data);
+}
+
+json PodFailure(const std::string& blueprint, const char* stage, const char* outcome = "pod-failed") {
+  std::fprintf(stderr, "[ArkControlDinoGrant] Cryopod %s: %s\n", stage, blueprint.c_str());
+  return {{"outcome", outcome}, {"mode", "pod"}};
 }
 
 long long ItemCount(UPrimalInventoryComponent& inventory, UClass* type) {
@@ -174,6 +245,12 @@ static_assert(!IsExtinctionTitan(
 static_assert(EffectiveCap(450, 0, 2250, true) == 2250);
 static_assert(EffectiveCap(450, 50, 0, false) == 500);
 static_assert(EffectiveCap(450, 0, 471, false) == 450);
+static_assert(IsTamedReaper(reaperKingBlueprint));
+static_assert(IsTamedReaper(rReaperKingBlueprint));
+static_assert(!IsTamedReaper(
+    "Blueprint'/Game/Aberration/Dinos/Nameless/Xenomorph_Character_BP_Male.Xenomorph_Character_BP_Male'"));
+static_assert(!IsTamedReaper(
+    "Blueprint'/Game/Extinction/Dinos/Corrupt/Nameless/Xenomorph_Character_BP_Male_Tamed_Corrupt.Xenomorph_Character_BP_Male_Tamed_Corrupt'"));
 
 DinoProfile Profile(const json& request, AShooterGameMode& mode,
                     APrimalDinoCharacter& prototype, bool mapCapExempt) {
@@ -262,14 +339,22 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
   }
 
   auto& api = ArkApi::GetApiUtils();
+  const bool reaperPod = profile.mode == "pod" && IsTamedReaper(blueprint);
   // The actor stays temporary until its level, ownership and delivery mode are verified.
   const auto destroy = [](APrimalDinoCharacter* actor) {
     if (!actor->IsPendingKillPending()) actor->Destroy(true, false);
   };
   std::unique_ptr<APrimalDinoCharacter, decltype(destroy)> dino(
-      api.SpawnDino(player, FString(blueprint.c_str()), nullptr, profile.fixed ? level : 1, true, false),
+      api.SpawnDino(player, FString(blueprint.c_str()), nullptr, profile.fixed ? level : 1, !reaperPod, false),
       destroy);
-  if (!dino || dino->IsDead() || dino->TargetingTeamField() != player->TargetingTeamField())
+  if (!dino || dino->IsPendingKillPending() || dino->IsDead())
+    return {{"outcome", "species-unavailable"}};
+  if (reaperPod) {
+    TameForDelivery(*dino, *player);
+    if (dino->ClassField() == type && dino->bIsBaby()()) dino->SetBabyAge(1.f);
+  }
+  if (dino->IsPendingKillPending() || dino->IsDead() ||
+      dino->TargetingTeamField() != player->TargetingTeamField())
     return {{"outcome", "species-unavailable"}};
   auto* status = dino->MyCharacterStatusComponentField();
   if (!status) return {{"outcome", "stats-rejected"}};
@@ -315,16 +400,29 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
     return {{"outcome", delivered ? "delivered" : "uncertain"}, {"mode", "soul"}};
   }
 
-  if (!dino->CanCryo(player)) return {{"outcome", "pod-failed"}};
+  // The confirmed vanilla tame classes can be serialized directly for an admin grant.
+  const bool directReaperPod = reaperPod && dino->ClassField() == type && !dino->bIsBaby()();
+  if (!directReaperPod && !dino->CanCryo(player)) return PodFailure(blueprint, "creature declined");
   auto* cryopodClass = LoadClass(cryopodBlueprint, UPrimalItem::GetPrivateStaticClass());
-  if (!cryopodClass) return {{"outcome", "pod-failed"}};
-  auto* item = UPrimalItem::AddNewItem(cryopodClass, nullptr, false, false, 0, false, 1, false, 0,
+  if (!cryopodClass) return PodFailure(blueprint, "item class unavailable");
+  FCustomItemData data{};
+  if (!MakePodData(data, *dino, *status, world.TimeSecondsField()))
+    return PodFailure(blueprint, "creature serialization failed");
+  auto* item = UPrimalItem::AddNewItem(cryopodClass, nullptr, false, true, 0, true, 1, false, 0,
                                      false, nullptr, 0, false, false);
-  if (!item || !FillPod(*item, *dino, *status, world.TimeSecondsField()))
-    return {{"outcome", "pod-failed"}};
+  if (!item) return PodFailure(blueprint, "item creation failed");
 
   attempted = true;
-  return {{"outcome", inventory->AddItemObject(item) ? "delivered" : "uncertain"}, {"mode", "pod"}};
+  if (!InsertPod(*inventory, *item, data))
+    return PodFailure(blueprint, "inventory verification failed", "uncertain");
+  if (reaperPod) {
+    try {
+      api.SendChatMessage(player, L"[方舟控制台]", L"死神之王的低温舱已发送到你的背包。");
+    } catch (...) {
+      std::fprintf(stderr, "[ArkControlDinoGrant] Could not display the delivery confirmation.\n");
+    }
+  }
+  return {{"outcome", "delivered"}, {"mode", "pod"}};
 }
 
 struct Material {
