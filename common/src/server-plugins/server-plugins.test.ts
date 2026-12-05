@@ -4,6 +4,7 @@ import {
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
   orderPluginPackages,
+  pluginDependents,
   pluginEntryPoint,
   pluginKeySchema,
   pluginPlanSchema,
@@ -41,6 +42,16 @@ describe('ImprovedCommands installation', () => {
 });
 
 describe('Plugin package library', () => {
+  it('includes transitive dependents from the installed manifests when warning about removal', () => {
+    expect(
+      pluginDependents(
+        'permissions',
+        ['arkapi', 'permissions', 'arkshop', 'custom:shop-panel', 'ark-control-qq-commands'],
+        { 'custom:shop-panel': ['arkapi', 'arkshop'] },
+      ),
+    ).toEqual(['arkshop', 'custom:shop-panel']);
+  });
+
   it('finds a custom plugin entry point inside a wrapped ZIP and preserves the folder name', () => {
     const files = [
       'release/ArkApi/Plugins/PaidShop/PaidShop.dll',

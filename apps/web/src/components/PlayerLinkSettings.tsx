@@ -6,19 +6,23 @@ import {
   Button,
   Chip,
   Divider,
+  FormControlLabel,
   LinearProgress,
   MenuItem,
   Stack,
+  Switch,
   TextField,
   Typography,
 } from '@mui/material';
 import { Link } from 'react-router';
 import {
   defaultPlayerCommandAliases,
+  defaultPlayerSuicideSettings,
   gamePlayerCommandKinds,
   playerCommandAliasesSchema,
   playerCommandKinds,
   playerLinkSettingsSchema,
+  playerSuicideMaxPrice,
 } from '@ark-control/common';
 import type {
   PlayerLinkSettings as LinkSettings,
@@ -37,7 +41,7 @@ const title = (player: PlayerLinkSummary) =>
   player.nickname ? `${player.nickname} · ${player.steamId}` : player.steamId;
 const coinInput = { min: 0, max: 100000000, step: 1 };
 const commandLabels: Record<PlayerCommandKind, string> = {
-  bind: '绑定 QQ',
+  bind: '绑定 Steam',
   welcome: '新手礼包',
   'check-in': '打卡',
   lottery: '抽奖',
@@ -65,7 +69,11 @@ function LinkEditor({
   const { canConfigure, groups, links, settings } = value;
   const canEdit = canConfigure && !busy;
   const options = links.filter((link) => link.groupId === settings.groupId && link.groupAuthorized);
-  const settingsValid = playerLinkSettingsSchema.safeParse(settings).success;
+  const result = playerLinkSettingsSchema.safeParse(settings);
+  const settingsValid = result.success;
+  const suicideIssue = result.error?.issues.find(
+    ({ path }) => path[0] === 'suicide' && path[1] === 'aliases',
+  );
   const parsedAliases = playerCommandAliasesSchema.safeParse(settings.aliases);
   const activeGroup = groups.some((group) => group.id === settings.groupId);
   const groupMissing = !!settings.groupId && !activeGroup && canConfigure;
@@ -232,6 +240,91 @@ function LinkEditor({
             );
           })}
         </Box>
+        <Divider />
+        <Typography variant="subtitle1">自杀指令</Typography>
+        <FormControlLabel
+          label="启用游戏内自杀"
+          control={
+            <Switch
+              disabled={!canEdit}
+              checked={settings.suicide.enabled}
+              onChange={(_, enabled) =>
+                onChange({ ...settings, suicide: { ...settings.suicide, enabled } })
+              }
+            />
+          }
+        />
+        <Autocomplete
+          multiple
+          freeSolo
+          autoSelect
+          options={[] as string[]}
+          size="small"
+          disabled={!canEdit}
+          value={settings.suicide.aliases}
+          onChange={(_, aliases) =>
+            onChange({
+              ...settings,
+              suicide: { ...settings.suicide, aliases: aliases.map((alias) => alias.trim()) },
+            })
+          }
+          renderInput={(params) => (
+            <TextField
+              {...params}
+              label="自杀别名（游戏）"
+              error={!!suicideIssue}
+              helperText={suicideIssue?.message}
+            />
+          )}
+        />
+        <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
+          {(
+            [
+              ['normal', '普通状态金币'],
+              ['handcuffed', '手铐状态金币'],
+              ['noglin', '诺格林控制金币'],
+            ] as const
+          ).map(([key, label]) => (
+            <TextField
+              key={key}
+              fullWidth
+              label={label}
+              type="number"
+              disabled={!canEdit}
+              value={settings.suicide.prices[key]}
+              onChange={(event) =>
+                onChange({
+                  ...settings,
+                  suicide: {
+                    ...settings.suicide,
+                    prices: { ...settings.suicide.prices, [key]: Number(event.target.value) },
+                  },
+                })
+              }
+              slotProps={{ htmlInput: { min: 0, max: playerSuicideMaxPrice, step: 1 } }}
+            />
+          ))}
+        </Stack>
+        <Typography variant="body2" color="text.secondary">
+          同时符合多个状态时收最高价。收费从 ArkShop 扣除，三个价格填 0 时免费。
+        </Typography>
+        <FormControlLabel
+          label="限制自杀权限"
+          control={
+            <Switch
+              disabled={!canEdit}
+              checked={settings.suicide.requirePermission}
+              onChange={(_, requirePermission) =>
+                onChange({ ...settings, suicide: { ...settings.suicide, requirePermission } })
+              }
+            />
+          }
+        />
+        {settings.suicide.requirePermission && (
+          <Typography variant="body2" color="text.secondary">
+            需加载 Permissions 插件，权限节点为 ImprovedCommands.Suicide。
+          </Typography>
+        )}
         {canConfigure && (
           <>
             <Divider />
@@ -287,19 +380,25 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
         if (!active) return;
         setView(data);
         setDraft(
-          data.settings ?? {
-            scopeId,
-            revision: data.revision,
-            groupId: '',
-            welcomeCoins: 0,
-            checkInCoins: 0,
-            checkInSource: 'shop',
-            checkInMultiplier: 1,
-            checkInIntervalMinutes: 0,
-            lottery: [],
-            moderatorSteamIds: [],
-            aliases: defaultPlayerCommandAliases,
-          },
+          data.settings
+            ? {
+                ...data.settings,
+                suicide: data.settings.suicide ?? structuredClone(defaultPlayerSuicideSettings),
+              }
+            : {
+                scopeId,
+                revision: data.revision,
+                groupId: '',
+                welcomeCoins: 0,
+                checkInCoins: 0,
+                checkInSource: 'shop',
+                checkInMultiplier: 1,
+                checkInIntervalMinutes: 0,
+                lottery: [],
+                moderatorSteamIds: [],
+                aliases: defaultPlayerCommandAliases,
+                suicide: structuredClone(defaultPlayerSuicideSettings),
+              },
         );
       },
       (failure: unknown) => {
@@ -391,7 +490,8 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
                 <Stack spacing={0.25} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                   <Typography variant="subtitle2">{title(player)}</Typography>
                   <Typography variant="body2" color="text.secondary">
-                    QQ {player.qqNumber} · {formatDate(player.boundAt)}
+                    {player.qqNumber && `QQ ${player.qqNumber} · `}绑定于{' '}
+                    {formatDate(player.boundAt)}
                   </Typography>
                 </Stack>
                 <Stack
@@ -404,7 +504,7 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
                   <Chip
                     size="small"
                     variant="outlined"
-                    label={player.groupAuthorized ? '群指令已开通' : '游戏内已绑定'}
+                    label={player.groupAuthorized ? '群指令已开通' : '待验证'}
                   />
                   {view.settings?.moderatorSteamIds.includes(player.steamId) && (
                     <Chip size="small" label="群管理员" />
@@ -424,21 +524,33 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
         <Stack spacing={1}>
           <Typography variant="h4">使用指令</Typography>
           <Typography variant="body2">
-            玩家在游戏里输入「{activeAliases.bind[0]} QQ号」，绑定后即可在游戏里使用奖励指令。
+            在 QQ 群 @机器人 发送「{activeAliases.bind[0]} SteamID」，登录 Steam 后即可使用群指令。
           </Typography>
           <Typography variant="body2">
-            绑定后可使用{' '}
+            游戏内可直接使用{' '}
             {(['profile', 'welcome', 'check-in', 'lottery'] as const)
               .map((kind) => `「${activeAliases[kind][0]}」`)
               .join('、')}
-            。
+            。游戏与 QQ 群共享领奖记录。
           </Typography>
+          {view.steamBindingPage && (
+            <Typography variant="body2">
+              机器人只回复验证编号时，玩家可以打开{' '}
+              <Button
+                component="a"
+                href={view.steamBindingPage}
+                target="_blank"
+                rel="noreferrer"
+                size="small"
+                sx={{ px: 0.5 }}
+              >
+                Steam 绑定页
+              </Button>{' '}
+              填入编号。服主可把此页面地址放到群公告。
+            </Typography>
+          )}
           <Typography variant="body2">
-            想在 QQ 群里查询或领奖的玩家，可在游戏里输入「{activeAliases.bind[0]}{' '}
-            群」，按提示开通群指令。两个渠道共享领奖记录。
-          </Typography>
-          <Typography variant="body2">
-            掉线后提示仍在游戏中，可在 QQ 群 @机器人 发送「{activeAliases.logout[0]}
+            掉线后提示仍在游戏中，已绑定玩家可在 QQ 群 @机器人 发送「{activeAliases.logout[0]}
             」断开自己的游戏连接，再重新进服。
           </Typography>
           <Typography variant="body2">

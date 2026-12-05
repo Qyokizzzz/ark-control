@@ -111,15 +111,25 @@ export interface RecordMap {
   'managed-players': ManagedPlayer;
   'player-links': PlayerLink;
   'player-link-settings': PlayerLinkSettings & { id: string };
-  'player-link-tokens': {
+  'player-steam-bindings': {
     id: string;
     scopeId: string;
     groupId: string;
+    groupOpenId: string;
+    botId: string;
+    appId: string;
     steamId: string;
-    qqNumber: string;
+    memberOpenId: string;
+    nickname: string | null;
     expiresAt: string;
   };
-  'player-command-replies': { id: string; text: string; createdAt: string; privateUntil?: string };
+  'player-command-replies': {
+    id: string;
+    text: string;
+    createdAt: string;
+    privateUntil?: string;
+    steamBindingId?: string;
+  };
   'bot-businesses': { id: string; kinds: import('@ark-control/common').QqBusiness[] };
   'player-reward-claims': {
     id: string;
@@ -354,7 +364,10 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     return rows.map(parseBody<RecordMap[K]>);
   }
   // Public callbacks and Agent tokens use server-generated IDs to locate their tenant.
-  async locate(kind: 'hosts' | 'bots' | 'connection-invites', id: string) {
+  async locate(
+    kind: 'hosts' | 'bots' | 'connection-invites' | 'player-steam-bindings',
+    id: string,
+  ) {
     if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
     await this.ready;
     const [rows] = await this.pool.execute<RowDataPacket[]>(
@@ -452,7 +465,7 @@ export class Database implements OnModuleInit, OnModuleDestroy {
   async pruneQqPlayerCommands() {
     await this.ready;
     await this.pool.execute(
-      "DELETE FROM resources WHERE kind='player-link-tokens' AND updated_at < CURRENT_TIMESTAMP(3) - INTERVAL 10 MINUTE LIMIT 5000",
+      "DELETE FROM resources WHERE kind IN ('player-steam-bindings','player-link-tokens') AND updated_at < CURRENT_TIMESTAMP(3) - INTERVAL 10 MINUTE LIMIT 5000",
     );
     await this.pool.execute(
       "DELETE FROM resources WHERE kind='player-command-replies' " +

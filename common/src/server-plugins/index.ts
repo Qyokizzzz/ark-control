@@ -222,8 +222,30 @@ export const pluginReportSchema = z.object({
   pid: z.number().int().positive().nullable(),
   installed: z.array(pluginKeySchema).max(PLUGIN_REPORT_LIMIT),
   loaded: z.array(pluginKeySchema).max(PLUGIN_REPORT_LIMIT).nullable(),
+  dependencies: z
+    .record(
+      z.string().refine((id) => pluginKeySchema.safeParse(id).success),
+      z.array(pluginKeySchema).max(PLUGIN_REPORT_LIMIT),
+    )
+    .refine((value) => Object.keys(value).length <= PLUGIN_REPORT_LIMIT)
+    .optional(),
 });
 export type PluginReport = z.infer<typeof pluginReportSchema>;
+
+export function pluginDependents(
+  pluginId: PluginKey,
+  installed: readonly PluginKey[],
+  declared: PluginReport['dependencies'] = {},
+) {
+  const affected = new Set<PluginKey>([pluginId]);
+  for (const prerequisite of affected) {
+    for (const candidate of installed) {
+      const dependencies = declared[candidate] ?? defaultPluginDependencies(candidate);
+      if (dependencies.includes(prerequisite)) affected.add(candidate);
+    }
+  }
+  return installed.filter((id) => id !== pluginId && affected.has(id));
+}
 
 export const pluginArchiveSchema = z.object({
   id: z.union([z.uuid(), z.literal('builtin')]),

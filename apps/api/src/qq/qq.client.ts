@@ -78,10 +78,16 @@ export class QqClient {
       throw new QqFailure('QQ 事件连接地址不可用，请检查机器人权限。', 'retry');
     return data.url;
   }
-  async reply(bot: Bot, openId: string, messageId: string, content: string) {
-    return this.send(bot, openId, content, messageId);
+  async reply(bot: Bot, openId: string, messageId: string, content: string, sequence = 1) {
+    return this.send(bot, openId, content, messageId, sequence);
   }
-  async send(bot: Bot, openId: string, content: string, messageId?: string): Promise<string> {
+  async send(
+    bot: Bot,
+    openId: string,
+    content: string,
+    messageId?: string,
+    sequence = 1,
+  ): Promise<string> {
     if (!bot.enabled) throw new QqFailure('机器人已停用。', 'blocked');
     const token = await this.token(bot);
     let response: Response;
@@ -94,7 +100,7 @@ export class QqClient {
           body: JSON.stringify({
             msg_type: 0,
             content,
-            ...(messageId ? { msg_id: messageId, msg_seq: 1 } : {}),
+            ...(messageId ? { msg_id: messageId, msg_seq: sequence } : {}),
           }),
           signal: AbortSignal.timeout(15000),
         },

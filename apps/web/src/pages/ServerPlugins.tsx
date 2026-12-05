@@ -20,7 +20,9 @@ import {
   ARKSHOP_UI_WORKSHOP_ID,
   PLUGIN_ARCHIVE_LIMIT,
   createOperationId,
+  defaultPluginDependencies,
   orderPluginPackages,
+  pluginDependents,
   pluginBranchSchema,
   pluginIdSchema,
   pluginName,
@@ -40,6 +42,7 @@ import {
   ConfirmDialog,
   Empty,
   FormDialog,
+  FormField,
   PageHeading,
   Status,
   Surface,
@@ -378,7 +381,12 @@ function PluginInstallation({
       else if (missing.length && !map.report) blocked = '等待主机助手检测前置插件';
     }
     const plugins = new Set([...installed, ...matching.map(({ pluginId }) => pluginId)]);
-    return { map, blocked, missing, plugins: [...plugins] };
+    const installedMissing = installed.flatMap((id) =>
+      (map.report?.dependencies?.[id] ?? defaultPluginDependencies(id)).filter(
+        (dependency) => !installed.includes(dependency),
+      ),
+    );
+    return { map, blocked, missing, plugins: [...plugins], installedMissing };
   });
   const eligible = mapRows.filter(
     ({ blocked, missing }) => active.length > 0 && !blocked && !missing.length,
@@ -489,6 +497,40 @@ function PluginInstallation({
               })),
             },
           ]}
+          renderField={(field, values, change, sending) => {
+            const selectedId = installed.find((id) => id === values.pluginId);
+            const dependencies = uninstallMap.report?.dependencies;
+            const affected = selectedId
+              ? pluginDependents(selectedId, installed, dependencies)
+              : [];
+            const unknown =
+              selectedId &&
+              installed.some((id) => id !== 'arkapi' && id !== selectedId && !dependencies?.[id]);
+            return (
+              <Stack spacing={1.5}>
+                <FormField
+                  field={field}
+                  value={values[field.key]}
+                  disabled={sending}
+                  onChange={(value) => change({ [field.key]: value })}
+                />
+                {affected.length > 0 && (
+                  <Alert severity="warning">
+                    {t('卸载后，以下插件可能无法加载或使用：{{plugins}}', {
+                      plugins: affected
+                        .map((id) => nameInBranch(id, uninstallMap.branch))
+                        .join('、'),
+                    })}
+                  </Alert>
+                )}
+                {unknown && (
+                  <Alert severity="warning">
+                    {t('部分插件的依赖清单不可用，请在卸载后核对加载状态。')}
+                  </Alert>
+                )}
+              </Stack>
+            );
+          }}
           submitLabel="卸载插件"
           submitDisabled={!!uninstallMap.blocked || !installed.length}
           onClose={() => setUninstalling(undefined)}
@@ -644,12 +686,12 @@ function PluginInstallation({
                 </Typography>
               )}
               <Box component="ul" sx={{ p: 0, mt: 0, mb: 2 }}>
-                {mapRows.map(({ map, plugins, missing, blocked }) => (
+                {mapRows.map(({ map, plugins, missing, installedMissing, blocked }) => (
                   <PluginMapRow
                     key={map.id}
                     map={map}
                     plugins={plugins}
-                    missing={missing}
+                    missing={[...new Set([...missing, ...installedMissing])]}
                     blocked={blocked}
                     checked={selected.some((item) => item.map.id === map.id)}
                     disabled={!active.length || busy || !!blocked || !!missing.length}

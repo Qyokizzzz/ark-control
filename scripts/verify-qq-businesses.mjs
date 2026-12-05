@@ -11,6 +11,7 @@ export async function verifyQqBusinesses({
   groups,
   instance,
   fakeMetrics,
+  qqPlayerCommand,
 }) {
   const [first, second] = bots;
   const guard = '玩家防护';
@@ -54,6 +55,11 @@ export async function verifyQqBusinesses({
   const lotteryAliases = page.getByRole('combobox', { name: '抽奖（游戏 / QQ）', exact: true });
   await lotteryAliases.fill('/cj');
   await lotteryAliases.press('Enter');
+  await page.getByLabel('启用游戏内自杀', { exact: true }).check();
+  await page.getByRole('spinbutton', { name: '手铐状态金币', exact: true }).fill('8000');
+  const suicideAliases = page.getByRole('combobox', { name: '自杀别名（游戏）', exact: true });
+  await suicideAliases.fill('/die');
+  await suicideAliases.press('Enter');
 
   await page.getByRole('button', { name: '添加金币', exact: true }).click();
   const coins = page.getByRole('dialog', { name: '添加金币' });
@@ -81,6 +87,13 @@ export async function verifyQqBusinesses({
   assert.equal(view.settings.checkInMultiplier, 2.5);
   assert.equal(view.settings.checkInIntervalMinutes, 60);
   assert.deepEqual(view.settings.aliases.lottery, ['/抽奖', '/cj']);
+  const suicide = {
+    enabled: true,
+    aliases: ['/kill', '/zs', '/自杀', '/die'],
+    requirePermission: false,
+    prices: { normal: 100, handcuffed: 8000, noglin: 10000 },
+  };
+  assert.deepEqual(view.settings.suicide, suicide);
   assert.deepEqual(
     view.settings.lottery.map(({ kind }) => kind),
     ['coins', 'dino', 'materials'],
@@ -110,13 +123,22 @@ export async function verifyQqBusinesses({
       '/抽奖',
       '/cj',
     ]);
+    assert.equal(
+      current.instances.find((map) => map.id === instance.id).qqCommands.bind,
+      undefined,
+    );
     await fakeMetrics([report('stopped')], ['server-plugins-v1', 'qq-command-aliases-v1']);
     const viaHeartbeat = await agent('/poll');
     assert.deepEqual(
       viaHeartbeat.instances.find((map) => map.id === instance.id).qqCommands.lottery,
       ['/抽奖', '/cj'],
     );
+    assert.deepEqual(current.instances.find((map) => map.id === instance.id).qqCommands.suicide, {
+      ...suicide,
+      shopMode: 'arkshop',
+    });
     passed('后台插件清单未上报时仍下发别名，轮询缺少特性头时回退到主机心跳');
+    passed('后台保存自杀别名和三档收费，并把配置下发到本组地图');
   }
   const other = await api(settings(second) + scopeQuery);
   assert.equal(other.otherBot, true);
@@ -142,22 +164,34 @@ export async function verifyQqBusinesses({
   };
   const event = (entry) => ({ instanceId: instance.id, events: [entry] });
   const native = await agent('/qq-commands/batch', event(bind));
-  assert.match(native.replies[0]?.text ?? '', /游戏内绑定成功/);
+  assert.match(native.replies[0]?.text ?? '', /QQ 群.*SteamID/);
   assert.deepEqual(await agent('/player-guard/batch', event(bind)), native);
   const linked = await api(settings(first) + scopeQuery);
-  assert.equal(linked.links[0]?.qqNumber, '12345678');
-  assert.equal(linked.links[0]?.groupAuthorized, false);
-  const authorization = await agent(
-    '/qq-commands/batch',
-    event({ ...bind, id: randomUUID(), qq: undefined, authorizeGroup: true }),
-  );
-  assert.match(authorization.replies[0]?.text ?? '', /绑定 [A-Za-z0-9_-]{12}/);
+  assert.deepEqual(linked.links, []);
+  assert.equal(new URL(linked.steamBindingPage).pathname, '/api/qq/steam-binding');
+  const landing = await fetch(linked.steamBindingPage);
+  assert.equal(landing.status, 200);
+  assert.match(await landing.text(), /验证编号/);
+  assert.match(await qqPlayerCommand('/打卡'), /绑定 你的SteamID/);
+  const bindingReply = await qqPlayerCommand('/绑定 ' + base.player.steamId);
+  const bindingUrl = new URL(bindingReply.split('\n').at(-1));
+  const confirmation = await fetch(bindingUrl);
+  assert.equal(confirmation.status, 200);
+  const confirmationPage = await confirmation.text();
+  assert.match(confirmationPage, /steamcommunity\.com\/openid\/login/);
+  assert.ok(confirmationPage.includes(base.player.steamId));
+  const unverified = new URL('/api/qq/steam-binding/callback', bindingUrl);
+  unverified.searchParams.set('state', bindingUrl.searchParams.get('state'));
+  unverified.searchParams.set('openid.mode', 'id_res');
+  assert.equal((await fetch(unverified)).status, 400);
+  assert.deepEqual((await api(settings(first) + scopeQuery)).links, []);
+  passed('腾讯回调发起 Steam 验证，公开绑定页面与未验证账号权限正常');
   const aliasReply = await agent(
     '/qq-commands/batch',
     event({ ...bind, id: randomUUID(), kind: 'lottery', command: '/CJ', qq: undefined }),
   );
   assert.match(aliasReply.replies[0]?.text ?? '', /未中奖/);
-  passed('游戏里直接绑定可执行扩展指令，群授权可独立申请');
+  passed('未绑定玩家可在游戏内执行扩展指令，旧游戏内绑定只提示新入口');
   if (fakeMetrics) {
     const startedAt = new Date().toISOString();
     await fakeMetrics([report('running', startedAt)], ['management-v1', 'qq-player-logout-v1']);
@@ -173,6 +207,10 @@ export async function verifyQqBusinesses({
     assert.equal(tasks[0]?.steamId, base.player.steamId);
     assert.equal(tasks[0]?.instanceId, instance.id);
     assert.equal(tasks[0]?.payload.serverStartedAt, startedAt);
+    await agent('/management/tasks/' + tasks[0].id + '/ack', {
+      status: 'failed',
+      error: '验收未连接实际游戏进程。',
+    });
     passed('下线请求只发往当前地图和本人 SteamID，旧主机助手不领取');
   }
   const anomaly = { ...base, id: randomUUID(), stream: 'anomalies', reason: 'c4-limit' };
@@ -187,4 +225,41 @@ export async function verifyQqBusinesses({
   await page.getByRole('tab', { name: '弹道分析', exact: true }).waitFor();
   assert.equal(await page.getByRole('tab', { name: /群指令|QQ 联动/ }).count(), 0);
   passed('独立群指令上报、旧主机助手兼容，玩家防护只展示防护记录');
+  if (fakeMetrics) {
+    const features = ['server-plugins-v1', 'server-plugin-management-v2'];
+    const plugins = {
+      checkedAt: new Date().toISOString(),
+      pid: null,
+      installed: ['arkapi', 'permissions', 'arkshop', 'custom:shop-panel'],
+      loaded: null,
+      dependencies: { 'custom:shop-panel': ['arkapi', 'arkshop'] },
+    };
+    await fakeMetrics([{ ...report('stopped'), plugins }], features);
+    await page.goto(new URL('/instances/plugins' + scopeQuery, page.url()).href);
+    await page.getByRole('button', { name: '卸载插件', exact: true }).click();
+    const uninstall = page.getByRole('dialog', { name: '卸载地图插件', exact: true });
+    await uninstall.getByRole('combobox', { name: '插件', exact: true }).click();
+    await page.getByRole('option', { name: 'Permissions', exact: true }).click();
+    await uninstall.getByText(/以下插件可能无法加载或使用.*ArkShop.*shop-panel/i).waitFor();
+    await uninstall.getByRole('button', { name: '卸载插件', exact: true }).click();
+    await uninstall.waitFor({ state: 'hidden' });
+    const queue = await agent('/poll', undefined, features.join(','));
+    const removal = queue.commands.find(({ kind }) => kind === 'uninstall-plugin');
+    assert.equal(removal?.payload.pluginId, 'permissions');
+    await agent('/commands/' + removal.id + '/ack', {
+      status: 'succeeded',
+      progress: '卸载完成',
+      result: {
+        plugins: { ...plugins, installed: plugins.installed.filter((id) => id !== 'permissions') },
+      },
+    });
+    const { maps } = await api('/server-plugins');
+    assert.deepEqual(maps.find((map) => map.id === instance.id).report.installed, [
+      'arkapi',
+      'arkshop',
+      'custom:shop-panel',
+    ]);
+    await page.getByText(/缺少前置插件.*Permissions/).waitFor();
+    passed('卸载前置插件显示直接和间接依赖警告，任务仍可提交，其他插件保留');
+  }
 }

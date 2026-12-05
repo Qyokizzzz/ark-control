@@ -1,4 +1,5 @@
 #include "QqCommands.h"
+#include "Suicide.h"
 #include "../shared/PlayerState.h"
 
 #include <algorithm>
@@ -16,12 +17,13 @@ constexpr auto replyReady = "ARK_CONTROL_QQ_COMMANDS_V1";
 constexpr auto sender = L"[方舟控制台]";
 constexpr auto chatCallback = L"ArkControlQqCommands.Chat";
 constexpr auto reloadTimer = L"ArkControlQqCommands.Aliases";
-constexpr std::array<std::pair<const char*, const char*>, 6> defaults{{
-  {"/绑定", "bind"}, {"/新手礼包", "welcome"}, {"/打卡", "check-in"},
+constexpr std::array<std::pair<const char*, const char*>, 5> defaults{{
+  {"/新手礼包", "welcome"}, {"/打卡", "check-in"},
   {"/抽奖", "lottery"}, {"/资料", "profile"}, {"/下线", "logout"},
 }};
 using Aliases = std::unordered_map<std::string, std::string>;
 Aliases aliases;
+Suicide::Settings suicide;
 Clock::time_point nextReload;
 std::string loadedContents;
 bool chatRegistered{};
@@ -33,6 +35,19 @@ void Tell(AShooterPlayerController* player, std::wstring_view message) {
   ArkApi::GetApiUtils().SendChatMessage(player, sender, L"{}", std::wstring(message));
 }
 
+bool AddAliases(Aliases& map, const json& names, const char* kind) {
+  if (!names.is_array() || names.empty() || names.size() > 8) return false;
+  for (const auto& alias : names) {
+    if (!alias.is_string()) return false;
+    auto name = alias.get<std::string>();
+    if (!name.starts_with('/') || name.size() < 2 || name.size() > 121 ||
+        name.find_first_of(" \t\r\n") != std::string::npos) return false;
+    for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    if (!map.emplace(std::move(name), kind).second) return false;
+  }
+  return true;
+}
+
 void RefreshAliases() noexcept {
   try {
     const auto now = Clock::now();
@@ -42,6 +57,7 @@ void RefreshAliases() noexcept {
     if (!std::filesystem::is_regular_file(path)) {
       if (!loadedContents.empty()) aliases = Aliases(defaults.begin(), defaults.end());
       loadedContents.clear();
+      suicide = {};
       return;
     }
     if (std::filesystem::file_size(path) > 16384) return;
@@ -51,6 +67,8 @@ void RefreshAliases() noexcept {
     file.close();
     if (text == loadedContents) return;
     const auto configured = json::parse(text, nullptr, false);
+    loadedContents = std::move(text);
+    suicide = {};
     if (!configured.is_object()) return;
     Aliases next;
     for (const auto& [original, kind] : defaults) {
@@ -59,18 +77,16 @@ void RefreshAliases() noexcept {
         next.emplace(original, kind);
         continue;
       }
-      if (names == configured.end() || !names->is_array() || names->empty() || names->size() > 8) return;
-      for (const auto& alias : *names) {
-        if (!alias.is_string()) return;
-        auto name = alias.get<std::string>();
-        if (!name.starts_with('/') || name.size() < 2 || name.size() > 121 ||
-            name.find_first_of(" \t\r\n") != std::string::npos) return;
-        for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-        if (!next.emplace(std::move(name), kind).second) return;
+      if (names == configured.end() || !AddAliases(next, *names, kind)) return;
+    }
+    if (const auto config = configured.find("suicide"); config != configured.end()) {
+      const auto settings = Suicide::ReadSettings(*config);
+      if (settings.enabled) {
+        if (!AddAliases(next, config->at("aliases"), "suicide")) return;
+        suicide = settings;
       }
     }
     aliases.swap(next);
-    loadedContents = std::move(text);
     Status("command aliases", true);
   } catch (...) {
     Status("command-aliases", false);
@@ -78,7 +94,7 @@ void RefreshAliases() noexcept {
 }
 
 void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
-    const std::wstring& word, std::wstring bindingArg, const Aliases::value_type& command) {
+    const std::wstring& word, const Aliases::value_type& command) {
   auto event = Entry("commands", player);
   if (event.is_null()) return;
   const auto steam = ArkApi::GetApiUtils().GetSteamIdFromController(player);
@@ -91,22 +107,16 @@ void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
   if (lastCommand.size() >= 4096)
     std::erase_if(lastCommand, [at](const auto& item) { return at - item.second > std::chrono::minutes(2); });
   if (lastCommand.size() < 4096) lastCommand[steam] = at;
-  if (command.second == "bind") {
-    if (bindingArg.empty()) input >> bindingArg;
-    std::wstring option;
+  if (command.second == "suicide") {
     std::wstring extra;
-    input >> option;
-    const auto groupOption = [](std::wstring_view value) { return value == L"群" || value == L"group"; };
-    const bool number = bindingArg.size() >= 5 && bindingArg.size() <= 12 && bindingArg.front() != L'0' &&
-        std::all_of(bindingArg.begin(), bindingArg.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; });
-    const bool group = groupOption(bindingArg) && option.empty();
-    if ((!number && !group) || (!option.empty() && !groupOption(option)) || (input >> extra)) {
-      Tell(player, L"请输入 " + word + L" QQ号。开通群指令可输入 " + word + L" 群。");
+    if (input >> extra) {
+      Tell(player, L"发送 " + word + L" 即可让自己的游戏角色自杀。");
       return;
     }
-    if (number) event["qq"] = FString(bindingArg.c_str()).ToString();
-    if (group || groupOption(option)) event["authorizeGroup"] = true;
-  } else if (command.second == "logout") {
+    Suicide::Execute(player, suicide);
+    return;
+  }
+  if (command.second == "logout") {
     std::wstring extra;
     if (input >> extra) {
       Tell(player, L"发送 " + word + L" 即可下线自己的角色。");
@@ -127,18 +137,12 @@ bool Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Typ
     std::wistringstream input(**message);
     std::wstring word;
     input >> word;
-    const auto separator = word.find(L'+');
-    std::wstring bindingArg;
-    if (separator != std::wstring::npos) {
-      bindingArg = word.substr(separator + 1);
-      word.resize(separator);
-    }
     auto name = FString(word.c_str()).ToString();
     for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
     const auto command = aliases.find(name);
-    if (command == aliases.end() || (separator != std::wstring::npos && command->second != "bind")) return false;
+    if (command == aliases.end()) return false;
     recognized = true;
-    if (Ready()) Dispatch(player, input, word, std::move(bindingArg), *command);
+    if (Ready()) Dispatch(player, input, word, *command);
   } catch (...) {
     Status("player-command", false);
   }
@@ -227,6 +231,7 @@ void Stop() {
   chatRegistered = timerRegistered = false;
   loadedContents.clear();
   aliases.clear();
+  suicide = {};
   lastCommand.clear();
 }
 }

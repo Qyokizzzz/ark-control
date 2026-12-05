@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { playerEventSchema, steamIdSchema } from './player-events';
 import { dinoLevel, dinoStatsSchema, dinoStatKeys, getDinoGrantSpecies } from './dino-grants';
 import { getMaterialGrantItem, materialGrantInputSchema, previewDinoGrant } from './player-grants';
+import type { ShopMode } from './independent-shop';
 
 export const QQ_COMMANDS_PLUGIN = 'ark-control-qq-commands';
 export const QQ_COMMANDS_FEATURE = 'qq-player-commands-v1';
@@ -13,7 +14,6 @@ export const qqCommandsReplyCommand = 'ArkControl.QqReply';
 export const qqCommandsReplyTag = 'ARK_CONTROL_QQ_COMMANDS_V1';
 
 export const gamePlayerCommandKinds = [
-  'bind',
   'welcome',
   'check-in',
   'lottery',
@@ -21,6 +21,7 @@ export const gamePlayerCommandKinds = [
   'logout',
 ] as const;
 export const playerCommandKinds = [
+  'bind',
   ...gamePlayerCommandKinds,
   'nickname',
   'coins',
@@ -60,6 +61,27 @@ const playerCommandAliasSchema = z
     /^\/[a-zA-Z0-9_\-\p{Script=Han}]{1,30}$/u,
     '指令须以 / 开头，后接 1–30 个汉字、字母、数字、下划线或连字符。',
   );
+export const playerSuicideMaxPrice = 2_147_483_647;
+const suicidePrice = z.number().int().min(0).max(playerSuicideMaxPrice);
+const suicideSettingsSchema = z.object({
+  enabled: z.boolean(),
+  aliases: z.array(playerCommandAliasSchema).min(1).max(8),
+  requirePermission: z.boolean(),
+  prices: z.object({ normal: suicidePrice, handcuffed: suicidePrice, noglin: suicidePrice }),
+});
+export type PlayerSuicideSettings = z.infer<typeof suicideSettingsSchema>;
+export const defaultPlayerSuicideSettings: PlayerSuicideSettings = {
+  enabled: false,
+  aliases: ['/kill', '/zs', '/自杀'],
+  requirePermission: false,
+  prices: { normal: 100, handcuffed: 10000, noglin: 10000 },
+};
+export const playerSuicideSettingsSchema = suicideSettingsSchema.default(() =>
+  structuredClone(defaultPlayerSuicideSettings),
+);
+export type GamePlayerCommands = Record<GamePlayerCommandKind, string[]> & {
+  suicide?: PlayerSuicideSettings & { shopMode: ShopMode };
+};
 const aliasMapSchema = z
   .record(z.enum(playerCommandKinds), z.array(playerCommandAliasSchema).min(1).max(8))
   .superRefine((aliases, context) => {
@@ -95,13 +117,9 @@ export const playerCommandAliasesSchema = z.preprocess((value) => {
 
 export const nativePlayerCommandSchema = playerEventSchema.extend({
   stream: z.literal('commands'),
-  kind: z.enum(gamePlayerCommandKinds),
+  // Accept queued events from older map plugins so the server can reply with the new entry point.
+  kind: z.enum([...gamePlayerCommandKinds, 'bind']),
   command: playerCommandAliasSchema.optional(),
-  authorizeGroup: z.boolean().optional(),
-  qq: z
-    .string()
-    .regex(/^[1-9]\d{4,11}$/)
-    .optional(),
 });
 export const playerPresenceEventSchema = playerEventSchema.extend({
   stream: z.literal('presence'),
@@ -187,6 +205,23 @@ export const playerLinkSettingsSchema = z
       .max(30),
     moderatorSteamIds: z.array(steamIdSchema).max(50),
     aliases: playerCommandAliasesSchema.default(() => structuredClone(defaultPlayerCommandAliases)),
+    suicide: playerSuicideSettingsSchema,
+  })
+  .superRefine((settings, context) => {
+    if (!settings.suicide.enabled) return;
+    const used = new Set(
+      gamePlayerCommandKinds.flatMap((kind) => settings.aliases[kind].map(normalizePlayerCommand)),
+    );
+    for (const [index, alias] of settings.suicide.aliases.entries()) {
+      const normalized = normalizePlayerCommand(alias);
+      if (used.has(normalized))
+        context.addIssue({
+          code: 'custom',
+          path: ['suicide', 'aliases', index],
+          message: `${alias} 已被游戏内指令使用。`,
+        });
+      used.add(normalized);
+    }
   })
   .transform((settings) => ({
     ...settings,
@@ -201,7 +236,7 @@ export interface PlayerLink {
   scopeId: string;
   groupId: string;
   steamId: string;
-  qqNumber: string;
+  qqNumber: string | null;
   nickname: string | null;
   memberOpenId: string | null;
   boundAt: string;
@@ -212,6 +247,7 @@ export interface PlayerLinkView {
   revision: number;
   otherBot: boolean;
   links: PlayerLinkSummary[];
+  steamBindingPage: string;
   groups: { id: string; name: string; groupNumber: string }[];
   canConfigure: boolean;
 }

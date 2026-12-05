@@ -19,7 +19,6 @@ import {
   instanceTarget,
   isHostOnline,
   PLUGIN_ARCHIVE_LIMIT,
-  defaultPluginDependencies,
   orderPluginPackages,
   playerScope,
   playerScopes,
@@ -519,15 +518,6 @@ export class ServerPluginsService {
         throw new BusinessError('PLUGIN_AGENT_OUTDATED', '请更新并重启主机助手后卸载插件。', 409);
       if (!map.plugins?.installed.includes(input.pluginId))
         throw new BusinessError('PLUGIN_NOT_INSTALLED', '这张地图未安装此插件，请刷新状态。', 409);
-      const dependent = map.plugins.installed.find((id) =>
-        defaultPluginDependencies(id).includes(input.pluginId),
-      );
-      if (dependent)
-        throw new BusinessError(
-          'PLUGIN_IN_USE',
-          `请先卸载依赖它的 ${pluginName(dependent)}。`,
-          409,
-        );
       const command = newInstanceCommand(
         map,
         { kind: 'uninstall-plugin', idempotencyKey: input.idempotencyKey },

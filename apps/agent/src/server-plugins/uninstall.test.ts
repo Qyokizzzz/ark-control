@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, unlink, writeFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -38,7 +38,7 @@ const writeDll = async (path: string) => {
 };
 
 it.runIf(process.platform === 'win32')(
-  'backs up only the selected map plugin and checks installed dependencies',
+  'backs up only the selected map plugin and warns about dependents still present',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'ark-plugin-test-'));
     roots.push(root);
@@ -60,6 +60,10 @@ it.runIf(process.platform === 'win32')(
     await mkdir(extra);
     await writeDll(join(extra, 'Extra.dll.ArkApi'));
     await writeFile(join(extra, 'PluginInfo.json'), '{"Dependencies":["ImprovedCommands"]}');
+    const malformed = join(bins[0]!, 'ArkApi', 'Plugins', 'Incomplete');
+    await mkdir(malformed);
+    await writeDll(join(malformed, 'Incomplete.dll'));
+    await writeFile(join(malformed, 'PluginInfo.json'), '{');
 
     const command = {
       id: randomUUID(),
@@ -73,11 +77,14 @@ it.runIf(process.platform === 'win32')(
       },
     });
     const signal = new AbortController().signal;
-    await expect(runtime.uninstall(command, signal, () => {})).rejects.toThrow('依赖它的');
-    expect(await absent(paths[0]!)).toBe(false);
-    await unlink(join(extra, 'Extra.dll.ArkApi'));
-
-    const result = await runtime.uninstall(command, signal, () => {});
+    const output: string[] = [];
+    const result = await runtime.uninstall(command, signal, (message) => output.push(message));
+    expect(output).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/Extra.*可能无法加载或使用/i),
+        expect.stringMatching(/未能读取.*Incomplete/i),
+      ]),
+    );
     expect(result.plugins.installed).not.toContain('improved-commands');
     expect(result.plugins.pid).toBeNull();
     expect(result.backupPath).toBeTruthy();
@@ -85,6 +92,8 @@ it.runIf(process.platform === 'win32')(
       '{"CustomPrice":123}',
     );
     expect(await absent(paths[0]!)).toBe(true);
+    expect(await absent(join(extra, 'Extra.dll.ArkApi'))).toBe(false);
+    expect(await absent(join(malformed, 'Incomplete.dll'))).toBe(false);
     expect(await absent(join(paths[1]!, 'ImprovedCommands.dll'))).toBe(false);
     expect((await runtime.uninstall(command, signal, () => {})).backupPath).toBe(result.backupPath);
   },

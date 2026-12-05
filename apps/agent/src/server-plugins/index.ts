@@ -21,6 +21,7 @@ import {
   defaultPluginDependencies,
   defaultShopMode,
   gameBranch,
+  pluginDependents,
   pluginEntryPoint,
   pluginIdSchema,
   pluginKeyFromFolder,
@@ -257,6 +258,7 @@ async function rollback(paths: string[]) {
 
 async function installedDependencies(id: PluginKey, dll: string) {
   const manifest = inside(dirname(dll), 'PluginInfo.json');
+  if (!(await regularFile(manifest))) throw new Error('插件依赖清单不可读取。');
   const file = await open(manifest, 'r');
   try {
     const buffer = Buffer.alloc(65537);
@@ -269,6 +271,16 @@ async function installedDependencies(id: PluginKey, dll: string) {
   } finally {
     await file.close();
   }
+}
+
+async function inspectDependencies(paths: ReadonlyMap<PluginKey, string>) {
+  const dependencies: NonNullable<PluginReport['dependencies']> = {};
+  for (const [id, dll] of paths) {
+    if (id === 'arkapi') continue;
+    const declared = await installedDependencies(id, dll).catch(() => null);
+    if (declared) dependencies[id] = declared;
+  }
+  return dependencies;
 }
 
 export class PluginRuntime {
@@ -313,7 +325,7 @@ export class PluginRuntime {
     const loaded = modules?.length
       ? installed.filter((id) => modules.some((path) => !relative(paths.get(id)!, path)))
       : null;
-    return { checkedAt, pid, installed, loaded };
+    return { checkedAt, pid, installed, loaded, dependencies: await inspectDependencies(paths) };
   }
 
   current(id: string, readyPid: number | null) {
@@ -464,14 +476,20 @@ export class PluginRuntime {
     await ownedDirectory(this.root, win64);
     await this.confirmStopped(instance.id, signal);
     const installed = await installedPlugins(win64, true);
-    for (const [id, dll] of installed) {
-      if (id === 'arkapi' || id === pluginId) continue;
-      if (pluginId === 'arkapi') throw new Error(`请先卸载依赖它的 ${pluginName(id)}。`);
-      const dependencies = await installedDependencies(id, dll).catch(() => {
-        throw new Error(`无法读取 ${pluginName(id)} 的插件依赖清单，请检查 PluginInfo.json。`);
-      });
-      if (dependencies.includes(pluginId)) throw new Error(`请先卸载依赖它的 ${pluginName(id)}。`);
-    }
+    const dependencies = await inspectDependencies(installed);
+    const installedIds = [...installed.keys()];
+    const affected = pluginDependents(pluginId, installedIds, dependencies);
+    if (affected.length)
+      output(
+        `依赖提示：卸载 ${pluginName(pluginId)} 后，${affected.map(pluginName).join('、')} 可能无法加载或使用。`,
+      );
+    const unknown = installedIds.filter(
+      (id) => id !== 'arkapi' && id !== pluginId && !dependencies[id],
+    );
+    if (unknown.length)
+      output(
+        `未能读取 ${unknown.map(pluginName).join('、')} 的依赖清单，请在卸载后核对这些插件的加载状态。`,
+      );
     const dll = installed.get(pluginId);
     const preset = pluginIdSchema.safeParse(pluginId);
     const target =

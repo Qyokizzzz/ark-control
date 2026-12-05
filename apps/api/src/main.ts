@@ -36,6 +36,8 @@ import { AgentPackageController } from '@/agents/agent-package.controller';
 import { AgentBackupsController, BackupsController } from '@/backups';
 import { MaintenanceService } from '@/maintenance.service';
 import { PlayerLinksService } from '@/qq/player-links';
+import { SteamBindingController } from '@/qq/steam-binding.controller';
+import { SteamPlayerBindingService } from '@/qq/steam-player-binding';
 import {
   AgentQqPlayerCommandsController,
   QqPlayerCommandsController,
@@ -98,6 +100,7 @@ class HealthController {
     PlayerGuardController,
     AgentQqPlayerCommandsController,
     QqPlayerCommandsController,
+    SteamBindingController,
     ServerFilesController,
     AgentFileTasksController,
     ServerPluginsController,
@@ -123,6 +126,7 @@ class HealthController {
     DinoGrantsService,
     PlayerGuardService,
     PlayerLinksService,
+    SteamPlayerBindingService,
     IndependentShopService,
     BranchUpdatesService,
     ServerFilesService,

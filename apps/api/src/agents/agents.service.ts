@@ -7,8 +7,10 @@ import {
   SHARED_MAP_FILES_FEATURE,
   QQ_COMMAND_ALIASES_FEATURE,
   defaultPlayerCommandAliases,
+  defaultShopMode,
   gamePlayerCommandKinds,
   playerCommandAliasesSchema,
+  playerSuicideSettingsSchema,
   effectiveGameConfig,
   independentShopFeature,
   pluginPlanSchema,
@@ -27,7 +29,8 @@ import type {
   ConnectionReport,
   ServerFiles,
   BranchBuild,
-  PlayerCommandAliases,
+  GamePlayerCommandKind,
+  PlayerLinkSettings,
 } from '@ark-control/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { BusinessError, Database, decryptSecret } from '@/infrastructure';
@@ -50,7 +53,7 @@ export class AgentsService {
     withQqAliases: boolean,
   ): Promise<AgentInstance[]> {
     const results: AgentInstance[] = [];
-    const aliases = new Map<string, PlayerCommandAliases>();
+    const commandSettings = new Map<string, Pick<PlayerLinkSettings, 'aliases' | 'suicide'>>();
     const configured = new Set(
       (await this.db.list('cluster-admin-passwords', connection)).map(({ id }) => id),
     );
@@ -61,17 +64,25 @@ export class AgentsService {
       const shopMode = (await this.db.get('shop-modes', scopeId, connection))?.mode;
       let qqCommands: AgentInstance['qqCommands'];
       if (withQqAliases) {
-        let configuredAliases = aliases.get(scopeId);
-        if (!configuredAliases) {
-          const stored = (await this.db.get('player-link-settings', scopeId, connection))?.aliases;
-          configuredAliases = stored
-            ? playerCommandAliasesSchema.parse(stored)
-            : defaultPlayerCommandAliases;
-          aliases.set(scopeId, configuredAliases);
+        let settings = commandSettings.get(scopeId);
+        if (!settings) {
+          const stored = await this.db.get('player-link-settings', scopeId, connection);
+          settings = {
+            aliases: stored?.aliases
+              ? playerCommandAliasesSchema.parse(stored.aliases)
+              : defaultPlayerCommandAliases,
+            suicide: playerSuicideSettingsSchema.parse(stored?.suicide),
+          };
+          commandSettings.set(scopeId, settings);
         }
-        qqCommands = Object.fromEntries(
-          gamePlayerCommandKinds.map((kind) => [kind, configuredAliases[kind]]),
-        ) as AgentInstance['qqCommands'];
+        const { aliases, suicide } = settings;
+        const gameAliases = Object.fromEntries(
+          gamePlayerCommandKinds.map((kind) => [kind, aliases[kind]]),
+        ) as Record<GamePlayerCommandKind, string[]>;
+        qqCommands = {
+          ...gameAliases,
+          suicide: { ...suicide, shopMode: shopMode ?? defaultShopMode },
+        };
       }
       results.push(
         this.withCredential(

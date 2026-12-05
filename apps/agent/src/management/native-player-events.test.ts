@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { defaultPlayerCommandAliases } from '@ark-control/common';
+import { defaultPlayerCommandAliases, defaultPlayerSuicideSettings } from '@ark-control/common';
 import type { AgentInstance } from '@ark-control/common';
 import { nativePlayerRelays } from './native-player-events';
 import { pluginDirectory } from './shop';
@@ -43,6 +43,7 @@ describe('native QQ command alias sync', () => {
           ...defaultPlayerCommandAliases,
           lottery: ['/抽奖', '/cj'],
           logout: ['/dc'],
+          suicide: { ...defaultPlayerSuicideSettings, enabled: true, shopMode: 'arkshop' },
         };
         await qq.cycle([map]);
         expect(JSON.parse(await readFile(commandsPath(map.id), 'utf8'))).toEqual(map.qqCommands);

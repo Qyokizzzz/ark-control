@@ -312,7 +312,11 @@ export class BotsService {
         (group) => group.botId === id,
       );
       for (const group of groups) {
-        if ((await this.db.listBy('player-links', 'groupId', group.id, connection)).length)
+        if (
+          (await this.db.listBy('player-links', 'groupId', group.id, connection)).some(
+            (link) => link.memberOpenId,
+          )
+        )
           throw new BusinessError('BOT_IN_USE', '请先在群指令业务中解除此机器人的玩家绑定。');
         await this.db.remove('groups', group.id, connection);
       }

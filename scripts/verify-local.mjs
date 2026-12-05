@@ -618,6 +618,35 @@ try {
   }
   passed('QQ 回调验签、标准 ACK、一次性绑定与群内确认');
   const groupMessagesPath = `/v2/groups/${groups[0].openId}/messages`;
+  async function qqPlayerCommand(content) {
+    const start = sent.length;
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const rawBody = JSON.stringify({
+      op: 0,
+      t: 'GROUP_AT_MESSAGE_CREATE',
+      d: {
+        id: randomUUID(),
+        group_openid: groups[0].openId,
+        content: '@机器人 ' + content,
+        author: { member_openid: 'verification-steam-member', username: '测试成员' },
+      },
+    });
+    const response = await fetch(`${apiUrl}/api/qq/webhook/${bot1.id}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'X-Bot-Appid': bot1.appId,
+        'X-Signature-Timestamp': timestamp,
+        'X-Signature-Ed25519': callbackSignature('secret-for-default-test', timestamp, rawBody),
+      },
+      body: rawBody,
+    });
+    assert.deepEqual(await response.json(), { op: 12, d: 0 });
+    return waitFor(
+      () => sent.slice(start).find((item) => item.path === groupMessagesPath)?.content,
+      'QQ 玩家指令回复',
+    );
+  }
   const bindingStatus = (await dashboard()).bots.find((bot) => bot.id === bot1.id).status;
   for (const field of ['err_code', 'code']) {
     deniedActivePush = {
@@ -691,6 +720,7 @@ try {
       groups,
       instance,
       fakeMetrics,
+      qqPlayerCommand,
     });
     assert.deepEqual(browserErrors, []);
     throw focusedComplete;
@@ -1170,6 +1200,7 @@ try {
     bots: [bot1, bot2],
     groups,
     instance,
+    qqPlayerCommand,
   });
   await openPage(`instances/${instance.id}`, instance.name);
   await page.getByRole('tab', { name: '任务', exact: true }).click();

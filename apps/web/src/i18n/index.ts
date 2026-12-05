@@ -9,6 +9,10 @@ const en: Record<string, string> = {
   '请选择要卸载的插件。': 'Choose a plugin to uninstall.',
   '只卸载「{{map}}」上的插件，原文件和配置会备份在游戏主机。':
     'Uninstall from {{map}} only. Plugin files and configuration are backed up on the game host.',
+  '卸载后，以下插件可能无法加载或使用：{{plugins}}':
+    'The following plugins may fail to load or work after uninstalling: {{plugins}}',
+  '部分插件的依赖清单不可用，请在卸载后核对加载状态。':
+    'Some dependency manifests are unavailable. Check plugin status after uninstalling.',
   '已提交「{{map}}」的插件卸载任务。': 'Plugin uninstall queued for {{map}}.',
   '已选 {{count}} 个安装包': '{{count}} packages selected',
   '勾选要安装的插件和目标地图。': 'Select the plugins and target maps.',
