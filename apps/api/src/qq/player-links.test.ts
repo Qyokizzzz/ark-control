@@ -76,7 +76,12 @@ function fixture() {
     { reply } as never,
     { enqueueLotteryPrize } as never,
   );
-  const game = (kind: NativePlayerCommand['kind'], qq?: string, command?: string) =>
+  const game = (
+    kind: NativePlayerCommand['kind'],
+    qq?: string,
+    command?: string,
+    authorizeGroup?: boolean,
+  ) =>
     service.gameCommand(instance, {
       id: randomUUID(),
       at: new Date().toISOString(),
@@ -84,6 +89,7 @@ function fixture() {
       kind,
       qq,
       command,
+      authorizeGroup,
       player: { steamId, steamName: 'Steam', gameName: '角色' },
     });
   const message = (
@@ -124,11 +130,28 @@ describe('QQ player link and economy', () => {
   });
 
   async function link() {
-    const response = await env.game('bind', '12345678');
+    const response = await env.game('bind', '12345678', undefined, true);
     const code = /\/绑定 ([A-Za-z0-9_-]{12})/.exec(response)![1]!;
     await env.message('/绑定 ' + code);
     return code;
   }
+
+  it('stores the game binding and enables game rewards without a QQ callback', async () => {
+    expect(await env.game('bind', '12345678')).toMatch(/绑定成功/);
+    expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toMatchObject({
+      qqNumber: '12345678',
+      memberOpenId: null,
+    });
+    expect(await env.db.listBy('player-link-tokens', 'steamId', steamId)).toEqual([]);
+    await env.message('/下线', '12345678');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('开通群指令');
+    expect(env.enqueue).not.toHaveBeenCalled();
+    expect(await env.game('welcome')).toBe('获得 50000 金币。');
+    await env.game('bind', '87654321');
+    expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toMatchObject({
+      qqNumber: '12345678',
+    });
+  });
 
   it('binds the authenticated member once in the configured group', async () => {
     const code = await link();
@@ -140,6 +163,27 @@ describe('QQ player link and economy', () => {
       nickname: 'QQ昵称',
     });
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain('接入码已失效');
+  });
+
+  it('allows an authorized QQ member to queue a logout for their own character only', async () => {
+    await link();
+    const stored = (await env.db.get('player-link-settings', scopeId))!;
+    await env.db.put('player-link-settings', {
+      ...stored,
+      aliases: { ...defaultPlayerCommandAliases, logout: ['/下线', '/offline'] },
+    });
+    await env.message('/offline', 'OTHER');
+    await env.message('/offline <@OTHER>');
+    expect(env.enqueue).not.toHaveBeenCalled();
+    const id = randomUUID();
+    await env.message('@机器人 /OFFLINE', 'MEMBER-1', undefined, id);
+    await env.message('@机器人 /OFFLINE', 'MEMBER-1', undefined, id);
+    expect(env.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: 'logout', steamId, scopeId }),
+      expect.anything(),
+    );
+    expect(await env.game('logout', undefined, '/offline')).toContain('已提交下线请求');
+    expect(env.enqueue.mock.calls.at(-1)?.[0]).toMatchObject({ instanceId: instance.id, steamId });
   });
 
   it('issues the same reward once across game and QQ and limits free lottery to the same day', async () => {
@@ -279,5 +323,17 @@ describe('QQ player link and economy', () => {
         vip: ['/cj'],
       }).success,
     ).toBe(false);
+  });
+
+  it('adds logout to old alias settings while preserving an existing use of /下线', () => {
+    const before: Partial<typeof defaultPlayerCommandAliases> = {
+      ...defaultPlayerCommandAliases,
+      lottery: ['/抽奖', '/下线'],
+    };
+    delete before.logout;
+    expect(playerCommandAliasesSchema.parse(before)).toMatchObject({
+      lottery: ['/抽奖', '/下线'],
+      logout: ['/下线2'],
+    });
   });
 });

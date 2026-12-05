@@ -512,7 +512,15 @@ export interface PlayerBan {
   createdAt: string;
 }
 export type ManagementKind =
-  'sync' | 'coins' | 'vip-grant' | 'vip-revoke' | 'ban' | 'unban' | 'shop-read' | 'shop-publish';
+  | 'sync'
+  | 'coins'
+  | 'vip-grant'
+  | 'vip-revoke'
+  | 'ban'
+  | 'unban'
+  | 'logout'
+  | 'shop-read'
+  | 'shop-publish';
 export interface ManagementTask {
   id: string;
   scopeId: string;

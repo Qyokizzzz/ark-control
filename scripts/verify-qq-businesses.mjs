@@ -89,38 +89,34 @@ export async function verifyQqBusinesses({
   assert.equal(view.settings.lottery[1].speciesId, 'dodo_character_bp');
   assert.deepEqual(view.settings.lottery[2].itemIds, ['primalitemresource_wood']);
   passed('浏览器配置打卡倍率和间隔，复用两种发放弹窗保存三类奖项和多条别名');
+  const report = (status, startedAt = null) => ({
+    id: instance.id,
+    status,
+    installed: true,
+    cpuPercent: 0,
+    memoryMb: 0,
+    pid: startedAt ? 32001 : null,
+    startedAt,
+    lastError: null,
+    buildId: null,
+    plugins: { checkedAt: new Date().toISOString(), pid: null, installed: [], loaded: null },
+  });
   if (fakeMetrics) {
-    const now = new Date().toISOString();
-    await fakeMetrics(
-      [
-        {
-          id: instance.id,
-          status: 'stopped',
-          installed: true,
-          cpuPercent: 0,
-          memoryMb: 0,
-          pid: null,
-          startedAt: null,
-          lastError: null,
-          buildId: null,
-          plugins: {
-            checkedAt: now,
-            pid: null,
-            installed: ['ark-control-qq-commands'],
-            loaded: null,
-          },
-        },
-      ],
-      ['server-plugins-v1', 'qq-command-aliases-v1'],
-    );
+    await fakeMetrics([report('stopped')], ['server-plugins-v1']);
+    const legacyAgent = await agent('/poll');
+    assert.equal(legacyAgent.instances.find((map) => map.id === instance.id).qqCommands, undefined);
     const current = await agent('/poll', undefined, 'qq-command-aliases-v1');
     assert.deepEqual(current.instances.find((map) => map.id === instance.id).qqCommands.lottery, [
       '/抽奖',
       '/cj',
     ]);
-    const legacyAgent = await agent('/poll');
-    assert.equal(legacyAgent.instances.find((map) => map.id === instance.id).qqCommands, undefined);
-    passed('新版主机助手收到对应地图的指令别名，旧版仍可轮询');
+    await fakeMetrics([report('stopped')], ['server-plugins-v1', 'qq-command-aliases-v1']);
+    const viaHeartbeat = await agent('/poll');
+    assert.deepEqual(
+      viaHeartbeat.instances.find((map) => map.id === instance.id).qqCommands.lottery,
+      ['/抽奖', '/cj'],
+    );
+    passed('后台插件清单未上报时仍下发别名，轮询缺少特性头时回退到主机心跳');
   }
   const other = await api(settings(second) + scopeQuery);
   assert.equal(other.otherBot, true);
@@ -128,6 +124,10 @@ export async function verifyQqBusinesses({
   assert.deepEqual(other.links, []);
   await api(settings(second), 'PUT', view.settings, 409);
   passed('机器人业务按机器人区分，旧部落日志订阅直达，群指令可添加和保存');
+  await api(settings(first), 'PUT', {
+    ...view.settings,
+    lottery: [{ kind: 'coins', coins: 0, weight: 1 }],
+  });
 
   const base = {
     at: new Date().toISOString(),
@@ -142,13 +142,39 @@ export async function verifyQqBusinesses({
   };
   const event = (entry) => ({ instanceId: instance.id, events: [entry] });
   const native = await agent('/qq-commands/batch', event(bind));
-  assert.match(native.replies[0]?.text ?? '', /绑定 [A-Za-z0-9_-]{12}/);
+  assert.match(native.replies[0]?.text ?? '', /游戏内绑定成功/);
   assert.deepEqual(await agent('/player-guard/batch', event(bind)), native);
+  const linked = await api(settings(first) + scopeQuery);
+  assert.equal(linked.links[0]?.qqNumber, '12345678');
+  assert.equal(linked.links[0]?.groupAuthorized, false);
+  const authorization = await agent(
+    '/qq-commands/batch',
+    event({ ...bind, id: randomUUID(), qq: undefined, authorizeGroup: true }),
+  );
+  assert.match(authorization.replies[0]?.text ?? '', /绑定 [A-Za-z0-9_-]{12}/);
   const aliasReply = await agent(
     '/qq-commands/batch',
     event({ ...bind, id: randomUUID(), kind: 'lottery', command: '/CJ', qq: undefined }),
   );
-  assert.match(aliasReply.replies[0]?.text ?? '', /先在游戏里输入 \/绑定/);
+  assert.match(aliasReply.replies[0]?.text ?? '', /未中奖/);
+  passed('游戏里直接绑定可执行扩展指令，群授权可独立申请');
+  if (fakeMetrics) {
+    const startedAt = new Date().toISOString();
+    await fakeMetrics([report('running', startedAt)], ['management-v1', 'qq-player-logout-v1']);
+    const logout = await agent(
+      '/qq-commands/batch',
+      event({ ...bind, id: randomUUID(), kind: 'logout', command: '/下线', qq: undefined }),
+    );
+    assert.match(logout.replies[0]?.text ?? '', /已提交下线请求/);
+    assert.deepEqual(await agent('/management/poll'), []);
+    const tasks = await agent('/management/poll', undefined, 'qq-player-logout-v1');
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0]?.kind, 'logout');
+    assert.equal(tasks[0]?.steamId, base.player.steamId);
+    assert.equal(tasks[0]?.instanceId, instance.id);
+    assert.equal(tasks[0]?.payload.serverStartedAt, startedAt);
+    passed('下线请求只发往当前地图和本人 SteamID，旧主机助手不领取');
+  }
   const anomaly = { ...base, id: randomUUID(), stream: 'anomalies', reason: 'c4-limit' };
   await agent('/player-guard/batch', event(anomaly));
   const { rows } = await api('/player-guard/logs' + scopeQuery + '&stream=anomalies');

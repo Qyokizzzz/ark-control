@@ -6,6 +6,7 @@ import {
   qqCommandsReplyCommand,
   qqCommandsReplyTag,
   qqPlayerBatchSchema,
+  serverPlugins,
 } from '@ark-control/common';
 import type { AgentInstance, ServerPluginId } from '@ark-control/common';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import type { AgentClient } from '@/client';
 import { atomicJson, ensureSafeParent, inside } from '@/files';
 import { rcon } from '@/rcon';
 import { combinedPlayerGuard } from '../server-plugins/player-guard-compat';
+import { pluginDirectory } from './shop';
 
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const spoolName = new RegExp(`^\\d{13}-${uuid}\\.json$`);
@@ -177,7 +179,17 @@ class NativePlayerEventsRuntime {
   }
 
   private async map(instance: AgentInstance) {
-    const source = this.sources.find(({ plugin }) => instance.plugins?.installed.includes(plugin));
+    let source = this.sources.find(({ plugin }) => instance.plugins?.installed.includes(plugin));
+    if (this.sources.includes(qqSource) && source !== qqSource && instance.qqCommands) {
+      const { folder, dll } = serverPlugins[QQ_COMMANDS_PLUGIN];
+      const local = await lstat(inside(pluginDirectory(this.root, instance.id, folder), dll)).catch(
+        (error) => {
+          if (!missing(error)) throw error;
+          return null;
+        },
+      );
+      if (local?.isFile()) source = qqSource;
+    }
     if (!source) return;
     if (
       source.legacy &&
@@ -213,8 +225,12 @@ class NativePlayerEventsRuntime {
           current.size <= 16384 &&
           (await readFile(path, 'utf8')) === JSON.stringify(instance.qqCommands);
         if (!same) await atomicJson(path, instance.qqCommands);
-      } catch {
-        console.warn('游戏指令配置同步暂未完成', instance.id);
+      } catch (error) {
+        console.warn(
+          '游戏指令配置同步暂未完成',
+          instance.name,
+          error instanceof Error ? error.message : '写入失败',
+        );
       }
     }
     await this.upload(instance, folder, inbox, ['commands'], source);
@@ -226,8 +242,10 @@ class NativePlayerEventsRuntime {
     if (this.busy || process.platform !== 'win32') return;
     this.busy = true;
     try {
-      const maps = instances.filter((map) =>
-        this.sources.some(({ plugin }) => map.plugins?.installed.includes(plugin)),
+      const maps = instances.filter(
+        (map) =>
+          (map.qqCommands && this.sources.includes(qqSource)) ||
+          this.sources.some(({ plugin }) => map.plugins?.installed.includes(plugin)),
       );
       for (let offset = 0; offset < maps.length; offset += 3) {
         await Promise.all(

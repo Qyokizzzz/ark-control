@@ -5,6 +5,8 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   DINO_GRANT_PLUGIN,
   QQ_SHOP_CHECK_IN_FEATURE,
+  QQ_PLAYER_LOGOUT_FEATURE,
+  QQ_PLAYER_LOGOUT_TTL_MS,
   isGrantInspection,
   activeBan,
   activeManagement,
@@ -72,6 +74,8 @@ const gameActions = workspacePermissions
   .filter(([, , area]) => area === 'game')
   .map(([action]) => action);
 const ledgerKinds = ['sync', 'coins', 'vip-grant', 'vip-revoke'] as const;
+const logoutExpired = (task: ManagementTask) =>
+  Date.parse(task.createdAt) + QQ_PLAYER_LOGOUT_TTL_MS <= Date.now();
 const independentEconomy = (wallet?: IndependentWallet | null) => ({
   balance: wallet?.balance ?? 0,
   balanceUpdatedAt: wallet?.updatedAt ?? null,
@@ -453,10 +457,24 @@ export class ManagementService {
         return [task];
       }
       const tasks = await this.db.listBy('management-tasks', 'scopeId', input.scopeId, connection);
+      const logout = input.kind === 'logout';
       if (
+        logout &&
+        tasks.some(
+          (task) =>
+            task.kind === 'logout' &&
+            task.steamId === input.steamId &&
+            activeManagement(task) &&
+            !logoutExpired(task),
+        )
+      )
+        throw new BusinessError('PLAYER_LOGOUT_PENDING', '下线请求已提交，请稍候再进服。', 409);
+      if (
+        !logout &&
         input.kind !== 'sync' &&
         tasks.some(
           (task) =>
+            task.kind !== 'logout' &&
             (activeManagement(task) || task.status === 'uncertain') &&
             ((input.steamId && task.steamId === input.steamId) ||
               (input.kind === 'shop-publish' && task.kind !== 'shop-read')),
@@ -537,7 +555,7 @@ export class ManagementService {
       let targets = instances.filter((instance) =>
         input.instanceId ? instance.id === input.instanceId : true,
       );
-      if (ledgerKinds.some((kind) => kind === input.kind)) {
+      if (logout || ledgerKinds.some((kind) => kind === input.kind)) {
         const running = targets.filter((instance) => instance.status === 'running');
         const presence =
           running.length > 1 && input.steamId
@@ -658,6 +676,18 @@ export class ManagementService {
       const created: ManagementTask[] = [];
       for (const instance of targets) {
         const host = await this.db.get('hosts', instance.hostId, connection);
+        if (logout && !isHostOnline(host))
+          throw new BusinessError(
+            'PLAYER_LOGOUT_HOST_OFFLINE',
+            '目标游戏主机离线，暂时无法下线。',
+            409,
+          );
+        if (logout && !host?.features?.includes(QQ_PLAYER_LOGOUT_FEATURE))
+          throw new BusinessError(
+            'AGENT_UPDATE_REQUIRED',
+            '请让服主更新主机助手，再使用下线指令。',
+            409,
+          );
         if (multiplier !== undefined && !host?.features?.includes(QQ_SHOP_CHECK_IN_FEATURE))
           throw new BusinessError(
             'AGENT_UPDATE_REQUIRED',
@@ -703,7 +733,12 @@ export class ManagementService {
           instanceId: instance.id,
           steamId: input.steamId ?? null,
           kind: input.kind,
-          payload: { ...payload, ...(expectedHash ? { expectedHash } : {}), ...hotkey },
+          payload: {
+            ...payload,
+            ...(expectedHash ? { expectedHash } : {}),
+            ...hotkey,
+            ...(logout ? { serverStartedAt: instance.startedAt } : {}),
+          },
           status: preflightError ? 'failed' : 'queued',
           idempotencyKey: input.idempotencyKey,
           progress: preflightError
@@ -835,13 +870,23 @@ export class ManagementService {
     };
     return { view, links };
   }
-  async poll(hostId: string): Promise<AgentManagementTask[]> {
+  async poll(hostId: string, features: string[] = []): Promise<AgentManagementTask[]> {
     return this.db.transaction(async (connection) => {
       const host = await this.db.get('hosts', hostId, connection);
       if (!host || ['disconnected', 'disconnecting'].includes(host.status)) return [];
       const all = (await this.db.list('management-tasks', connection)).filter(
         (task) => task.hostId === hostId,
       );
+      for (const task of all) {
+        if (
+          task.kind !== 'logout' ||
+          !['queued', 'leased'].includes(task.status) ||
+          !logoutExpired(task)
+        )
+          continue;
+        await this.finish(task, { status: 'failed', error: '下线请求已过期。' }, connection);
+        task.status = 'failed';
+      }
       for (const task of all.filter(
         (task) =>
           ['leased', 'executing'].includes(task.status) &&
@@ -887,6 +932,20 @@ export class ManagementService {
             connection,
           );
           continue;
+        }
+        if (task.kind === 'logout') {
+          if (
+            instance.startedAt !== task.payload.serverStartedAt ||
+            instance.status !== 'running'
+          ) {
+            await this.finish(
+              task,
+              { status: 'failed', error: '地图已重启或停止，下线请求已结束。' },
+              connection,
+            );
+            continue;
+          }
+          if (!features.includes(QQ_PLAYER_LOGOUT_FEATURE)) continue;
         }
         if (!['shop-read', 'shop-publish'].includes(task.kind) && instance.status !== 'running')
           continue;

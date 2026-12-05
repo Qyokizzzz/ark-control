@@ -1,7 +1,7 @@
 {
   "FullName": "ArkControlQqCommands",
   "Description": "ASE player commands, identity binding and QQ group rewards.",
-  "Version": 1.2,
+  "Version": 1.3,
   "MinApiVersion": 3.55,
   "Dependencies": []
 }

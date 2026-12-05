@@ -7,6 +7,8 @@ export const QQ_COMMANDS_PLUGIN = 'ark-control-qq-commands';
 export const QQ_COMMANDS_FEATURE = 'qq-player-commands-v1';
 export const QQ_COMMAND_ALIASES_FEATURE = 'qq-command-aliases-v1';
 export const QQ_SHOP_CHECK_IN_FEATURE = 'qq-shop-check-in-v1';
+export const QQ_PLAYER_LOGOUT_FEATURE = 'qq-player-logout-v1';
+export const QQ_PLAYER_LOGOUT_TTL_MS = 30_000;
 export const qqCommandsReplyCommand = 'ArkControl.QqReply';
 export const qqCommandsReplyTag = 'ARK_CONTROL_QQ_COMMANDS_V1';
 
@@ -16,6 +18,7 @@ export const gamePlayerCommandKinds = [
   'check-in',
   'lottery',
   'profile',
+  'logout',
 ] as const;
 export const playerCommandKinds = [
   ...gamePlayerCommandKinds,
@@ -34,6 +37,7 @@ export const defaultPlayerCommandAliases: PlayerCommandAliases = {
   'check-in': ['/打卡'],
   lottery: ['/抽奖'],
   profile: ['/资料'],
+  logout: ['/下线'],
   nickname: ['/昵称'],
   coins: ['/加金币'],
   vip: ['/加VIP'],
@@ -56,7 +60,7 @@ const playerCommandAliasSchema = z
     /^\/[a-zA-Z0-9_\-\p{Script=Han}]{1,30}$/u,
     '指令须以 / 开头，后接 1–30 个汉字、字母、数字、下划线或连字符。',
   );
-export const playerCommandAliasesSchema = z
+const aliasMapSchema = z
   .record(z.enum(playerCommandKinds), z.array(playerCommandAliasSchema).min(1).max(8))
   .superRefine((aliases, context) => {
     const seen = new Set<string>();
@@ -72,11 +76,28 @@ export const playerCommandAliasesSchema = z
         seen.add(normalized);
       }
   });
+export const playerCommandAliasesSchema = z.preprocess((value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || 'logout' in value)
+    return value;
+  const used = new Set(
+    Object.values(value).flatMap((aliases: unknown) =>
+      Array.isArray(aliases)
+        ? aliases
+            .filter((alias): alias is string => typeof alias === 'string')
+            .map(normalizePlayerCommand)
+        : [],
+    ),
+  );
+  let command = '/下线';
+  for (let suffix = 2; used.has(command); suffix++) command = `/下线${suffix}`;
+  return { ...value, logout: [command] };
+}, aliasMapSchema);
 
 export const nativePlayerCommandSchema = playerEventSchema.extend({
   stream: z.literal('commands'),
   kind: z.enum(gamePlayerCommandKinds),
   command: playerCommandAliasSchema.optional(),
+  authorizeGroup: z.boolean().optional(),
   qq: z
     .string()
     .regex(/^[1-9]\d{4,11}$/)
@@ -182,10 +203,10 @@ export interface PlayerLink {
   steamId: string;
   qqNumber: string;
   nickname: string | null;
-  memberOpenId: string;
+  memberOpenId: string | null;
   boundAt: string;
 }
-export type PlayerLinkSummary = Omit<PlayerLink, 'memberOpenId'>;
+export type PlayerLinkSummary = Omit<PlayerLink, 'memberOpenId'> & { groupAuthorized: boolean };
 export interface PlayerLinkView {
   settings: PlayerLinkSettings | null;
   revision: number;

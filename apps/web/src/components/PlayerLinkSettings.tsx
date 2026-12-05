@@ -42,6 +42,7 @@ const commandLabels: Record<PlayerCommandKind, string> = {
   'check-in': '打卡',
   lottery: '抽奖',
   profile: '查询资料',
+  logout: '下线',
   nickname: '设置昵称',
   coins: '发放金币',
   vip: '发放 VIP',
@@ -63,7 +64,7 @@ function LinkEditor({
 }) {
   const { canConfigure, groups, links, settings } = value;
   const canEdit = canConfigure && !busy;
-  const options = links.filter((link) => link.groupId === settings.groupId);
+  const options = links.filter((link) => link.groupId === settings.groupId && link.groupAuthorized);
   const settingsValid = playerLinkSettingsSchema.safeParse(settings).success;
   const parsedAliases = playerCommandAliasesSchema.safeParse(settings.aliases);
   const activeGroup = groups.some((group) => group.id === settings.groupId);
@@ -251,7 +252,7 @@ function LinkEditor({
                 <TextField
                   {...params}
                   label="授权群管理员"
-                  helperText="限本群已绑定玩家，可在群里发金币和 VIP。"
+                  helperText="可授权已开通群指令的玩家在群里发金币和 VIP。"
                 />
               )}
             />
@@ -400,6 +401,11 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
                   alignItems="center"
                   gap={0.75}
                 >
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={player.groupAuthorized ? '群指令已开通' : '游戏内已绑定'}
+                  />
                   {view.settings?.moderatorSteamIds.includes(player.steamId) && (
                     <Chip size="small" label="群管理员" />
                   )}
@@ -418,15 +424,22 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
         <Stack spacing={1}>
           <Typography variant="h4">使用指令</Typography>
           <Typography variant="body2">
-            玩家在游戏里输入「{activeAliases.bind[0]} QQ号」，再用自己的 QQ 到群内 @机器人
-            按游戏提示发送绑定码。
+            玩家在游戏里输入「{activeAliases.bind[0]} QQ号」，绑定后即可在游戏里使用奖励指令。
           </Typography>
           <Typography variant="body2">
             绑定后可使用{' '}
             {(['profile', 'welcome', 'check-in', 'lottery'] as const)
               .map((kind) => `「${activeAliases[kind][0]}」`)
               .join('、')}
-            。游戏和群内共享领奖记录。
+            。
+          </Typography>
+          <Typography variant="body2">
+            想在 QQ 群里查询或领奖的玩家，可在游戏里输入「{activeAliases.bind[0]}{' '}
+            群」，按提示开通群指令。两个渠道共享领奖记录。
+          </Typography>
+          <Typography variant="body2">
+            掉线后提示仍在游戏中，可在 QQ 群 @机器人 发送「{activeAliases.logout[0]}
+            」断开自己的游戏连接，再重新进服。
           </Typography>
           <Typography variant="body2">
             群内 @机器人 后可用「{activeAliases.coins[0]} @玩家 金额」和「{activeAliases.vip[0]}{' '}

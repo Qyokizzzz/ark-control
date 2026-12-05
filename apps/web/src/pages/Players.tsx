@@ -45,6 +45,7 @@ const taskLabels: Record<string, string> = {
   'vip-revoke': '撤销 VIP',
   ban: '封禁用户',
   unban: '解除封禁',
+  logout: '玩家自助下线',
   'shop-read': '读取插件配置',
   'shop-publish': '发布商店',
   'independent-shop-purchase': '独立商店购买',

@@ -7,7 +7,7 @@ import type {
   Json,
   PlayerPresence,
 } from '@ark-control/common';
-import { arkShopUiKeySchema } from '@ark-control/common';
+import { arkShopUiKeySchema, QQ_PLAYER_LOGOUT_TTL_MS } from '@ark-control/common';
 import { atomicJson, filesBelow, inside, readJson } from '@/files';
 import type { AgentClient } from '@/client';
 import type { AgentConfig } from '@/config';
@@ -103,7 +103,7 @@ export class ManagementRuntime {
         return groups;
       };
       if (
-        ['sync', 'coins', 'vip-grant', 'vip-revoke'].includes(task.kind) &&
+        ['sync', 'coins', 'vip-grant', 'vip-revoke', 'logout'].includes(task.kind) &&
         (!steam || !steamId64.test(steam))
       )
         throw new Rejected('玩家 SteamID64 无效。');
@@ -155,6 +155,19 @@ export class ManagementRuntime {
             : [],
         );
         if (errors.length) throw new Error(errors.join('；'));
+      } else if (task.kind === 'logout') {
+        const deadline = Date.parse(task.createdAt) + QQ_PLAYER_LOGOUT_TTL_MS;
+        if (!Number.isFinite(deadline) || Date.now() >= deadline)
+          throw new Rejected('下线请求已过期。');
+        if (instance.status !== 'running' || instance.startedAt !== task.payload.serverStartedAt)
+          throw new Rejected('地图已重启或停止，下线请求已结束。');
+        await checkpoint();
+        if (Date.now() >= deadline) throw new Rejected('下线请求已过期。');
+        await ask(`KickPlayer ${steam}`);
+        const players = pluginReply(await ask('ListPlayers'));
+        if (!players || parsePlayerList(players).some((player) => player.steamId === steam))
+          throw new Error('无法确认玩家已断开，请查看游戏服状态。');
+        result.disconnected = true;
       } else if (task.kind === 'coins') {
         let amount = Number(task.payload.amount);
         const multiplier = task.payload.shopRewardMultiplier;

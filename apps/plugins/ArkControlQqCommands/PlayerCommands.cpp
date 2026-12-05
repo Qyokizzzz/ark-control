@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string_view>
 
@@ -15,15 +16,14 @@ constexpr auto replyReady = "ARK_CONTROL_QQ_COMMANDS_V1";
 constexpr auto sender = L"[方舟控制台]";
 constexpr auto chatCallback = L"ArkControlQqCommands.Chat";
 constexpr auto reloadTimer = L"ArkControlQqCommands.Aliases";
-constexpr std::array<std::pair<const char*, const char*>, 5> defaults{{
+constexpr std::array<std::pair<const char*, const char*>, 6> defaults{{
   {"/绑定", "bind"}, {"/新手礼包", "welcome"}, {"/打卡", "check-in"},
-  {"/抽奖", "lottery"}, {"/资料", "profile"},
+  {"/抽奖", "lottery"}, {"/资料", "profile"}, {"/下线", "logout"},
 }};
 using Aliases = std::unordered_map<std::string, std::string>;
 Aliases aliases;
 Clock::time_point nextReload;
-std::filesystem::file_time_type loadedAt;
-bool loadedFile{};
+std::string loadedContents;
 bool chatRegistered{};
 bool timerRegistered{};
 bool rconRegistered{};
@@ -40,19 +40,25 @@ void RefreshAliases() noexcept {
     nextReload = now + std::chrono::seconds(3);
     const auto path = DataPath() / L"commands.json";
     if (!std::filesystem::is_regular_file(path)) {
-      if (loadedFile) aliases = Aliases(defaults.begin(), defaults.end());
-      loadedFile = false;
+      if (!loadedContents.empty()) aliases = Aliases(defaults.begin(), defaults.end());
+      loadedContents.clear();
       return;
     }
-    const auto modified = std::filesystem::last_write_time(path);
-    if (loadedFile && modified == loadedAt) return;
     if (std::filesystem::file_size(path) > 16384) return;
     std::ifstream file(path, std::ios::binary);
-    const auto configured = json::parse(file, nullptr, false);
+    if (!file) return;
+    std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+    file.close();
+    if (text == loadedContents) return;
+    const auto configured = json::parse(text, nullptr, false);
     if (!configured.is_object()) return;
     Aliases next;
-    for (const auto& [_, kind] : defaults) {
+    for (const auto& [original, kind] : defaults) {
       const auto names = configured.find(kind);
+      if (names == configured.end() && std::string_view(kind) == "logout") {
+        next.emplace(original, kind);
+        continue;
+      }
       if (names == configured.end() || !names->is_array() || names->empty() || names->size() > 8) return;
       for (const auto& alias : *names) {
         if (!alias.is_string()) return;
@@ -64,15 +70,15 @@ void RefreshAliases() noexcept {
       }
     }
     aliases.swap(next);
-    loadedAt = modified;
-    loadedFile = true;
+    loadedContents = std::move(text);
+    Status("command aliases", true);
   } catch (...) {
     Status("command-aliases", false);
   }
 }
 
 void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
-    const std::wstring& word, const Aliases::value_type& command) {
+    const std::wstring& word, std::wstring bindingArg, const Aliases::value_type& command) {
   auto event = Entry("commands", player);
   if (event.is_null()) return;
   const auto steam = ArkApi::GetApiUtils().GetSteamIdFromController(player);
@@ -86,16 +92,26 @@ void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
     std::erase_if(lastCommand, [at](const auto& item) { return at - item.second > std::chrono::minutes(2); });
   if (lastCommand.size() < 4096) lastCommand[steam] = at;
   if (command.second == "bind") {
-    std::wstring number;
+    if (bindingArg.empty()) input >> bindingArg;
+    std::wstring option;
     std::wstring extra;
-    input >> number;
-    if (number.size() < 5 || number.size() > 12 || number.front() == L'0' ||
-        !std::all_of(number.begin(), number.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }) ||
-        input >> extra) {
-      Tell(player, L"请输入 " + word + L" 你的QQ号。");
+    input >> option;
+    const auto groupOption = [](std::wstring_view value) { return value == L"群" || value == L"group"; };
+    const bool number = bindingArg.size() >= 5 && bindingArg.size() <= 12 && bindingArg.front() != L'0' &&
+        std::all_of(bindingArg.begin(), bindingArg.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; });
+    const bool group = groupOption(bindingArg) && option.empty();
+    if ((!number && !group) || (!option.empty() && !groupOption(option)) || (input >> extra)) {
+      Tell(player, L"请输入 " + word + L" QQ号。开通群指令可输入 " + word + L" 群。");
       return;
     }
-    event["qq"] = FString(number.c_str()).ToString();
+    if (number) event["qq"] = FString(bindingArg.c_str()).ToString();
+    if (group || groupOption(option)) event["authorizeGroup"] = true;
+  } else if (command.second == "logout") {
+    std::wstring extra;
+    if (input >> extra) {
+      Tell(player, L"发送 " + word + L" 即可下线自己的角色。");
+      return;
+    }
   }
   event["kind"] = command.second;
   event["command"] = command.first;
@@ -111,12 +127,18 @@ bool Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Typ
     std::wistringstream input(**message);
     std::wstring word;
     input >> word;
+    const auto separator = word.find(L'+');
+    std::wstring bindingArg;
+    if (separator != std::wstring::npos) {
+      bindingArg = word.substr(separator + 1);
+      word.resize(separator);
+    }
     auto name = FString(word.c_str()).ToString();
     for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
     const auto command = aliases.find(name);
-    if (command == aliases.end()) return false;
+    if (command == aliases.end() || (separator != std::wstring::npos && command->second != "bind")) return false;
     recognized = true;
-    if (Ready()) Dispatch(player, input, word, *command);
+    if (Ready()) Dispatch(player, input, word, std::move(bindingArg), *command);
   } catch (...) {
     Status("player-command", false);
   }
@@ -202,7 +224,8 @@ void Stop() {
   rconRegistered = false;
   if (chatRegistered) router.RemoveOnChatMessageCallback(chatCallback);
   if (timerRegistered) router.RemoveOnTimerCallback(reloadTimer);
-  chatRegistered = timerRegistered = loadedFile = false;
+  chatRegistered = timerRegistered = false;
+  loadedContents.clear();
   aliases.clear();
   lastCommand.clear();
 }

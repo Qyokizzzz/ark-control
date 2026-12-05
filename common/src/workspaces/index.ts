@@ -180,6 +180,7 @@ export const managementPermission = {
   'vip-revoke': 'commerce.write',
   ban: 'players.ban',
   unban: 'players.ban',
+  logout: 'players.write',
   'shop-read': 'shop.write',
   'shop-publish': 'shop.write',
 } as const satisfies Record<import('@common/types').ManagementTask['kind'], WorkspacePermission>;

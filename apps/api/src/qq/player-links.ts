@@ -5,6 +5,7 @@ import {
   defaultPlayerCommandAliases,
   emptyPlayer,
   lotteryPrizeLabel,
+  playerCommandAliasesSchema,
   playerKey,
   playerLinkSettingsSchema,
   playerScope,
@@ -17,6 +18,7 @@ import type {
   Instance,
   ManagedPlayer,
   NativePlayerCommand,
+  PlayerLink,
   PlayerLinkSettings,
   PlayerLinkView,
   QqPlayerBatch,
@@ -110,7 +112,9 @@ export function drawPlayerPrize(prizes: PlayerLinkSettings['lottery'], random = 
 }
 
 function eventCommand(text: string) {
-  return /^\s*(?:<@!?[^\s<>]+>\s*)*(\/[^\s]+)(?:\s+([^\r\n]*))?$/u.exec(text.trim());
+  return /^\s*(?:(?:<@!?[^\s<>]+>\s*|@[^\s<>]+\s+))*(\/[^\s]+)(?:\s+([^\r\n]*))?$/u.exec(
+    text.trim(),
+  );
 }
 
 @Injectable()
@@ -162,14 +166,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
           : null,
       revision: settings?.revision ?? 0,
       otherBot,
-      links: visibleLinks.map(({ id, scopeId, groupId, steamId, qqNumber, nickname, boundAt }) => ({
-        id,
-        scopeId,
-        groupId,
-        steamId,
-        qqNumber,
-        nickname,
-        boundAt,
+      links: visibleLinks.map(({ memberOpenId, ...link }) => ({
+        ...link,
+        groupAuthorized: Boolean(memberOpenId),
       })),
       groups: visibleGroups.map(({ id, name, groupNumber }) => ({ id, name, groupNumber })),
       canConfigure: owner && (!otherBot || links.length === 0),
@@ -197,7 +196,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
         throw fail('QQ_GROUP_IN_USE', '这个 QQ 群已经用于其他互通组。');
       const links = await this.db.listBy('player-links', 'scopeId', input.scopeId, connection);
       const enabled = new Set(
-        links.filter((link) => link.groupId === group.id).map((link) => link.steamId),
+        links
+          .filter((link) => link.groupId === group.id && link.memberOpenId)
+          .map((link) => link.steamId),
       );
       if (input.moderatorSteamIds.some((id) => !enabled.has(id)))
         throw fail('QQ_ADMIN_NOT_LINKED', '只可授权此群里已经绑定的玩家。');
@@ -390,42 +391,88 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
         const alias = event.command ?? defaultPlayerCommandAliases[event.kind][0]!;
         if (resolvePlayerCommand(settings.aliases, alias) !== event.kind)
           return `指令已更新，可使用 ${settings.aliases[event.kind].join(' 或 ')}。`;
-        const bind = settings.aliases.bind[0];
+        const bind = settings.aliases.bind[0]!;
         const group = await this.db.get('groups', settings.groupId, connection);
         if (!group) return '当前互通组的 QQ 群未绑定。';
+        if (event.kind === 'logout') return this.logout(player, connection, current.id);
         const link = await this.db.get('player-links', id, connection);
         if (event.kind === 'bind') {
-          if (link) return '你已绑定 QQ。换号时请联系服主解除原绑定。';
-          if (!event.qq) return `请在游戏内输入 ${bind} 你的QQ号。`;
-          const token = randomBytes(9).toString('base64url');
-          for (const prior of await this.db.listBy(
-            'player-link-tokens',
-            'steamId',
-            player.steamId,
-            connection,
-          ))
-            if (prior.scopeId === scopeId)
-              await this.db.remove('player-link-tokens', prior.id, connection);
-          await this.db.put(
-            'player-link-tokens',
-            {
-              id: hash('link', token),
+          let bound = link;
+          if (bound && (bound.groupId !== group.id || (event.qq && bound.qqNumber !== event.qq)))
+            return '你已绑定 QQ。换号时请联系服主解除原绑定。';
+          if (!bound) {
+            if (!event.qq) return `请在游戏内输入 ${bind} 你的QQ号。`;
+            bound = {
+              id,
               scopeId,
               groupId: group.id,
               steamId: player.steamId,
               qqNumber: event.qq,
-              expiresAt: new Date(Date.now() + 5 * 60000).toISOString(),
-            },
-            connection,
-          );
-          return `请到「${shortName(group.name)}」群，在 5 分钟内 @机器人 ${bind} ${token}。请由你自己的 QQ 发送。`;
+              nickname: null,
+              memberOpenId: null,
+              boundAt: new Date().toISOString(),
+            };
+            await this.db.put('player-links', bound, connection);
+            await this.control.audit(
+              '游戏内绑定 QQ',
+              player.steamId,
+              shortName(group.name),
+              connection,
+            );
+          }
+          if (event.authorizeGroup && !bound.memberOpenId)
+            return this.groupAuthorizationCode(bound, group.name, bind, connection);
+          return bound.memberOpenId
+            ? 'QQ 已绑定，可以在游戏和 QQ 群使用指令。'
+            : '游戏内绑定成功，可以直接领取奖励。';
         }
         if (!link || link.groupId !== group.id) return `请先在游戏里输入 ${bind} 你的QQ号。`;
         if (event.kind === 'profile') return this.profile(player, connection);
         return this.reward(settings, player, event.kind, connection);
       },
-      event.kind === 'bind',
+      event.kind === 'bind' && event.authorizeGroup === true,
     );
+  }
+
+  private async groupAuthorizationCode(
+    link: PlayerLink,
+    groupName: string,
+    bind: string,
+    connection: Connection,
+  ) {
+    const { scopeId, groupId, steamId, qqNumber } = link;
+    for (const prior of await this.db.listBy('player-link-tokens', 'steamId', steamId, connection))
+      if (prior.scopeId === scopeId)
+        await this.db.remove('player-link-tokens', prior.id, connection);
+    const token = randomBytes(9).toString('base64url');
+    await this.db.put(
+      'player-link-tokens',
+      {
+        id: hash('link', token),
+        scopeId,
+        groupId,
+        steamId,
+        qqNumber,
+        expiresAt: new Date(Date.now() + 5 * 60000).toISOString(),
+      },
+      connection,
+    );
+    return `请用自己的 QQ 到「${shortName(groupName)}」群，在 5 分钟内 @机器人 ${bind} ${token}，开通群指令。`;
+  }
+
+  private async logout(player: ManagedPlayer, connection: Connection, instanceId?: string) {
+    await this.management.enqueue(
+      {
+        kind: 'logout',
+        scopeId: player.scopeId,
+        steamId: player.steamId,
+        instanceId,
+        idempotencyKey: randomUUID(),
+        reason: '玩家自助下线',
+      },
+      connection,
+    );
+    return '已提交下线请求，请稍候再进服。';
   }
 
   private async profile(observed: ManagedPlayer, connection: Connection) {
@@ -655,11 +702,11 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       );
       if (!group) return;
       const [configured] = await this.db.listBy('player-link-settings', 'groupId', group.id);
-      if (
-        !configured ||
-        !resolvePlayerCommand(configured.aliases ?? defaultPlayerCommandAliases, command)
-      )
-        return;
+      if (!configured) return;
+      const groupAliases = playerCommandAliasesSchema.parse(
+        configured.aliases ?? defaultPlayerCommandAliases,
+      );
+      if (!resolvePlayerCommand(groupAliases, command)) return;
       const response = await this.savedReply(hash('qq', bot.id, group.id, event.id), (connection) =>
         this.handleQq(group, event, command, match?.[2]?.trim() ?? '', connection),
       );
@@ -694,10 +741,10 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const owner = event.author.member_role === 'owner';
     const manager = owner || (!!actor && settings.moderatorSteamIds.includes(actor.steamId));
 
+    const authorizeHint = `请在游戏里输入 ${settings.aliases.bind[0]} 群开通群指令。`;
     if (command === 'bind') {
-      if (actor) return '此 QQ 已绑定此互通组的游戏角色。';
-      if (!/^[A-Za-z0-9_-]{12}$/.test(args))
-        return `先在游戏里发送 ${settings.aliases.bind[0]} 你的QQ号，再把游戏返回的接入码发给机器人。`;
+      if (actor) return '此 QQ 已开通该互通组的群指令。';
+      if (!/^[A-Za-z0-9_-]{12}$/.test(args)) return authorizeHint;
       const token = await this.db.get('player-link-tokens', hash('link', args), connection);
       if (
         !token ||
@@ -707,7 +754,12 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       )
         return '接入码已失效或不属于此群，请在游戏内重新申请。';
       const id = playerKey(token.scopeId, token.steamId);
-      if (await this.db.get('player-links', id, connection)) return '这个游戏角色已经绑定。';
+      const linked = await this.db.get('player-links', id, connection);
+      if (
+        linked &&
+        (linked.memberOpenId || linked.groupId !== group.id || linked.qqNumber !== token.qqNumber)
+      )
+        return '此角色的绑定已变化，请在游戏内重新申请。';
       await this.db.put(
         'player-links',
         {
@@ -718,23 +770,34 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
           qqNumber: token.qqNumber,
           nickname: nickname || null,
           memberOpenId: event.author.member_openid,
-          boundAt: new Date().toISOString(),
+          boundAt: linked?.boundAt ?? new Date().toISOString(),
         },
         connection,
       );
       await this.db.remove('player-link-tokens', token.id, connection);
-      await this.control.audit('玩家绑定 QQ', token.steamId, shortName(group.name), connection);
-      const available = ['welcome', 'check-in', 'lottery', 'profile'] as const;
-      return `绑定成功。现在可以使用 ${available.map((kind) => settings.aliases[kind][0]).join('、')}。`;
+      await this.control.audit(
+        '开通玩家 QQ 群指令',
+        token.steamId,
+        shortName(group.name),
+        connection,
+      );
+      const available = ['welcome', 'check-in', 'lottery', 'profile', 'logout'] as const;
+      return `已开通群指令。现在可以使用 ${available.map((kind) => settings.aliases[kind][0]).join('、')}。`;
     }
     if (nickname && actor && actor.nickname !== nickname)
       await this.db.put('player-links', { ...actor, nickname }, connection);
     if (command === 'nickname') {
-      if (!actor) return '请先绑定游戏角色。';
+      if (!actor) return authorizeHint;
       const alias = shortName(args);
       if (!alias) return `请输入 ${settings.aliases.nickname[0]} 显示名称。`;
       await this.db.put('player-links', { ...actor, nickname: alias }, connection);
       return '群联动昵称已更新。';
+    }
+    if (command === 'logout') {
+      if (!actor) return authorizeHint;
+      if (args) return `发送 ${settings.aliases.logout[0]} 即可下线自己的角色。`;
+      const player = await this.db.get('managed-players', actor.id, connection);
+      return player ? this.logout(player, connection) : '还没有同步到你的游戏角色。';
     }
 
     const mentionIds = new Set(
@@ -745,7 +808,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       ) ?? [],
     );
     for (const [, memberId] of args.matchAll(/<@!?([^<>\s]{1,200})>/gu)) mentionIds.add(memberId);
-    const mentioned = links.filter((link) => mentionIds.has(link.memberOpenId));
+    const mentioned = links.filter(
+      (link) => link.memberOpenId && mentionIds.has(link.memberOpenId),
+    );
     const tokens = args.split(/\s+/u).filter(Boolean);
     const [first] = tokens;
     const explicit =
@@ -772,7 +837,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       if (!target)
         return command === 'profile'
           ? '请先绑定后查自己的资料，或由有权限的管理员指定玩家。'
-          : '请先绑定游戏角色。';
+          : authorizeHint;
       const player = await this.db.get('managed-players', target.id, connection);
       if (!player) return '还没有同步到这名玩家的角色信息。';
       return command === 'profile'
@@ -783,6 +848,8 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     if (!selected) return '请 @ 一名在本群绑定的玩家。若 QQ 未传递 @ 信息，可用该玩家的 SteamID。';
     if (command === 'authorize' || command === 'revoke') {
       if (!owner) return '只能由 QQ 回调中已确认的群主授权或撤权。';
+      if (command === 'authorize' && !selected.memberOpenId)
+        return '请让该玩家开通群指令后再授权。';
       const moderators = new Set(settings.moderatorSteamIds);
       if (command === 'authorize') moderators.add(selected.steamId);
       else moderators.delete(selected.steamId);

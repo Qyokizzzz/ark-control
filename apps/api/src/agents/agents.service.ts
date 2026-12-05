@@ -6,9 +6,9 @@ import {
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   QQ_COMMAND_ALIASES_FEATURE,
-  QQ_COMMANDS_PLUGIN,
   defaultPlayerCommandAliases,
   gamePlayerCommandKinds,
+  playerCommandAliasesSchema,
   effectiveGameConfig,
   independentShopFeature,
   pluginPlanSchema,
@@ -60,12 +60,13 @@ export class AgentsService {
       const credential = await this.db.get('instance-credentials', instance.id, connection);
       const shopMode = (await this.db.get('shop-modes', scopeId, connection))?.mode;
       let qqCommands: AgentInstance['qqCommands'];
-      if (withQqAliases && instance.plugins?.installed.includes(QQ_COMMANDS_PLUGIN)) {
+      if (withQqAliases) {
         let configuredAliases = aliases.get(scopeId);
         if (!configuredAliases) {
-          configuredAliases =
-            (await this.db.get('player-link-settings', scopeId, connection))?.aliases ??
-            defaultPlayerCommandAliases;
+          const stored = (await this.db.get('player-link-settings', scopeId, connection))?.aliases;
+          configuredAliases = stored
+            ? playerCommandAliasesSchema.parse(stored)
+            : defaultPlayerCommandAliases;
           aliases.set(scopeId, configuredAliases);
         }
         qqCommands = Object.fromEntries(
@@ -120,14 +121,15 @@ export class AgentsService {
     const supportsConfigSync = features.includes(CONFIG_SYNC_FEATURE);
     const supportsPlugins = features.includes(SERVER_PLUGINS_FEATURE);
     return this.db.transaction(async (connection) => {
-      const instances = await this.instances(
-        hostId,
-        connection,
-        features.includes(QQ_COMMAND_ALIASES_FEATURE),
-      );
       const host = await this.db.get('hosts', hostId, connection);
       if (!host || host.status === 'disconnected')
         throw new BusinessError('AGENT_UNAUTHORIZED', '主机已断开，请重新接入。', 401);
+      const instances = await this.instances(
+        hostId,
+        connection,
+        features.includes(QQ_COMMAND_ALIASES_FEATURE) ||
+          host.features?.includes(QQ_COMMAND_ALIASES_FEATURE) === true,
+      );
       if (host?.status === 'disconnecting')
         return {
           instances,

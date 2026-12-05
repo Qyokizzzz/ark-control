@@ -34,6 +34,53 @@ async function fixture() {
   return { root, config, task };
 }
 describe('ArkShop management execution', () => {
+  it('disconnects only the target SteamID and verifies the result via RCON', async () => {
+    const { config, task } = await fixture();
+    task.kind = 'logout';
+    task.createdAt = new Date().toISOString();
+    task.instance.status = 'running';
+    task.instance.startedAt = task.createdAt;
+    task.payload = { serverStartedAt: task.instance.startedAt };
+    const send = vi.fn(async (_instance: unknown, command: string) =>
+      command === 'ListPlayers'
+        ? '0. Other Player, 76561198000000002'
+        : 'Server received, But no response!!',
+    );
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    expect(await runtime.runTask(task)).toMatchObject({
+      status: 'succeeded',
+      result: { disconnected: true },
+    });
+    expect(await runtime.runTask(task)).toMatchObject({ status: 'succeeded' });
+    expect(send.mock.calls.map(([, command]) => command)).toEqual([
+      `KickPlayer ${task.steamId}`,
+      'ListPlayers',
+    ]);
+  });
+
+  it('leaves late logout tasks and restarted maps untouched', async () => {
+    const { config, task } = await fixture();
+    task.kind = 'logout';
+    task.createdAt = new Date(Date.now() - 120000).toISOString();
+    task.instance.status = 'running';
+    task.instance.startedAt = task.createdAt;
+    task.payload = { serverStartedAt: task.instance.startedAt };
+    const send = vi.fn(async () => '');
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    expect(await runtime.runTask(task)).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('过期'),
+    });
+    expect(
+      await runtime.runTask({
+        ...task,
+        id: randomUUID(),
+        createdAt: new Date().toISOString(),
+        payload: { serverStartedAt: null },
+      }),
+    ).toMatchObject({ status: 'failed', error: expect.stringContaining('已重启') });
+    expect(send).not.toHaveBeenCalled();
+  });
   it('replays a persisted receipt after restart without replaying the game mutation', async () => {
     const { config, task } = await fixture();
     task.instanceId = task.instance.id;

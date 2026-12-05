@@ -200,7 +200,8 @@ export class AgentManagementController {
     @Inject(IndependentShopService) private readonly independent: IndependentShopService,
   ) {}
   @Get('poll') poll(@Req() request: AgentRequest) {
-    return this.management.poll(request.agentHostId);
+    const features = String(request.headers['x-ark-agent-features'] ?? '').split(',');
+    return this.management.poll(request.agentHostId, features);
   }
   @Post('shop/:instanceId/request') shopRequest(
     @Req() request: AgentRequest,
