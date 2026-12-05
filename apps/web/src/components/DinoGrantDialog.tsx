@@ -31,11 +31,29 @@ import type {
   DinoStats,
   GrantInspectionView,
   ManagedPlayer,
+  PlayerLotteryPrize,
 } from '@ark-control/common';
 import { request } from '@/api';
 import { readGrantInspection, useGrantInspection } from './useGrantInspection';
 
 type Species = (typeof dinoGrantSpecies)[number];
+type DinoPrizeFields = Pick<Extract<PlayerLotteryPrize, { kind: 'dino' }>, 'speciesId' | 'stats'>;
+type DinoGrantDialogProps = { onClose: () => void } & (
+  | {
+      player: ManagedPlayer;
+      installed: boolean;
+      onQueued: () => void;
+      onPrize?: never;
+      initial?: never;
+    }
+  | {
+      player?: never;
+      installed?: never;
+      onQueued?: never;
+      onPrize: (prize: DinoPrizeFields) => void;
+      initial?: DinoPrizeFields;
+    }
+);
 const zero: DinoStats = {
   health: 0,
   stamina: 0,
@@ -64,28 +82,31 @@ export default function DinoGrantDialog({
   installed,
   onClose,
   onQueued,
-}: {
-  player: ManagedPlayer;
-  installed: boolean;
-  onClose: () => void;
-  onQueued: () => void;
-}) {
-  const [species, setSpecies] = useState<Species | null>(null);
-  const [stats, setStats] = useState<DinoStats>(zero);
+  onPrize,
+  initial,
+}: DinoGrantDialogProps) {
+  const [species, setSpecies] = useState<Species | null>(
+    () => dinoGrantSpecies.find((entry) => entry.id === initial?.speciesId) ?? null,
+  );
+  const [stats, setStats] = useState<DinoStats>(initial?.stats ?? zero);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState<{ key: string; result: GrantInspectionView }>();
   const lastRequest = useRef<{ value: string; id: string } | null>(null);
-  const { scopeId, steamId } = player;
+  const location =
+    player && ([...player.onlineMaps].sort().join(',') || player.lastMapId || player.scopeId);
   const inspection = useGrantInspection(
-    installed ? { kind: 'dino-map-info', scopeId, steamId } : null,
-    [...player.onlineMaps].sort().join(',') || player.lastMapId || player.scopeId,
+    installed && player
+      ? { kind: 'dino-map-info', scopeId: player.scopeId, steamId: player.steamId }
+      : null,
+    location ?? '',
   );
   const mapRules = inspection.value?.mapRules;
   const profileKey = `${inspection.value?.id ?? ''}/${species?.id ?? ''}`;
   const checked = verified?.key === profileKey ? verified.result : undefined;
   const profile =
-    checked?.profile ?? (species && mapRules ? previewDinoGrant(species, mapRules.mapCap) : null);
+    checked?.profile ??
+    (species && (onPrize || mapRules) ? previewDinoGrant(species, mapRules?.mapCap ?? 0) : null);
   const soulMissing = species?.mode === 'soul' && mapRules && !mapRules.soulStorageAvailable;
   const capTooLow =
     profile &&
@@ -110,6 +131,11 @@ export default function DinoGrantDialog({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (submitting || !species || !profile || !canSubmit) return;
+    if (onPrize) {
+      onPrize({ speciesId: species.id, stats });
+      return;
+    }
+    const { scopeId, steamId } = player;
     setSubmitting(true);
     setError(null);
     const target = { speciesId: species.id, stats, scopeId, steamId };
@@ -171,14 +197,16 @@ export default function DinoGrantDialog({
         <DialogContent>
           <Stack gap={2.25} sx={{ pt: 1 }}>
             <Typography variant="body2" color="text.secondary">
-              {player.name} · SteamID {steamId}
+              {player
+                ? `${player.name} · SteamID ${player.steamId}`
+                : '中奖后按玩家所在地图的等级规则校验并发放。'}
             </Typography>
-            {!installed && (
+            {player && !installed && (
               <Alert severity="info">
                 请先为目标地图安装发放插件。{' '}
                 <Link
                   component={RouterLink}
-                  to={'/instances/plugins?scopeId=' + encodeURIComponent(scopeId)}
+                  to={'/instances/plugins?scopeId=' + encodeURIComponent(player.scopeId)}
                 >
                   服务端插件
                 </Link>
@@ -219,25 +247,29 @@ export default function DinoGrantDialog({
               label="物种等级上限"
               value={
                 profile
-                  ? (profile.fixedLevel ?? profile.effectiveCap ?? '地图上限关闭')
+                  ? (profile.fixedLevel ??
+                    profile.effectiveCap ??
+                    (onPrize ? '由获奖地图决定' : '地图上限关闭'))
                   : species?.fixedLevel || ''
               }
               disabled
               helperText={
                 species?.mapCapExempt
                   ? '灭绝泰坦采用固定等级，忽略地图等级上限。'
-                  : profile
-                    ? (checked?.mapName ?? inspection.value?.mapName ?? '目标地图') +
-                      ' · 基础值 ' +
-                      profile.mapCap +
-                      ' · 物种偏移 ' +
-                      profile.speciesOffset +
-                      ' · 预留升级 ' +
-                      profile.reservedLevels +
-                      ' 级'
-                    : inspection.loading
-                      ? '正在读取目标地图的生效配置…'
-                      : '选择物种以查看等级上限。'
+                  : onPrize
+                    ? '此处显示物种预览，实际发放按目标地图配置校验。'
+                    : profile
+                      ? (checked?.mapName ?? inspection.value?.mapName ?? '目标地图') +
+                        ' · 基础值 ' +
+                        profile.mapCap +
+                        ' · 物种偏移 ' +
+                        profile.speciesOffset +
+                        ' · 预留升级 ' +
+                        profile.reservedLevels +
+                        ' 级'
+                      : inspection.loading
+                        ? '正在读取目标地图的生效配置…'
+                        : '选择物种以查看等级上限。'
               }
             />
             {mapRules && (
@@ -323,7 +355,7 @@ export default function DinoGrantDialog({
                     </Stack>
                   </>
                 )}
-                {!player.onlineMaps.length && (
+                {player && !player.onlineMaps.length && (
                   <Typography variant="body2" color="text.secondary">
                     玩家上线后发放，届时会再次核对实际所在地图的等级规则。
                   </Typography>

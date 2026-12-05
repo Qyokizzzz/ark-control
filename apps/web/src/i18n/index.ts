@@ -580,7 +580,10 @@ const en: Record<string, string> = {
   已完成主体认证: 'Identity certified',
   验证凭据: 'Verify credentials',
   绑定群: 'Bind group',
-  测试发送: 'Send test',
+  测试推送: 'Test push',
+  测试主动推送: 'Test proactive push',
+  '以与部落日志相同的方式，主动向这个 QQ 群发送一条测试消息。':
+    'Send a proactive test message to this group using the same method as tribe logs.',
   已绑定的群: 'Bound groups',
   编辑: 'Edit',
   删除: 'Delete',

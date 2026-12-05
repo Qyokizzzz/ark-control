@@ -24,11 +24,31 @@ import {
   materialGrantItems,
   PLAYER_INVENTORY_SLOTS,
 } from '@ark-control/common';
-import type { ManagedPlayer } from '@ark-control/common';
+import type { ManagedPlayer, PlayerLotteryPrize } from '@ark-control/common';
 import { request } from '@/api';
 import { useGrantInspection } from './useGrantInspection';
 
 type Material = (typeof materialGrantItems)[number];
+type MaterialPrizeFields = Pick<
+  Extract<PlayerLotteryPrize, { kind: 'materials' }>,
+  'itemIds' | 'quantity'
+>;
+type MaterialGrantDialogProps = { onClose: () => void } & (
+  | {
+      player: ManagedPlayer;
+      installed: boolean;
+      onQueued: () => void;
+      onPrize?: never;
+      initial?: never;
+    }
+  | {
+      player?: never;
+      installed?: never;
+      onQueued?: never;
+      onPrize: (prize: MaterialPrizeFields) => void;
+      initial?: MaterialPrizeFields;
+    }
+);
 const resources = materialGrantItems.filter((item) => item.category === 'resource');
 const structures = materialGrantItems.filter((item) => item.category === 'structure');
 const filterMaterials = createFilterOptions<Material>({
@@ -87,25 +107,27 @@ export default function MaterialGrantDialog({
   installed,
   onClose,
   onQueued,
-}: {
-  player: ManagedPlayer;
-  installed: boolean;
-  onClose: () => void;
-  onQueued: () => void;
-}) {
-  const [rawResources, selectResources] = useState<Material[]>([]);
-  const [rawStructures, selectStructures] = useState<Material[]>([]);
-  const [rawQuantity, setQuantity] = useState('1');
+  onPrize,
+  initial,
+}: MaterialGrantDialogProps) {
+  const [rawResources, selectResources] = useState(() =>
+    resources.filter((item) => initial?.itemIds.includes(item.id)),
+  );
+  const [rawStructures, selectStructures] = useState(() =>
+    structures.filter((item) => initial?.itemIds.includes(item.id)),
+  );
+  const [rawQuantity, setQuantity] = useState(String(initial?.quantity ?? 1));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const retryKey = useRef<{ payload: string; id: string } | null>(null);
-  const { scopeId, steamId } = player;
   const ids = [...rawResources, ...rawStructures].map((item) => item.id).sort();
   const quantity = Number(rawQuantity);
   const valid = Number.isInteger(quantity) && quantity >= 1 && quantity <= GAME_ITEM_QUANTITY_MAX;
   const inspection = useGrantInspection(
-    ids.length ? { kind: 'materials-info', scopeId, steamId, itemIds: ids } : null,
-    [...player.onlineMaps].sort().join(',') || player.lastMapId || player.scopeId,
+    ids.length && player
+      ? { kind: 'materials-info', scopeId: player.scopeId, steamId: player.steamId, itemIds: ids }
+      : null,
+    player ? [...player.onlineMaps].sort().join(',') || player.lastMapId || player.scopeId : '',
   );
   const stacks = inspection.value?.stacks ?? [];
   const estimate = materialGrantEstimate(stacks, ids, valid ? quantity : 0);
@@ -116,6 +138,11 @@ export default function MaterialGrantDialog({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (submitting || !ids.length || !valid) return;
+    if (onPrize) {
+      onPrize({ itemIds: ids, quantity });
+      return;
+    }
+    const { scopeId, steamId } = player;
     setSubmitting(true);
     setError(null);
     const body = { scopeId, steamId, itemIds: ids, quantity };
@@ -153,14 +180,16 @@ export default function MaterialGrantDialog({
         <DialogContent>
           <Stack gap={2.25} sx={{ pt: 1 }}>
             <Typography variant="body2" color="text.secondary">
-              {player.name} · SteamID {steamId}
+              {player
+                ? `${player.name} · SteamID ${player.steamId}`
+                : '中奖后按所在地图的堆叠规则发放，数量过大时可能无法全部接收。'}
             </Typography>
-            {!installed && (
+            {player && !installed && (
               <Alert severity="info">
                 请先为目标地图安装发放插件。{' '}
                 <Link
                   component={RouterLink}
-                  to={'/instances/plugins?scopeId=' + encodeURIComponent(scopeId)}
+                  to={'/instances/plugins?scopeId=' + encodeURIComponent(player.scopeId)}
                 >
                   服务端插件
                 </Link>
@@ -192,7 +221,7 @@ export default function MaterialGrantDialog({
               slotProps={{ htmlInput: { min: 1, max: GAME_ITEM_QUANTITY_MAX, step: 1 } }}
               disabled={submitting}
             />
-            {ids.length > 0 && (
+            {player && ids.length > 0 && (
               <Stack gap={0.75} aria-live="polite">
                 {inspection.loading && (
                   <Typography color="text.secondary" variant="body2">

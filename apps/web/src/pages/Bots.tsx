@@ -328,7 +328,7 @@ export default function Bots() {
                                 startIcon={<PaperPlaneTiltIcon size={16} />}
                                 onClick={() => setTestId(item.id)}
                               >
-                                {t('测试发送')}
+                                {t('测试推送')}
                               </Button>
                             </Stack>
                           )}
@@ -482,8 +482,8 @@ export default function Bots() {
       )}
       {testId && (
         <ConfirmDialog
-          title="发送测试消息"
-          message="将向这个已绑定QQ群发送一条连接测试消息。"
+          title="测试主动推送"
+          message="以与部落日志相同的方式，主动向这个 QQ 群发送一条测试消息。"
           onClose={() => setTestId(null)}
           onConfirm={() =>
             mutate(

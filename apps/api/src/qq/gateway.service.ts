@@ -80,7 +80,12 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
             op: number;
             s?: number;
             t?: string;
-            d?: { heartbeat_interval?: number; group_openid?: string; content?: string };
+            d?: {
+              heartbeat_interval?: number;
+              group_openid?: string;
+              content?: string;
+              id?: string;
+            };
           };
           if (typeof packet.s === 'number') sequence = packet.s;
           if (packet.op === 10) {
@@ -122,8 +127,10 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
             packet.d?.group_openid &&
             packet.d.content
           ) {
-            await this.bots.receiveGroupBinding(bot.id, packet.d.group_openid, packet.d.content);
-            await this.playerLinks.receiveGroup(bot, packet.d);
+            const { group_openid, content, id } = packet.d;
+            if (await this.bots.receiveGroupBinding(bot.id, group_openid, content))
+              await this.bots.confirmGroupBinding(bot, group_openid, id);
+            else await this.playerLinks.receiveGroup(bot, packet.d);
           }
         }).catch(() => undefined);
       });

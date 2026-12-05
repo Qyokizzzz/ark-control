@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { Bot, Instance, NativePlayerCommand } from '@ark-control/common';
-import { playerKey } from '@ark-control/common';
+import {
+  defaultPlayerCommandAliases,
+  playerCommandAliasesSchema,
+  playerKey,
+  playerLinkSettingsSchema,
+} from '@ark-control/common';
 import { runInWorkspace } from '../workspaces/context';
 
 vi.mock('@/infrastructure', () => ({
@@ -17,6 +22,7 @@ vi.mock('@/infrastructure', () => ({
 }));
 vi.mock('@/control', () => ({ ControlService: class {} }));
 vi.mock('../management/management.service', () => ({ ManagementService: class {} }));
+vi.mock('../management/dino-grants', () => ({ DinoGrantsService: class {} }));
 vi.mock('@/qq/qq.client', () => ({ QqClient: class {} }));
 vi.mock('@/qq/platform-bot', () => ({
   isPlatformBot: () => false,
@@ -24,7 +30,7 @@ vi.mock('@/qq/platform-bot', () => ({
 }));
 vi.mock('@/workspaces/access', () => ({ requireGameAccess: vi.fn() }));
 
-import { drawPlayerCoins, linkedDay, PlayerLinksService } from './player-links';
+import { drawPlayerPrize, linkedDay, PlayerLinksService } from './player-links';
 
 const instance = { id: randomUUID(), hostId: randomUUID(), clusterId: '' } as Instance;
 const scopeId = 'instance:' + instance.id;
@@ -61,20 +67,23 @@ function fixture() {
   const enqueue = vi.fn().mockResolvedValue([{ id: 'task', status: 'succeeded' }]);
   const reply = vi.fn().mockResolvedValue('sent');
   const management = { enqueue };
+  const enqueueLotteryPrize = vi.fn().mockResolvedValue('grant');
   const control = { audit: vi.fn().mockResolvedValue(undefined) };
   const service = new PlayerLinksService(
     db as never,
     management as never,
     control as never,
     { reply } as never,
+    { enqueueLotteryPrize } as never,
   );
-  const game = (kind: NativePlayerCommand['kind'], qq?: string) =>
+  const game = (kind: NativePlayerCommand['kind'], qq?: string, command?: string) =>
     service.gameCommand(instance, {
       id: randomUUID(),
       at: new Date().toISOString(),
       stream: 'commands',
       kind,
       qq,
+      command,
       player: { steamId, steamName: 'Steam', gameName: '角色' },
     });
   const message = (
@@ -92,7 +101,7 @@ function fixture() {
         author: { member_openid: member, member_role: role, username: 'QQ昵称' },
       }),
     );
-  return { db, enqueue, reply, game, message, control };
+  return { db, enqueue, reply, game, message, control, enqueueLotteryPrize };
 }
 
 describe('QQ player link and economy', () => {
@@ -174,10 +183,101 @@ describe('QQ player link and economy', () => {
     expect(linkedDay(new Date('2026-12-04T15:59:59Z'))).toBe('2026-12-04');
     expect(linkedDay(new Date('2026-12-04T16:00:00Z'))).toBe('2026-12-05');
     const prizes = [
-      { coins: 0, weight: 9 },
-      { coins: 500, weight: 1 },
+      { kind: 'coins' as const, coins: 0, weight: 9 },
+      { kind: 'coins' as const, coins: 500, weight: 1 },
     ];
-    expect(drawPlayerCoins(prizes, () => 8)).toBe(0);
-    expect(drawPlayerCoins(prizes, () => 9)).toBe(500);
+    expect(drawPlayerPrize(prizes, () => 8)).toEqual(prizes[0]);
+    expect(drawPlayerPrize(prizes, () => 9)).toEqual(prizes[1]);
+  });
+
+  it('applies the shop multiplier and shares an adjustable cooldown across both channels', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-04T15:59:00Z'));
+      await link();
+      const stored = await env.db.get('player-link-settings', scopeId);
+      await env.db.put('player-link-settings', {
+        ...stored!,
+        checkInSource: 'shop',
+        checkInMultiplier: 2.5,
+        checkInIntervalMinutes: 20,
+        aliases: { ...defaultPlayerCommandAliases, 'check-in': ['/dk', '/签到'] },
+      });
+      env.enqueue.mockResolvedValue([{ id: 'task', status: 'queued' }]);
+      const reply = await env.game('check-in', undefined, '/DK');
+      expect(reply).toContain('打卡已提交');
+      expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({
+        kind: 'coins',
+        shopRewardMultiplier: 2.5,
+      });
+      await env.db.put('management-tasks', {
+        id: 'task',
+        status: 'succeeded',
+        result: { amount: 37 },
+        completedAt: '2026-12-04T16:01:00Z',
+      });
+      vi.setSystemTime(new Date('2026-12-04T16:02:00Z'));
+      await env.message('/签到');
+      expect(env.reply.mock.calls.at(-1)?.[3]).toMatch(/37 金币.*下次可在/);
+      vi.setSystemTime(new Date('2026-12-04T16:19:00Z'));
+      await env.message('/dk');
+      expect(env.enqueue).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(new Date('2026-12-04T16:21:00Z'));
+      await env.message('/dk');
+      expect(env.enqueue).toHaveBeenCalledTimes(2);
+      expect(env.enqueue.mock.calls.at(-1)?.[0]).toMatchObject({ shopRewardMultiplier: 2.5 });
+      expect(await env.game('check-in')).toContain('指令已更新');
+      const replied = env.reply.mock.calls.length;
+      await env.message('/打卡');
+      expect(env.reply).toHaveBeenCalledTimes(replied);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('queues a physical prize only once across aliases, game and QQ', async () => {
+    await link();
+    const stored = (await env.db.get('player-link-settings', scopeId))!;
+    const prize = {
+      kind: 'materials',
+      itemIds: ['primalitemresource_wood'],
+      quantity: 50,
+      weight: 1,
+    };
+    await env.db.put('player-link-settings', {
+      ...stored,
+      lottery: [prize],
+      aliases: { ...defaultPlayerCommandAliases, lottery: ['/抽奖', '/cj'] },
+    });
+    await env.db.put('dino-grants', { id: 'grant', status: 'queued' });
+    const [game] = await Promise.all([env.game('lottery', undefined, '/CJ'), env.message('/抽奖')]);
+    expect(game).toContain('50');
+    expect(env.enqueueLotteryPrize).toHaveBeenCalledExactlyOnceWith(
+      scopeId,
+      steamId,
+      prize,
+      expect.anything(),
+    );
+    expect(env.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('keeps an existing fixed check-in amount and rejects colliding aliases', async () => {
+    const stored = (await env.db.get('player-link-settings', scopeId))!;
+    expect(playerLinkSettingsSchema.parse(stored)).toMatchObject({
+      checkInSource: 'fixed',
+      checkInCoins: 100,
+    });
+    expect(playerLinkSettingsSchema.parse({ ...stored, checkInCoins: undefined })).toMatchObject({
+      checkInSource: 'shop',
+      checkInMultiplier: 1,
+      checkInIntervalMinutes: 0,
+    });
+    expect(
+      playerCommandAliasesSchema.safeParse({
+        ...defaultPlayerCommandAliases,
+        lottery: ['/CJ'],
+        vip: ['/cj'],
+      }).success,
+    ).toBe(false);
   });
 });

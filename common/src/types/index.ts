@@ -305,6 +305,7 @@ export interface Dashboard {
 }
 export interface AgentInstance extends Instance {
   shopMode?: import('@common/management').ShopMode;
+  qqCommands?: Record<import('@common/management').GamePlayerCommandKind, string[]>;
   rconPassword: string;
   useClusterAdminPassword?: boolean;
   clusterAdminRevision?: string;

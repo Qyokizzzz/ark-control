@@ -3,6 +3,8 @@ import type { Bot } from '@ark-control/common';
 import { BusinessError, Database, config, decryptSecret } from '@/infrastructure';
 import { isPlatformBot } from './platform-bot';
 
+export const QQ_ACTIVE_PUSH_FORBIDDEN = 40034105;
+
 export class QqFailure extends Error {
   constructor(
     message: string,
@@ -103,25 +105,32 @@ export class QqClient {
         'uncertain',
       );
     }
-    let data: { id?: string; code?: number };
+    let data: { id?: string; code?: number; err_code?: number };
     try {
       data = (await response.json()) as typeof data;
     } catch {
       throw new QqFailure('QQ 返回内容不可识别，发送结果需要人工确认。', 'uncertain');
     }
-    if (response.ok && !data.code && data.id) return data.id;
-    if (data.code === 40034100 || response.status === 429)
-      throw new QqFailure('QQ 平台发送限频，将保留消息并稍后重试。', 'retry', data.code);
-    if (data.code === 11244 || response.status === 401) {
+    const code = data.err_code || data.code;
+    if (response.ok && !code && data.id) return data.id;
+    if (code === QQ_ACTIVE_PUSH_FORBIDDEN)
+      throw new QqFailure(
+        'QQ 未授予此机器人向该群主动推送的权限（40034105）。请核对机器人权限和群内的主动发送设置。',
+        'blocked',
+        code,
+      );
+    if (code === 40034100 || response.status === 429)
+      throw new QqFailure('QQ 平台发送限频，将保留消息并稍后重试。', 'retry', code);
+    if (code === 11244 || response.status === 401) {
       this.invalidate(bot.id);
-      throw new QqFailure('QQ 访问凭证失效，刷新后重试。', 'retry', data.code);
+      throw new QqFailure('QQ 访问凭证失效，刷新后重试。', 'retry', code);
     }
     if (response.status >= 500)
-      throw new QqFailure('QQ 服务暂时异常，发送结果需要人工确认。', 'uncertain', data.code);
+      throw new QqFailure('QQ 服务暂时异常，发送结果需要人工确认。', 'uncertain', code);
     throw new QqFailure(
-      `QQ 拒绝发送（${data.code ?? response.status}），请检查消息权限、群设置和消息长度。`,
+      `QQ 拒绝发送（${code || response.status}），请检查消息权限、群设置和消息长度。`,
       'blocked',
-      data.code,
+      code,
     );
   }
 }

@@ -2,33 +2,53 @@ import { useEffect, useState } from 'react';
 import {
   Alert,
   Autocomplete,
+  Box,
   Button,
   Chip,
   Divider,
-  IconButton,
   LinearProgress,
   MenuItem,
   Stack,
   TextField,
   Typography,
 } from '@mui/material';
-import { TrashIcon } from '@phosphor-icons/react';
 import { Link } from 'react-router';
-import { playerLinkSettingsSchema } from '@ark-control/common';
+import {
+  defaultPlayerCommandAliases,
+  gamePlayerCommandKinds,
+  playerCommandAliasesSchema,
+  playerCommandKinds,
+  playerLinkSettingsSchema,
+} from '@ark-control/common';
 import type {
   PlayerLinkSettings as LinkSettings,
   PlayerLinkSummary,
   PlayerLinkView,
+  PlayerCommandKind,
 } from '@ark-control/common';
 import { request } from '@/api';
 import { useUiStore } from '@/store';
 import ConfirmDialog from './ConfirmDialog';
+import LotteryPrizeEditor from './LotteryPrizeEditor';
 import Surface from './Surface';
 import { formatDate } from './common';
 
 const title = (player: PlayerLinkSummary) =>
   player.nickname ? `${player.nickname} · ${player.steamId}` : player.steamId;
 const coinInput = { min: 0, max: 100000000, step: 1 };
+const commandLabels: Record<PlayerCommandKind, string> = {
+  bind: '绑定 QQ',
+  welcome: '新手礼包',
+  'check-in': '打卡',
+  lottery: '抽奖',
+  profile: '查询资料',
+  nickname: '设置昵称',
+  coins: '发放金币',
+  vip: '发放 VIP',
+  authorize: '授权群管理员',
+  revoke: '撤销群授权',
+};
+const gameKinds = new Set<PlayerCommandKind>(gamePlayerCommandKinds);
 
 function LinkEditor({
   value,
@@ -44,16 +64,11 @@ function LinkEditor({
   const { canConfigure, groups, links, settings } = value;
   const canEdit = canConfigure && !busy;
   const options = links.filter((link) => link.groupId === settings.groupId);
-  const numbersValid = playerLinkSettingsSchema.safeParse(settings).success;
+  const settingsValid = playerLinkSettingsSchema.safeParse(settings).success;
+  const parsedAliases = playerCommandAliasesSchema.safeParse(settings.aliases);
   const activeGroup = groups.some((group) => group.id === settings.groupId);
   const groupMissing = !!settings.groupId && !activeGroup && canConfigure;
 
-  const changePrize = (index: number, changes: Partial<LinkSettings['lottery'][number]>) => {
-    onChange({
-      ...settings,
-      lottery: settings.lottery.map((prize, i) => (i === index ? { ...prize, ...changes } : prize)),
-    });
-  };
   return (
     <Surface sx={{ p: { xs: 2, sm: 3 } }}>
       <Stack spacing={2}>
@@ -96,84 +111,126 @@ function LinkEditor({
             前往 QQ 机器人绑定群
           </Button>
         )}
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+        <TextField
+          type="number"
+          label="新手礼包金币"
+          disabled={!canEdit}
+          value={settings.welcomeCoins}
+          onChange={(event) => onChange({ ...settings, welcomeCoins: Number(event.target.value) })}
+          slotProps={{ htmlInput: coinInput }}
+          helperText="每名玩家领取一次，填 0 关闭。"
+        />
+        <Divider />
+        <Typography variant="subtitle1">打卡奖励</Typography>
+        <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
+          <TextField
+            fullWidth
+            select
+            label="打卡金币来源"
+            disabled={!canEdit}
+            value={settings.checkInSource}
+            onChange={(event) =>
+              onChange({
+                ...settings,
+                checkInSource: event.target.value as LinkSettings['checkInSource'],
+              })
+            }
+          >
+            <MenuItem value="shop">跟随商店 VIP 回馈</MenuItem>
+            <MenuItem value="fixed">固定金币</MenuItem>
+          </TextField>
+          {settings.checkInSource === 'shop' ? (
+            <TextField
+              fullWidth
+              type="number"
+              label="打卡金币倍率"
+              disabled={!canEdit}
+              value={settings.checkInMultiplier}
+              onChange={(event) =>
+                onChange({ ...settings, checkInMultiplier: Number(event.target.value) })
+              }
+              slotProps={{ htmlInput: { min: 0, max: 1000000, step: 'any' } }}
+              helperText="按玩家当前权限组的 ArkShop 回馈乘以倍率，向下取整。填 0 关闭。"
+            />
+          ) : (
+            <TextField
+              fullWidth
+              type="number"
+              label="固定打卡金币"
+              disabled={!canEdit}
+              value={settings.checkInCoins}
+              onChange={(event) =>
+                onChange({ ...settings, checkInCoins: Number(event.target.value) })
+              }
+              slotProps={{ htmlInput: coinInput }}
+              helperText="每次打卡的固定金币，填 0 关闭。"
+            />
+          )}
           <TextField
             fullWidth
             type="number"
-            label="新手礼包金币"
+            label="打卡间隔（分钟）"
             disabled={!canEdit}
-            value={settings.welcomeCoins}
+            value={settings.checkInIntervalMinutes}
             onChange={(event) =>
-              onChange({ ...settings, welcomeCoins: Number(event.target.value) })
+              onChange({ ...settings, checkInIntervalMinutes: Number(event.target.value) })
             }
-            slotProps={{ htmlInput: coinInput }}
-            helperText="每名玩家领取一次，填 0 关闭。"
-          />
-          <TextField
-            fullWidth
-            type="number"
-            label="每日打卡金币"
-            disabled={!canEdit}
-            value={settings.checkInCoins}
-            onChange={(event) =>
-              onChange({ ...settings, checkInCoins: Number(event.target.value) })
-            }
-            slotProps={{ htmlInput: coinInput }}
-            helperText="按北京时间每日零点重置，填 0 关闭。"
+            slotProps={{ htmlInput: { min: 0, max: 525600, step: 1 } }}
+            helperText="填 0 按北京时间零点重置，正数从上次成功领取时起算。"
           />
         </Stack>
         <Divider />
-        <Stack direction="row" justifyContent="space-between" alignItems="center">
-          <Typography variant="subtitle1">每日抽奖奖池</Typography>
-          {canConfigure && (
-            <Button
-              disabled={!canEdit || settings.lottery.length >= 30}
-              onClick={() =>
-                onChange({ ...settings, lottery: [...settings.lottery, { coins: 0, weight: 1 }] })
-              }
-            >
-              添加奖项
-            </Button>
-          )}
-        </Stack>
-        <Typography variant="body2" color="text.secondary">
-          每日免费抽一次。概率按权重分配，0 金币表示未中奖。清空奖池可关闭。
-        </Typography>
-        {settings.lottery.map((prize, index) => (
-          <Stack key={index} direction="row" alignItems="center" spacing={1}>
-            <TextField
-              fullWidth
-              size="small"
-              type="number"
-              label="金币"
-              disabled={!canEdit}
-              value={prize.coins}
-              onChange={(event) => changePrize(index, { coins: Number(event.target.value) })}
-              slotProps={{ htmlInput: coinInput }}
-            />
-            <TextField
-              fullWidth
-              size="small"
-              type="number"
-              label="权重"
-              disabled={!canEdit}
-              value={prize.weight}
-              onChange={(event) => changePrize(index, { weight: Number(event.target.value) })}
-              slotProps={{ htmlInput: { min: 1, max: 10000, step: 1 } }}
-            />
-            {canConfigure && (
-              <IconButton
-                aria-label="移除奖项"
+        <LotteryPrizeEditor
+          prizes={settings.lottery}
+          canConfigure={canConfigure}
+          disabled={!canEdit}
+          onChange={(lottery) => onChange({ ...settings, lottery })}
+        />
+        <Divider />
+        <Typography variant="subtitle1">指令设置</Typography>
+        {canConfigure && (
+          <Typography variant="body2" color="text.secondary">
+            输入以 / 开头的指令，按回车添加。每项可保留多个指令，游戏和 QQ 群共用标有「游戏 /
+            QQ」的指令。
+          </Typography>
+        )}
+        <Box
+          sx={{
+            display: 'grid',
+            gap: 2,
+            gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
+          }}
+        >
+          {playerCommandKinds.map((kind) => {
+            const issue = parsedAliases.error?.issues.find(({ path }) => path[0] === kind);
+            return (
+              <Autocomplete
+                key={kind}
+                multiple
+                freeSolo
+                autoSelect
+                options={[] as string[]}
+                size="small"
                 disabled={!canEdit}
-                onClick={() =>
-                  onChange({ ...settings, lottery: settings.lottery.filter((_, i) => i !== index) })
+                value={settings.aliases[kind]}
+                onChange={(_event, aliases) =>
+                  onChange({
+                    ...settings,
+                    aliases: { ...settings.aliases, [kind]: aliases.map((alias) => alias.trim()) },
+                  })
                 }
-              >
-                <TrashIcon size={19} />
-              </IconButton>
-            )}
-          </Stack>
-        ))}
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    label={`${commandLabels[kind]}（${gameKinds.has(kind) ? '游戏 / QQ' : 'QQ'}）`}
+                    error={Boolean(issue)}
+                    helperText={issue?.message}
+                  />
+                )}
+              />
+            );
+          })}
+        </Box>
         {canConfigure && (
           <>
             <Divider />
@@ -200,7 +257,7 @@ function LinkEditor({
             />
             <Button
               variant="contained"
-              disabled={!canEdit || !numbersValid || !activeGroup}
+              disabled={!canEdit || !settingsValid || !activeGroup}
               onClick={() => void onSave(settings)}
               sx={{ alignSelf: 'start' }}
             >
@@ -235,8 +292,12 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
             groupId: '',
             welcomeCoins: 0,
             checkInCoins: 0,
+            checkInSource: 'shop',
+            checkInMultiplier: 1,
+            checkInIntervalMinutes: 0,
             lottery: [],
             moderatorSteamIds: [],
+            aliases: defaultPlayerCommandAliases,
           },
         );
       },
@@ -291,6 +352,7 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
     notify('已解除 QQ 绑定。');
   };
 
+  const activeAliases = view.settings?.aliases ?? defaultPlayerCommandAliases;
   return (
     <Stack spacing={2}>
       {error && <Alert severity="error">{error}</Alert>}
@@ -356,14 +418,20 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
         <Stack spacing={1}>
           <Typography variant="h4">使用指令</Typography>
           <Typography variant="body2">
-            玩家在游戏里输入「/绑定 QQ号」，再用自己的 QQ 到群内 @机器人 发送游戏返回的绑定码。
+            玩家在游戏里输入「{activeAliases.bind[0]} QQ号」，再用自己的 QQ 到群内 @机器人
+            按游戏提示发送绑定码。
           </Typography>
           <Typography variant="body2">
-            绑定后使用「/资料」「/新手礼包」「/打卡」「/抽奖」。游戏和群内共享领奖记录。
+            绑定后可使用{' '}
+            {(['profile', 'welcome', 'check-in', 'lottery'] as const)
+              .map((kind) => `「${activeAliases[kind][0]}」`)
+              .join('、')}
+            。游戏和群内共享领奖记录。
           </Typography>
           <Typography variant="body2">
-            群内 @机器人 后可用「/加金币 @玩家 金额」「/加VIP @玩家 vip3 30」。群主可用「/授权
-            @玩家」或「/撤销授权 @玩家」。
+            群内 @机器人 后可用「{activeAliases.coins[0]} @玩家 金额」和「{activeAliases.vip[0]}{' '}
+            @玩家 vip3 30」。群主可用「{activeAliases.authorize[0]} @玩家」或「
+            {activeAliases.revoke[0]} @玩家」。
           </Typography>
         </Stack>
       </Surface>

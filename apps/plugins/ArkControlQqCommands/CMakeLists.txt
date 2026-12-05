@@ -13,7 +13,9 @@ add_library(ArkControlQqCommands SHARED
   Plugin.cpp PlayerCommands.cpp PlayerPresence.cpp ../shared/GameSupport.cpp ../shared/EventSpool.cpp)
 target_compile_features(ArkControlQqCommands PRIVATE cxx_std_20)
 target_include_directories(ArkControlQqCommands SYSTEM PRIVATE "${ARKAPI_INCLUDE}")
-target_compile_definitions(ArkControlQqCommands PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+# Initialize the shared spool mutexes through the runtime already loaded by ShooterGameServer.
+target_compile_definitions(ArkControlQqCommands PRIVATE
+  WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
 target_compile_options(ArkControlQqCommands PRIVATE /utf-8 /bigobj)
 target_precompile_headers(ArkControlQqCommands PRIVATE <API/ARK/Ark.h> <json.hpp>)
 target_link_libraries(ArkControlQqCommands PRIVATE "${ARKAPI_LIBRARY}" ole32)

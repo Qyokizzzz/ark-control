@@ -24,6 +24,7 @@ import {
   getMaterialGrantItem,
   grantInspectionInputSchema,
   isGrantInspection,
+  lotteryPrizeLabel,
   materialGrantInputSchema,
   needsUpdatedSoulGrant,
   playerDinoGrantInputSchema,
@@ -42,6 +43,7 @@ import type {
   MaterialGrantInput,
   MaterialGrantView,
   PlayerDinoGrantInput,
+  PhysicalLotteryPrize,
   PlayerGrantJob,
   PlayerGrantOutcome,
   PlayerGrantReceipt,
@@ -165,6 +167,35 @@ export class DinoGrantsService {
     @Inject(Database) private readonly db: Database,
     @Inject(ControlService) private readonly control: ControlService,
   ) {}
+
+  async enqueueLotteryPrize(
+    scopeId: string,
+    steamId: string,
+    prize: PhysicalLotteryPrize,
+    connection: Connection,
+  ) {
+    const queued = newJob(randomUUID(), scopeId, steamId, 'qq-lottery');
+    const species = prize.kind === 'dino' ? getDinoGrantSpecies(prize.speciesId) : null;
+    const job: DinoGrant | MaterialGrant =
+      prize.kind === 'dino'
+        ? {
+            ...queued,
+            kind: 'dino',
+            speciesId: prize.speciesId,
+            stats: prize.stats,
+            level: species!.fixedLevel || dinoLevel(prize.stats),
+            mode: species!.mode,
+          }
+        : {
+            ...queued,
+            kind: 'materials',
+            itemIds: [...prize.itemIds].sort(),
+            quantity: prize.quantity,
+          };
+    await this.db.put('dino-grants', job, connection);
+    await this.control.audit('抽奖奖品发放', steamId, lotteryPrizeLabel(prize), connection);
+    return job.id;
+  }
 
   private async grantAccess(
     scopeId: string,

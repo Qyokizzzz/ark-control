@@ -14,7 +14,9 @@ add_library(ArkControlPlayerGuard SHARED
   ../shared/GameSupport.cpp ../shared/EventSpool.cpp)
 target_compile_features(ArkControlPlayerGuard PRIVATE cxx_std_20)
 target_include_directories(ArkControlPlayerGuard SYSTEM PRIVATE "${ARKAPI_INCLUDE}")
-target_compile_definitions(ArkControlPlayerGuard PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+# Initialize mutexes through the runtime already loaded by ShooterGameServer.
+target_compile_definitions(ArkControlPlayerGuard PRIVATE
+  WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
 target_compile_options(ArkControlPlayerGuard PRIVATE /utf-8 /bigobj)
 target_precompile_headers(ArkControlPlayerGuard PRIVATE <API/ARK/Ark.h> <json.hpp>)
 target_link_libraries(ArkControlPlayerGuard PRIVATE "${ARKAPI_LIBRARY}" ole32)
@@ -27,6 +29,13 @@ if(BUILD_TESTING)
   add_executable(ArkControlPlayerGuardStateTest PlayerStateTest.cpp)
   target_compile_features(ArkControlPlayerGuardStateTest PRIVATE cxx_std_20)
   add_test(NAME PlayerGuardPlayerState COMMAND ArkControlPlayerGuardStateTest)
+  add_executable(ArkControlEventSpoolTest ../shared/EventSpoolTest.cpp ../shared/EventSpool.cpp)
+  target_compile_features(ArkControlEventSpoolTest PRIVATE cxx_std_20)
+  target_include_directories(ArkControlEventSpoolTest SYSTEM PRIVATE "${ARKAPI_INCLUDE}")
+  target_compile_definitions(ArkControlEventSpoolTest PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+  target_compile_options(ArkControlEventSpoolTest PRIVATE /utf-8 /bigobj)
+  add_test(NAME PlayerEventSpool COMMAND ArkControlEventSpoolTest)
 endif()
 
 install(TARGETS ArkControlPlayerGuard RUNTIME DESTINATION ArkControlPlayerGuard)

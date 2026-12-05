@@ -128,6 +128,8 @@ export interface RecordMap {
     amount: number;
     at: string;
     taskId: string | null;
+    grantId?: string;
+    prize?: string;
   };
   'player-presence': PlayerPresence & { id: string };
   'dino-grants': PlayerGrantJob;

@@ -199,6 +199,24 @@ class NativePlayerEventsRuntime {
       await this.upload(instance, folder, inbox, source.streams, source);
       return;
     }
+    if (source === qqSource && instance.qqCommands) {
+      try {
+        const path = inside(folder, 'commands.json');
+        await ensureSafeParent(this.root, path);
+        const current = await lstat(path).catch((error) => {
+          if (!missing(error)) throw error;
+          return null;
+        });
+        if (current && !current.isFile()) throw new Error('指令配置路径不是普通文件。');
+        const same =
+          current &&
+          current.size <= 16384 &&
+          (await readFile(path, 'utf8')) === JSON.stringify(instance.qqCommands);
+        if (!same) await atomicJson(path, instance.qqCommands);
+      } catch {
+        console.warn('游戏指令配置同步暂未完成', instance.id);
+      }
+    }
     await this.upload(instance, folder, inbox, ['commands'], source);
     await this.deliver(instance, inbox, source.reply);
     await this.upload(instance, folder, inbox, ['presence'], source);

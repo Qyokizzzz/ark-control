@@ -1,3 +1,5 @@
+import type { Json } from '@ark-control/common';
+
 const groupName = /^[^\s,]+$/;
 const unitSeconds = { day: 86400, hr: 3600, min: 60, sec: 1 } as const;
 
@@ -60,4 +62,19 @@ export function parsePlayerPermissions(text: string) {
 
 export function activePermissionGroups(groups: ReturnType<typeof parsePlayerPermissions>) {
   return [...groups].filter(([, membership]) => membership?.active !== false).map(([key]) => key);
+}
+
+export function arkShopTimedPoints(config: Record<string, Json>, permissions: readonly string[]) {
+  const object = (value: Json | undefined) =>
+    value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+  const rewards = object(object(config.General)?.TimedPointsReward);
+  const groups = object(rewards?.Groups);
+  if (!groups) throw new Error('目标地图未配置 ArkShop VIP 回馈，请让服主检查商店设置。');
+  let points = 0;
+  for (const name of new Set(['Default', ...permissions])) {
+    const amount = object(groups[name])?.Amount;
+    if (typeof amount !== 'number' || !Number.isSafeInteger(amount)) continue;
+    points = rewards?.StackRewards === true ? points + amount : Math.max(points, amount);
+  }
+  return Math.max(0, points);
 }

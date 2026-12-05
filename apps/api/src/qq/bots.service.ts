@@ -19,14 +19,16 @@ import {
   tokensEqual,
 } from '@/infrastructure';
 import { ControlService, nowIso } from '@/control';
-import { QqClient, requireBot } from '@/qq/qq.client';
+import { QQ_ACTIVE_PUSH_FORBIDDEN, QqClient, QqFailure, requireBot } from '@/qq/qq.client';
 import { QuotaService } from '@/qq/quota.service';
 import { requireMapAccess, resource } from '@/workspaces/access';
 import { findBot, isPlatformBot, withPlatformBot } from './platform-bot';
 import { registerBotBusiness } from './businesses';
 
 export function groupBindingCode(content: string) {
-  return content.match(/(?:绑定|bind)\s+([A-Za-z0-9_-]{16})(?![A-Za-z0-9_-])/i)?.[1]?.toUpperCase();
+  return content
+    .match(/^\s*(?:(?:<@!?[^\s<>]+>|@[^\s<>]+)\s*)*(?:绑定|bind)\s+([A-Za-z0-9_-]{16})\s*$/iu)?.[1]
+    ?.toUpperCase();
 }
 
 @Injectable()
@@ -193,6 +195,20 @@ export class BotsService {
       return true;
     });
   }
+  async confirmGroupBinding(bot: Bot, openId: string, messageId: unknown) {
+    if (typeof messageId !== 'string' || !messageId.length || messageId.length > 300) return;
+    try {
+      await this.client.reply(bot, openId, messageId, 'QQ群绑定成功。');
+    } catch (error) {
+      const detail = error instanceof QqFailure ? error.message : 'QQ 消息发送失败。';
+      console.warn('QQ 群绑定确认回复失败', bot.id, detail);
+      await this.setStatus(
+        bot.id,
+        bot.eventMode === 'websocket' ? 'online' : 'verified',
+        `群已绑定，确认消息发送失败。${detail}`,
+      ).catch(() => undefined);
+    }
+  }
   async renameGroup(id: string, name: string, groupNumber: string) {
     return this.db.transaction(async (connection) => {
       const group = await this.db.get('groups', id, connection);
@@ -217,6 +233,8 @@ export class BotsService {
       return { messageId };
     } catch (error) {
       const message = error instanceof Error ? error.message : '测试失败。';
+      if (error instanceof QqFailure && error.code === QQ_ACTIVE_PUSH_FORBIDDEN)
+        throw new BusinessError('QQ_ACTIVE_PUSH_FORBIDDEN', message, 403);
       await this.setStatus(bot.id, 'error', message);
       throw new BusinessError('QQ_SEND_FAILED', message);
     }

@@ -13,7 +13,7 @@ ArkControlPlayerGuard 是 Windows x64 的 ASE ArkApi 插件。拦截逻辑在游
 
 命中日志从已进入武器结算的事件收集。换弹、消耗等操作结束后通过游戏的弱引用检查武器状态。游戏内的 QQ 指令由 [QQ 群指令插件](../ArkControlQqCommands/README.md) 提供，可按地图单独安装。
 
-诊断包的 `C4Limit`、`LootProtection`、`ArmorProtection`、`FireRateControl`、`Ballistics` 默认关闭。先在测试地图验证进出服，再一次打开一个开关并重启测试地图。启用后出现崩溃时，保留对应的插件日志和游戏主机 Windows「应用程序」日志中 `Application Error` 1000 的故障模块、异常代码、故障偏移。
+v2.1 调整了日志队列与旧版 Visual C++ 运行库的兼容性。诊断包的 `C4Limit`、`LootProtection`、`ArmorProtection`、`FireRateControl`、`Ballistics` 默认关闭。五项均关闭时，插件保持空闲。逐项启用检查时，重启测试地图使配置生效。启用后出现崩溃时，保留对应的插件日志和游戏主机 Windows「应用程序」日志中 `Application Error` 1000 的故障模块、异常代码、故障偏移。
 
 插件配置位于地图实例的 `ShooterGame/Binaries/Win64/ArkApi/Plugins/ArkControlPlayerGuard/Config.json`，修改后重启地图。各规则可以独立关闭。默认限制同一生物最多挂一枚 C4。掉落包距离上限为 450 cm，并校验视线。手铐、诺格林控制或睡眠状态会拦截换甲，正常连续换甲间隔默认为 350 ms。射速规则包括 40 ms 的通用最短间隔和可选的 `WeaponMinShotIntervalMs` 单武器覆盖项。
 

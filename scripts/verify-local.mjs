@@ -136,13 +136,14 @@ async function api(
   assert.equal(response.status, expected, `${path}: ${JSON.stringify(data)}`);
   return data.data;
 }
-async function agent(path, body) {
+async function agent(path, body, features) {
   return api(
     `/agent${path}`,
     body === undefined ? 'GET' : 'POST',
     body,
     body === undefined ? 200 : 201,
     hostToken,
+    features,
   );
 }
 async function dashboard() {
@@ -197,6 +198,9 @@ async function fakeMetrics(instances = [], features) {
 }
 
 const sent = [];
+const groupConfirmations = [];
+const finishConfirmation = new Map();
+let deniedActivePush;
 const qq = createServer(async (request, response) => {
   let text = '';
   for await (const part of request) text += part;
@@ -207,12 +211,25 @@ const qq = createServer(async (request, response) => {
     return;
   }
   if (request.url?.includes('/messages')) {
-    sent.push({
+    if (!payload.msg_id && request.url === deniedActivePush?.path) {
+      response.statusCode = 400;
+      response.end(JSON.stringify(deniedActivePush.body));
+      return;
+    }
+    const message = {
       path: request.url,
       authorization: request.headers.authorization,
       content: payload.content,
-    });
-    response.end(JSON.stringify({ id: randomUUID(), timestamp: new Date().toISOString() }));
+    };
+    const accepted = () =>
+      response.end(JSON.stringify({ id: randomUUID(), timestamp: new Date().toISOString() }));
+    if (payload.msg_id?.startsWith('binding-verification-')) {
+      groupConfirmations.push({ ...message, messageId: payload.msg_id });
+      finishConfirmation.set(payload.msg_id, accepted);
+    } else {
+      sent.push(message);
+      accepted();
+    }
     return;
   }
   response.statusCode = 404;
@@ -531,13 +548,14 @@ try {
     });
     const binding = await api(`/bots/${bot.id}/binding-code`, 'POST', {}, 201);
     const openId = `verification-${index}-group`;
+    const messageId = 'binding-verification-' + randomUUID();
     const rawBody =
       ' \n' +
       JSON.stringify({
         op: 0,
         t: 'GROUP_AT_MESSAGE_CREATE',
         id: randomUUID(),
-        d: { group_openid: openId, content: ` @机器人 绑定 ${binding.code}` },
+        d: { id: messageId, group_openid: openId, content: ` @机器人 绑定 ${binding.code}` },
       });
     const forgedChallenge = await fetch(callbackUrl, {
       method: 'POST',
@@ -555,6 +573,7 @@ try {
           'X-Signature-Ed25519': signature,
         },
         body: rawBody,
+        signal: AbortSignal.timeout(5000),
       });
     assert.equal((await sendCallback(timestamp, '0'.repeat(128))).status, 401);
     const stale = String(Number(timestamp) - 600);
@@ -563,8 +582,28 @@ try {
       401,
     );
     const signature = callbackSignature(secret, timestamp, rawBody);
-    assert.equal((await sendCallback(timestamp, signature)).status, 200);
-    assert.equal((await sendCallback(timestamp, signature)).status, 200);
+    for (let attempt = 0; attempt < 2; ++attempt) {
+      const acknowledgment = await sendCallback(timestamp, signature);
+      assert.equal(acknowledgment.status, 200);
+      assert.deepEqual(await acknowledgment.json(), { op: 12, d: 0 });
+    }
+    await waitFor(
+      () => groupConfirmations.some((reply) => reply.messageId === messageId),
+      'QQ 绑定确认',
+    );
+    assert.deepEqual(
+      groupConfirmations.filter((reply) => reply.messageId === messageId),
+      [
+        {
+          path: `/v2/groups/${openId}/messages`,
+          authorization: `QQBot token-${bot.appId}`,
+          content: 'QQ群绑定成功。',
+          messageId,
+        },
+      ],
+    );
+    finishConfirmation.get(messageId)();
+    finishConfirmation.delete(messageId);
     const group = (await dashboard()).groups.find(
       (item) => item.botId === bot.id && item.openId === openId,
     );
@@ -577,7 +616,28 @@ try {
     );
     assert.equal((await dashboard()).groups.length, index + 1);
   }
-  passed('QQ 回调验证、原始字节验签、伪造与过期拒绝、一次性群绑定');
+  passed('QQ 回调验签、标准 ACK、一次性绑定与群内确认');
+  const groupMessagesPath = `/v2/groups/${groups[0].openId}/messages`;
+  const bindingStatus = (await dashboard()).bots.find((bot) => bot.id === bot1.id).status;
+  for (const field of ['err_code', 'code']) {
+    deniedActivePush = {
+      path: groupMessagesPath,
+      body: { [field]: 40034105, message: '主动消息发送失败，无权限' },
+    };
+    const testPush = await fetch(`${apiUrl}/api/groups/${groups[0].id}/test`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(testPush.status, 403);
+    const failure = await testPush.json();
+    assert.equal(failure.code, 'QQ_ACTIVE_PUSH_FORBIDDEN');
+    assert.match(failure.message, /主动推送的权限（40034105）/);
+  }
+  deniedActivePush = undefined;
+  const pushStatus = await dashboard();
+  assert.equal(pushStatus.bots.find((bot) => bot.id === bot1.id).status, bindingStatus);
+  assert.ok(pushStatus.groups.some((group) => group.id === groups[0].id));
+  passed('QQ 拒绝主动推送时显示权限原因，保留机器人状态与群绑定');
   for (let index = 0; index < groups.length; ++index)
     await api(
       '/subscriptions',
@@ -609,6 +669,18 @@ try {
   passed('机器人与群匹配、管理员订阅配置');
   if (qqBusinessesOnly) {
     const page = await focusedPage(password);
+    deniedActivePush = { path: groupMessagesPath, body: { err_code: 40034105 } };
+    await page.getByRole('link', { name: 'QQ 机器人', exact: true }).click();
+    await page
+      .getByRole('region', { name: bot1.name, exact: true })
+      .getByRole('button', { name: '测试推送', exact: true })
+      .click();
+    const testDialog = page.getByRole('dialog', { name: '测试主动推送' });
+    await testDialog.getByRole('button', { name: '确认', exact: true }).click();
+    await testDialog.getByText(/主动推送的权限（40034105）/).waitFor();
+    await testDialog.getByRole('button', { name: '取消', exact: true }).click();
+    deniedActivePush = undefined;
+    passed('机器人页面的主动推送测试显示 QQ 权限错误');
     await verifyQqBusinesses({
       page,
       api,
@@ -618,6 +690,7 @@ try {
       bots: [bot1, bot2],
       groups,
       instance,
+      fakeMetrics,
     });
     assert.deepEqual(browserErrors, []);
     throw focusedComplete;
@@ -1396,5 +1469,6 @@ try {
   }
   await connection?.end().catch(() => undefined);
   for (const child of children) if (child.exitCode === null) child.kill();
+  for (const finish of finishConfirmation.values()) finish();
   await new Promise((yes) => qq.close(yes));
 }

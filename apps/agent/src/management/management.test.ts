@@ -86,6 +86,51 @@ describe('ArkShop management execution', () => {
     expect(first.result.balance).toBe(150);
     expect(commands.filter((command) => command.startsWith('ChangePoints'))).toHaveLength(1);
   });
+  it.each([false, true])(
+    'credits live ArkShop check-in rewards with StackRewards=%s',
+    async (stack) => {
+      const { config, root, task } = await fixture();
+      const directory = pluginDirectory(root, task.instance.id, 'ArkShop');
+      await mkdir(directory, { recursive: true });
+      await writeFile(
+        join(directory, 'config.json'),
+        JSON.stringify({
+          General: {
+            TimedPointsReward: {
+              StackRewards: stack,
+              Groups: {
+                Default: { Amount: 5 },
+                vip1: { Amount: 10 },
+                vip3: { Amount: 30 },
+                svip: { Amount: 50 },
+              },
+            },
+          },
+        }),
+      );
+      task.payload = { shopRewardMultiplier: 2.5 };
+      let balance = 100;
+      const send = vi.fn(async (_instance: unknown, command: string) => {
+        if (command.startsWith('Permissions.PlayerGroups'))
+          return 'Default, vip1\nvip3 - Ends in 1 Hr\nsvip - Activates in 1 Hr';
+        if (command.startsWith('GetPlayerPoints')) return `Player has ${balance} points`;
+        balance += Number(command.split(' ').at(-1));
+        return 'Successfully set points';
+      });
+      const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+      const receipt = await runtime.runTask(task);
+      expect(receipt.status).toBe('succeeded');
+      expect(receipt.result).toMatchObject({
+        shopRewardPoints: stack ? 45 : 30,
+        amount: stack ? 112 : 75,
+        balance: stack ? 212 : 175,
+      });
+      expect(await runtime.runTask(task)).toEqual(receipt);
+      expect(
+        send.mock.calls.filter(([, command]) => command.startsWith('ChangePoints')),
+      ).toHaveLength(1);
+    },
+  );
   it('marks an unchanged balance after a successful reply as uncertain without replaying', async () => {
     const { config, task } = await fixture();
     const send = vi.fn(async (_instance: unknown, command: string) =>

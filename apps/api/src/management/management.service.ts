@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import {
   DINO_GRANT_PLUGIN,
+  QQ_SHOP_CHECK_IN_FEATURE,
   isGrantInspection,
   activeBan,
   activeManagement,
@@ -53,6 +54,7 @@ export interface ManagementAction {
   idempotencyKey: string;
   reason: string;
   amount?: number;
+  shopRewardMultiplier?: number;
   group?: string;
   hours?: number;
   ips?: string[];
@@ -416,6 +418,13 @@ export class ManagementService {
       const settings = await this.db.get('management-settings', input.scopeId, connection);
       const independentMode =
         (await this.independent.mode(input.scopeId, connection)) === 'independent';
+      const multiplier = input.shopRewardMultiplier;
+      if (multiplier !== undefined && independentMode)
+        throw new BusinessError(
+          'QQ_CHECK_IN_SHOP_REQUIRED',
+          '当前使用独立商店，请让服主为打卡设置固定金币。',
+          409,
+        );
       if (independentMode && (input.kind === 'shop-read' || input.kind === 'shop-publish'))
         throw new BusinessError('SHOP_MODE', '此互通组使用独立商店。', 409);
       let player = input.steamId
@@ -490,13 +499,17 @@ export class ManagementService {
             '请先读取组内每张地图的插件配置，确认它们使用同一 MySQL 数据库；多地图不能各用独立 SQLite。',
           );
         if (input.kind === 'coins') {
-          if (
+          if (multiplier !== undefined) {
+            if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 1000000)
+              throw new BusinessError('AMOUNT_INVALID', '打卡金币倍率无效。');
+            payload.shopRewardMultiplier = multiplier;
+          } else if (
             !input.amount ||
             !Number.isSafeInteger(input.amount) ||
             Math.abs(input.amount) > 100000000
           )
             throw new BusinessError('AMOUNT_INVALID', '金币变动必须是非零整数，单次最多一亿。');
-          payload.amount = input.amount;
+          else payload.amount = input.amount;
         } else {
           const shop = await this.db.get('shop-drafts', input.scopeId, connection);
           const groups = arkShopVipGroups(shop?.config, links, settings?.vipGroups ?? ['VIP']);
@@ -645,6 +658,12 @@ export class ManagementService {
       const created: ManagementTask[] = [];
       for (const instance of targets) {
         const host = await this.db.get('hosts', instance.hostId, connection);
+        if (multiplier !== undefined && !host?.features?.includes(QQ_SHOP_CHECK_IN_FEATURE))
+          throw new BusinessError(
+            'AGENT_UPDATE_REQUIRED',
+            '请更新并重启游戏主机的主机助手后再打卡。',
+            409,
+          );
         const capable = host?.features?.includes('management-v1');
         if (!capable && input.preflightRevision === undefined)
           throw new BusinessError(
@@ -870,6 +889,11 @@ export class ManagementService {
           continue;
         }
         if (!['shop-read', 'shop-publish'].includes(task.kind) && instance.status !== 'running')
+          continue;
+        if (
+          task.payload.shopRewardMultiplier !== undefined &&
+          !host.features?.includes(QQ_SHOP_CHECK_IN_FEATURE)
+        )
           continue;
         if (dinoMaps.has(instance.id)) continue;
         if (

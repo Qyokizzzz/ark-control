@@ -5,6 +5,10 @@ import {
   SERVER_PLUGIN_LIBRARY_FEATURE,
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
+  QQ_COMMAND_ALIASES_FEATURE,
+  QQ_COMMANDS_PLUGIN,
+  defaultPlayerCommandAliases,
+  gamePlayerCommandKinds,
   effectiveGameConfig,
   independentShopFeature,
   pluginPlanSchema,
@@ -23,6 +27,7 @@ import type {
   ConnectionReport,
   ServerFiles,
   BranchBuild,
+  PlayerCommandAliases,
 } from '@ark-control/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { BusinessError, Database, decryptSecret } from '@/infrastructure';
@@ -39,20 +44,40 @@ export class AgentsService {
     @Inject(ConnectionsService) private readonly connections: ConnectionsService,
     @Inject(ServerFilesService) private readonly files: ServerFilesService,
   ) {}
-  private async instances(hostId: string, connection: Connection): Promise<AgentInstance[]> {
+  private async instances(
+    hostId: string,
+    connection: Connection,
+    withQqAliases: boolean,
+  ): Promise<AgentInstance[]> {
     const results: AgentInstance[] = [];
+    const aliases = new Map<string, PlayerCommandAliases>();
     const configured = new Set(
       (await this.db.list('cluster-admin-passwords', connection)).map(({ id }) => id),
     );
     for (const instance of await this.db.list('instances', connection)) {
       if (instance.hostId !== hostId) continue;
+      const scopeId = playerScope(instance);
       const credential = await this.db.get('instance-credentials', instance.id, connection);
-      const shopMode = (await this.db.get('shop-modes', playerScope(instance), connection))?.mode;
+      const shopMode = (await this.db.get('shop-modes', scopeId, connection))?.mode;
+      let qqCommands: AgentInstance['qqCommands'];
+      if (withQqAliases && instance.plugins?.installed.includes(QQ_COMMANDS_PLUGIN)) {
+        let configuredAliases = aliases.get(scopeId);
+        if (!configuredAliases) {
+          configuredAliases =
+            (await this.db.get('player-link-settings', scopeId, connection))?.aliases ??
+            defaultPlayerCommandAliases;
+          aliases.set(scopeId, configuredAliases);
+        }
+        qqCommands = Object.fromEntries(
+          gamePlayerCommandKinds.map((kind) => [kind, configuredAliases[kind]]),
+        ) as AgentInstance['qqCommands'];
+      }
       results.push(
         this.withCredential(
           {
             ...instance,
             shopMode,
+            qqCommands,
             useClusterAdminPassword: configured.has(instance.clusterId),
             clusterAdminRevision: credential?.clusterAdminRevision,
           },
@@ -95,7 +120,11 @@ export class AgentsService {
     const supportsConfigSync = features.includes(CONFIG_SYNC_FEATURE);
     const supportsPlugins = features.includes(SERVER_PLUGINS_FEATURE);
     return this.db.transaction(async (connection) => {
-      const instances = await this.instances(hostId, connection);
+      const instances = await this.instances(
+        hostId,
+        connection,
+        features.includes(QQ_COMMAND_ALIASES_FEATURE),
+      );
       const host = await this.db.get('hosts', hostId, connection);
       if (!host || host.status === 'disconnected')
         throw new BusinessError('AGENT_UNAUTHORIZED', '主机已断开，请重新接入。', 401);

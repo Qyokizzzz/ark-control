@@ -1,6 +1,7 @@
 #include "Guard.h"
 #include "StartupGate.h"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -78,6 +79,11 @@ extern "C" __declspec(dllexport) void Plugin_Init() {
   if (running) return;
   try {
     Guard::LoadConfig();
+    if (std::ranges::none_of(modules, [](const auto& module) { return module.enabled(Guard::Config()); })) {
+      std::fprintf(stderr, "[ArkControlPlayerGuard] all rules disabled; startup idle\n");
+      std::fflush(stderr);
+      return;
+    }
     ArkApi::GetCommands().AddOnTimerCallback(startTimer, &StartAfterMap);
     timerRegistered = true;
     running = true;

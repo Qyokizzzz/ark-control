@@ -14,6 +14,7 @@ import type { AgentConfig } from '@/config';
 import { rcon } from '@/rcon';
 import {
   activePermissionGroups,
+  arkShopTimedPoints,
   parsePlayerPermissions,
   parsePoints,
   pluginReply,
@@ -155,7 +156,22 @@ export class ManagementRuntime {
         );
         if (errors.length) throw new Error(errors.join('；'));
       } else if (task.kind === 'coins') {
-        const amount = Number(task.payload.amount);
+        let amount = Number(task.payload.amount);
+        const multiplier = task.payload.shopRewardMultiplier;
+        if (multiplier !== undefined) {
+          if (
+            typeof multiplier !== 'number' ||
+            !Number.isFinite(multiplier) ||
+            multiplier <= 0 ||
+            multiplier > 1000000
+          )
+            throw new Rejected('打卡金币倍率无效。');
+          const current = await readShop(this.config.root, instance.id, this.config.hostId);
+          const groups = activePermissionGroups(await recordGroups());
+          result.shopRewardPoints = arkShopTimedPoints(current.config, groups);
+          amount = Math.min(100000000, Math.floor(result.shopRewardPoints * multiplier));
+          if (!amount) throw new Rejected('当前权限组的打卡奖励为 0 金币。');
+        }
         const before = parsePoints(await ask(`GetPlayerPoints ${steam}`));
         result.before = before;
         if (

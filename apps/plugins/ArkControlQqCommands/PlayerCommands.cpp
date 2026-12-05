@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <cwctype>
 #include <fstream>
 #include <sstream>
 #include <string_view>
@@ -14,11 +13,19 @@ namespace {
 constexpr auto replyCommand = "ArkControl.QqReply";
 constexpr auto replyReady = "ARK_CONTROL_QQ_COMMANDS_V1";
 constexpr auto sender = L"[方舟控制台]";
-constexpr std::array<std::pair<std::wstring_view, const char*>, 5> commands{{
-  {L"/绑定", "bind"}, {L"/新手礼包", "welcome"}, {L"/打卡", "check-in"},
-  {L"/抽奖", "lottery"}, {L"/资料", "profile"},
+constexpr auto chatCallback = L"ArkControlQqCommands.Chat";
+constexpr auto reloadTimer = L"ArkControlQqCommands.Aliases";
+constexpr std::array<std::pair<const char*, const char*>, 5> defaults{{
+  {"/绑定", "bind"}, {"/新手礼包", "welcome"}, {"/打卡", "check-in"},
+  {"/抽奖", "lottery"}, {"/资料", "profile"},
 }};
-size_t registered{};
+using Aliases = std::unordered_map<std::string, std::string>;
+Aliases aliases;
+Clock::time_point nextReload;
+std::filesystem::file_time_type loadedAt;
+bool loadedFile{};
+bool chatRegistered{};
+bool timerRegistered{};
 bool rconRegistered{};
 std::unordered_map<uint64, Clock::time_point> lastCommand;
 
@@ -26,15 +33,46 @@ void Tell(AShooterPlayerController* player, std::wstring_view message) {
   ArkApi::GetApiUtils().SendChatMessage(player, sender, L"{}", std::wstring(message));
 }
 
-void Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Type) {
-  if (!Ready() || !player || !message) return;
-  std::wistringstream input(**message);
-  std::wstring word;
-  input >> word;
-  const auto command = std::find_if(commands.begin(), commands.end(), [&](const auto& item) {
-    return item.first == word;
-  });
-  if (command == commands.end()) return;
+void RefreshAliases() noexcept {
+  try {
+    const auto now = Clock::now();
+    if (now < nextReload) return;
+    nextReload = now + std::chrono::seconds(3);
+    const auto path = DataPath() / L"commands.json";
+    if (!std::filesystem::is_regular_file(path)) {
+      if (loadedFile) aliases = Aliases(defaults.begin(), defaults.end());
+      loadedFile = false;
+      return;
+    }
+    const auto modified = std::filesystem::last_write_time(path);
+    if (loadedFile && modified == loadedAt) return;
+    if (std::filesystem::file_size(path) > 16384) return;
+    std::ifstream file(path, std::ios::binary);
+    const auto configured = json::parse(file, nullptr, false);
+    if (!configured.is_object()) return;
+    Aliases next;
+    for (const auto& [_, kind] : defaults) {
+      const auto names = configured.find(kind);
+      if (names == configured.end() || !names->is_array() || names->empty() || names->size() > 8) return;
+      for (const auto& alias : *names) {
+        if (!alias.is_string()) return;
+        auto name = alias.get<std::string>();
+        if (!name.starts_with('/') || name.size() < 2 || name.size() > 121 ||
+            name.find_first_of(" \t\r\n") != std::string::npos) return;
+        for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        if (!next.emplace(std::move(name), kind).second) return;
+      }
+    }
+    aliases.swap(next);
+    loadedAt = modified;
+    loadedFile = true;
+  } catch (...) {
+    Status("command-aliases", false);
+  }
+}
+
+void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
+    const std::wstring& word, const Aliases::value_type& command) {
   auto event = Entry("commands", player);
   if (event.is_null()) return;
   const auto steam = ArkApi::GetApiUtils().GetSteamIdFromController(player);
@@ -47,21 +85,42 @@ void Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Typ
   if (lastCommand.size() >= 4096)
     std::erase_if(lastCommand, [at](const auto& item) { return at - item.second > std::chrono::minutes(2); });
   if (lastCommand.size() < 4096) lastCommand[steam] = at;
-  if (command->first == L"/绑定") {
+  if (command.second == "bind") {
     std::wstring number;
     std::wstring extra;
     input >> number;
     if (number.size() < 5 || number.size() > 12 || number.front() == L'0' ||
         !std::all_of(number.begin(), number.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }) ||
         input >> extra) {
-      Tell(player, L"请输入 /绑定 你的QQ号。");
+      Tell(player, L"请输入 " + word + L" 你的QQ号。");
       return;
     }
     event["qq"] = FString(number.c_str()).ToString();
   }
-  event["kind"] = command->second;
+  event["kind"] = command.second;
+  event["command"] = command.first;
   if (!Spool::Publish(std::move(event), true)) Tell(player, L"主机助手暂忙，请稍后重试。");
   else Tell(player, L"指令已收到，正在等待后台处理。");
+}
+
+bool Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Type,
+    bool, bool commandExecuted) {
+  if (commandExecuted || !player || !message || (**message)[0] != L'/') return false;
+  bool recognized = false;
+  try {
+    std::wistringstream input(**message);
+    std::wstring word;
+    input >> word;
+    auto name = FString(word.c_str()).ToString();
+    for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    const auto command = aliases.find(name);
+    if (command == aliases.end()) return false;
+    recognized = true;
+    if (Ready()) Dispatch(player, input, word, *command);
+  } catch (...) {
+    Status("player-command", false);
+  }
+  return recognized;
 }
 
 bool Uuid(std::string_view value) {
@@ -126,10 +185,13 @@ void Reply(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
 
 bool Start() {
   auto& router = ArkApi::GetCommands();
-  for (const auto& [name, action] : commands) {
-    router.AddChatCommand(name.data(), &Chat);
-    ++registered;
-  }
+  aliases = Aliases(defaults.begin(), defaults.end());
+  nextReload = {};
+  RefreshAliases();
+  router.AddOnChatMessageCallback(chatCallback, &Chat);
+  chatRegistered = true;
+  router.AddOnTimerCallback(reloadTimer, &RefreshAliases);
+  timerRegistered = true;
   router.AddRconCommand(replyCommand, &Reply);
   rconRegistered = true;
   return true;
@@ -138,7 +200,10 @@ void Stop() {
   auto& router = ArkApi::GetCommands();
   if (rconRegistered) router.RemoveRconCommand(replyCommand);
   rconRegistered = false;
-  while (registered) router.RemoveChatCommand(commands[--registered].first.data());
+  if (chatRegistered) router.RemoveOnChatMessageCallback(chatCallback);
+  if (timerRegistered) router.RemoveOnTimerCallback(reloadTimer);
+  chatRegistered = timerRegistered = loadedFile = false;
+  aliases.clear();
   lastCommand.clear();
 }
 }

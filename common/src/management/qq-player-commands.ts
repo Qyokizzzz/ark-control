@@ -1,14 +1,82 @@
 import { z } from 'zod';
 import { playerEventSchema, steamIdSchema } from './player-events';
+import { dinoLevel, dinoStatsSchema, dinoStatKeys, getDinoGrantSpecies } from './dino-grants';
+import { getMaterialGrantItem, materialGrantInputSchema, previewDinoGrant } from './player-grants';
 
 export const QQ_COMMANDS_PLUGIN = 'ark-control-qq-commands';
 export const QQ_COMMANDS_FEATURE = 'qq-player-commands-v1';
+export const QQ_COMMAND_ALIASES_FEATURE = 'qq-command-aliases-v1';
+export const QQ_SHOP_CHECK_IN_FEATURE = 'qq-shop-check-in-v1';
 export const qqCommandsReplyCommand = 'ArkControl.QqReply';
 export const qqCommandsReplyTag = 'ARK_CONTROL_QQ_COMMANDS_V1';
 
+export const gamePlayerCommandKinds = [
+  'bind',
+  'welcome',
+  'check-in',
+  'lottery',
+  'profile',
+] as const;
+export const playerCommandKinds = [
+  ...gamePlayerCommandKinds,
+  'nickname',
+  'coins',
+  'vip',
+  'authorize',
+  'revoke',
+] as const;
+export type PlayerCommandKind = (typeof playerCommandKinds)[number];
+export type GamePlayerCommandKind = (typeof gamePlayerCommandKinds)[number];
+export type PlayerCommandAliases = Record<PlayerCommandKind, string[]>;
+export const defaultPlayerCommandAliases: PlayerCommandAliases = {
+  bind: ['/绑定'],
+  welcome: ['/新手礼包'],
+  'check-in': ['/打卡'],
+  lottery: ['/抽奖'],
+  profile: ['/资料'],
+  nickname: ['/昵称'],
+  coins: ['/加金币'],
+  vip: ['/加VIP'],
+  authorize: ['/授权'],
+  revoke: ['/撤销授权'],
+};
+
+export const normalizePlayerCommand = (command: string) =>
+  command.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+export function resolvePlayerCommand(aliases: PlayerCommandAliases, label: string) {
+  const command = normalizePlayerCommand(label);
+  return playerCommandKinds.find((kind) =>
+    aliases[kind].some((alias) => normalizePlayerCommand(alias) === command),
+  );
+}
+const playerCommandAliasSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^\/[a-zA-Z0-9_\-\p{Script=Han}]{1,30}$/u,
+    '指令须以 / 开头，后接 1–30 个汉字、字母、数字、下划线或连字符。',
+  );
+export const playerCommandAliasesSchema = z
+  .record(z.enum(playerCommandKinds), z.array(playerCommandAliasSchema).min(1).max(8))
+  .superRefine((aliases, context) => {
+    const seen = new Set<string>();
+    for (const kind of playerCommandKinds)
+      for (const [index, alias] of aliases[kind].entries()) {
+        const normalized = normalizePlayerCommand(alias);
+        if (seen.has(normalized))
+          context.addIssue({
+            code: 'custom',
+            path: [kind, index],
+            message: `${alias} 已在指令列表中使用。`,
+          });
+        seen.add(normalized);
+      }
+  });
+
 export const nativePlayerCommandSchema = playerEventSchema.extend({
   stream: z.literal('commands'),
-  kind: z.enum(['bind', 'welcome', 'check-in', 'lottery', 'profile']),
+  kind: z.enum(gamePlayerCommandKinds),
+  command: playerCommandAliasSchema.optional(),
   qq: z
     .string()
     .regex(/^[1-9]\d{4,11}$/)
@@ -26,22 +94,85 @@ export type NativePlayerCommand = z.infer<typeof nativePlayerCommandSchema>;
 export type PlayerPresenceEvent = z.infer<typeof playerPresenceEventSchema>;
 export type QqPlayerBatch = z.infer<typeof qqPlayerBatchSchema>;
 
-export const playerLinkSettingsSchema = z.object({
-  scopeId: z.string().min(1).max(112),
-  revision: z.number().int().nonnegative().default(0),
-  groupId: z.uuid(),
-  welcomeCoins: z.number().int().min(0).max(100000000),
-  checkInCoins: z.number().int().min(0).max(100000000),
-  lottery: z
-    .array(
-      z.object({
-        coins: z.number().int().min(0).max(100000000),
-        weight: z.number().int().min(1).max(10000),
-      }),
-    )
-    .max(30),
-  moderatorSteamIds: z.array(steamIdSchema).max(50),
+const coins = z.number().int().min(0).max(100000000);
+const weight = z.number().int().min(1).max(10000);
+const coinPrize = z.object({ kind: z.literal('coins'), coins, weight });
+const dinoPrize = z.object({
+  kind: z.literal('dino'),
+  speciesId: z.string().min(1).max(180),
+  stats: dinoStatsSchema,
+  weight,
 });
+const materialPrize = materialGrantInputSchema
+  .pick({ itemIds: true, quantity: true })
+  .extend({ kind: z.literal('materials'), weight });
+const lotteryPrizeSchema = z
+  .discriminatedUnion('kind', [coinPrize, dinoPrize, materialPrize])
+  .superRefine((prize, context) => {
+    if (prize.kind !== 'dino') return;
+    const species = getDinoGrantSpecies(prize.speciesId);
+    if (!species) {
+      context.addIssue({ code: 'custom', path: ['speciesId'], message: '请选择 ASE 生物。' });
+      return;
+    }
+    const profile = previewDinoGrant(species, 0);
+    if (
+      dinoLevel(prize.stats) - 1 > profile.pointBudget ||
+      dinoStatKeys.some((key) => prize.stats[key] > 0 && !profile.stats.includes(key))
+    )
+      context.addIssue({
+        code: 'custom',
+        path: ['stats'],
+        message: '请按该物种的可分配属性点填写。',
+      });
+  });
+export type PlayerLotteryPrize = z.infer<typeof lotteryPrizeSchema>;
+export type PhysicalLotteryPrize = Exclude<PlayerLotteryPrize, { kind: 'coins' }>;
+
+export function lotteryPrizeLabel(prize: PlayerLotteryPrize) {
+  if (prize.kind === 'coins')
+    return prize.coins ? `${prize.coins.toLocaleString('zh-CN')} 金币` : '未中奖';
+  if (prize.kind === 'dino') {
+    const species = getDinoGrantSpecies(prize.speciesId);
+    return `${species?.name ?? prize.speciesId} · Lv.${species?.fixedLevel || dinoLevel(prize.stats)}`;
+  }
+  const names = prize.itemIds
+    .slice(0, 3)
+    .map((id) => getMaterialGrantItem(id)?.name ?? id)
+    .join('、');
+  return `${names}${prize.itemIds.length > 3 ? `等 ${prize.itemIds.length} 种物资` : ''} · 每种 ${prize.quantity.toLocaleString('zh-CN')}`;
+}
+
+export const playerLinkSettingsSchema = z
+  .object({
+    scopeId: z.string().min(1).max(112),
+    revision: z.number().int().nonnegative().default(0),
+    groupId: z.uuid(),
+    welcomeCoins: coins,
+    checkInCoins: coins.optional(),
+    checkInSource: z.enum(['shop', 'fixed']).optional(),
+    checkInMultiplier: z.number().min(0).max(1000000).default(1),
+    checkInIntervalMinutes: z.number().int().min(0).max(525600).default(0),
+    lottery: z
+      .array(
+        z.union([
+          lotteryPrizeSchema,
+          coinPrize
+            .omit({ kind: true })
+            .strict()
+            .transform((prize) => ({ ...prize, kind: 'coins' as const })),
+        ]),
+      )
+      .max(30),
+    moderatorSteamIds: z.array(steamIdSchema).max(50),
+    aliases: playerCommandAliasesSchema.default(() => structuredClone(defaultPlayerCommandAliases)),
+  })
+  .transform((settings) => ({
+    ...settings,
+    checkInSource:
+      settings.checkInSource ?? (settings.checkInCoins === undefined ? 'shop' : 'fixed'),
+    checkInCoins: settings.checkInCoins ?? 0,
+  }));
 
 export type PlayerLinkSettings = z.infer<typeof playerLinkSettingsSchema>;
 export interface PlayerLink {

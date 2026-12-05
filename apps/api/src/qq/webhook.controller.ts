@@ -15,7 +15,6 @@ export interface QqWebhookRequest extends Request {
 const packetSchema = z.object({
   op: z.number().int(),
   t: z.string().max(100).optional(),
-  id: z.string().max(300).optional(),
   d: z
     .object({
       // A validation nonce must never accept a JSON event: otherwise this public
@@ -83,6 +82,7 @@ export class QqWebhookController {
       Math.abs(Date.now() - epoch) > 5 * 60000
     )
       throw new BusinessError('QQ_CALLBACK_SIGNATURE', '回调签名或时间戳无效。', 401);
+    let bound = false;
     if (
       packet.op === 0 &&
       ['GROUP_AT_MESSAGE_CREATE', 'GROUP_MESSAGE_CREATE'].includes(packet.t ?? '') &&
@@ -95,17 +95,24 @@ export class QqWebhookController {
         const workspaceId = code && (await this.db.locateBindingWorkspace(bot.id, hashToken(code)));
         if (workspaceId && (await this.db.get('workspaces', workspaceId))?.status === 'active') {
           const { group_openid, content } = packet.d;
-          await runInWorkspace(workspaceId, () =>
+          bound = await runInWorkspace(workspaceId, () =>
             this.bots.receiveGroupBinding(bot.id, group_openid, content),
           );
         }
-      } else await this.bots.receiveGroupBinding(bot.id, packet.d.group_openid, packet.d.content);
-      await this.playerLinks.receiveGroup(bot, packet.d);
-      await this.bots.setStatus(bot.id, 'verified', null, true);
+      } else
+        bound = await this.bots.receiveGroupBinding(
+          bot.id,
+          packet.d.group_openid,
+          packet.d.content,
+        );
+      if (!bound) await this.playerLinks.receiveGroup(bot, packet.d);
+      void this.bots.setStatus(bot.id, 'verified', null, true).catch(() => {
+        console.warn('QQ 回调状态写入失败', bot.id);
+      });
     }
-    // QQ callbacks require their native acknowledgment, outside the admin envelope.
-    response
-      .status(200)
-      .json({ op: 12, d: { event_id: packet.id ?? '', status: 0, message: 'success' } });
+    response.status(200).json({ op: 12, d: 0 });
+    // The group has been saved. Reply to the QQ message without delaying the callback ACK.
+    if (bound && packet.d.group_openid)
+      void this.bots.confirmGroupBinding(bot, packet.d.group_openid, packet.d.id);
   }
 }
