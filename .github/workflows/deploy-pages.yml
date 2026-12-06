@@ -46,16 +46,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node deploy/plan-deployment.mjs
-      - uses: actions/upload-artifact@v4
-        if: steps.plan.outputs.api == 'true' || steps.plan.outputs.agent == 'true'
-        with:
-          name: ark-control-deploy-scripts
-          path: |
-            deploy/publish-backend.sh
-            deploy/rollout-backend.mjs
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 3
 
   build-agent:
     needs: check
@@ -124,7 +114,7 @@ jobs:
     needs: [check, build-agent]
     if: >-
       !cancelled() &&
-      needs.check.outputs.api == 'true' &&
+      (needs.check.outputs.api == 'true' || needs.check.outputs.agent == 'true') &&
       (needs.check.outputs.agent != 'true' || needs.build-agent.result == 'success')
     runs-on: ubuntu-latest
     steps:
@@ -132,6 +122,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/setup@v3
+        if: needs.check.outputs.api == 'true'
         with:
           runtime: node@24
           require-lockfile: true
@@ -143,18 +134,10 @@ jobs:
         with:
           name: ark-control-windows-agent
           path: ${{ runner.temp }}/ark-control-release/artifacts
-      - name: Package management API
-        env:
-          INCLUDE_AGENT: ${{ needs.check.outputs.agent }}
+      - name: Build management API
+        if: needs.check.outputs.api == 'true'
         run: |
           release_dir="$RUNNER_TEMP/ark-control-release"
-          sections=(apps)
-          if [[ "$INCLUDE_AGENT" == true ]]; then
-            test -s "$release_dir/artifacts/ArkHostAgent-Windows-x64.zip"
-            test -s "$release_dir/artifacts/ArkHostAgent-Windows-x64-update.zip"
-            (cd "$release_dir/artifacts" && sha256sum --check ArkHostAgent-Windows-x64.zip.sha256 ArkHostAgent-Windows-x64-update.zip.sha256)
-            sections+=(artifacts)
-          fi
           pnpm --filter @ark-control/api run typecheck
           pnpm --filter @ark-control/api run build
           pnpm --filter @ark-control/api --prod deploy "$release_dir/apps/api"
@@ -174,56 +157,54 @@ jobs:
             }
           }
           NODE
+      - name: Package backend release
+        env:
+          INCLUDE_API: ${{ needs.check.outputs.api }}
+          INCLUDE_AGENT: ${{ needs.check.outputs.agent }}
+        run: |
+          release_dir="$RUNNER_TEMP/ark-control-release"
           artifact_dir="$RUNNER_TEMP/ark-control-backend"
-          mkdir -p "$artifact_dir"
+          sections=()
+          if [[ "$INCLUDE_API" == true ]]; then
+            sections+=(apps)
+          fi
+          if [[ "$INCLUDE_AGENT" == true ]]; then
+            test -s "$release_dir/artifacts/ArkHostAgent-Windows-x64.zip"
+            test -s "$release_dir/artifacts/ArkHostAgent-Windows-x64-update.zip"
+            (cd "$release_dir/artifacts" && sha256sum --check ArkHostAgent-Windows-x64.zip.sha256 ArkHostAgent-Windows-x64-update.zip.sha256)
+            sections+=(artifacts)
+          fi
+          mkdir -p "$artifact_dir/deploy"
+          cp -- deploy/publish-backend.sh deploy/rollout-backend.mjs "$artifact_dir/deploy/"
           tar -czf "$artifact_dir/ark-control-backend.tar.gz" -C "$release_dir" "${sections[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: ark-control-backend
-          path: ${{ runner.temp }}/ark-control-backend/ark-control-backend.tar.gz
+          path: |
+            ${{ runner.temp }}/ark-control-backend/ark-control-backend.tar.gz
+            ${{ runner.temp }}/ark-control-backend/deploy/publish-backend.sh
+            ${{ runner.temp }}/ark-control-backend/deploy/rollout-backend.mjs
           if-no-files-found: error
           compression-level: 0
           overwrite: true
           retention-days: 3
 
   backend:
-    needs: [check, build-api, build-agent]
-    if: >-
-      !cancelled() &&
-      (needs.check.outputs.api == 'true' || needs.check.outputs.agent == 'true') &&
-      (needs.check.outputs.api != 'true' || needs.build-api.result == 'success') &&
-      (needs.check.outputs.agent != 'true' || needs.build-agent.result == 'success')
+    needs: [check, build-api]
+    if: ${{ !cancelled() && needs.build-api.result == 'success' }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     environment: backend
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: ark-control-deploy-scripts
-          path: ${{ runner.temp }}/ark-control-${{ github.run_id }}-${{ github.run_attempt }}/scripts
-      - uses: actions/download-artifact@v4
-        if: needs.check.outputs.api == 'true'
+      - name: Download backend release
+        uses: actions/download-artifact@v4
         with:
           name: ark-control-backend
-          path: ${{ runner.temp }}/ark-control-${{ github.run_id }}-${{ github.run_attempt }}/release
-      - uses: actions/download-artifact@v4
-        if: needs.check.outputs.api != 'true'
-        with:
-          name: ark-control-windows-agent
-          path: ${{ runner.temp }}/ark-control-${{ github.run_id }}-${{ github.run_attempt }}/agent/artifacts
+          path: ${{ runner.temp }}/ark-control-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Deploy changed backend components locally
         run: |
           artifact_dir="$RUNNER_TEMP/ark-control-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          archive="$artifact_dir/release/ark-control-backend.tar.gz"
-          if [[ "$ARK_DEPLOY_API" != true ]]; then
-            disk_agent="$artifact_dir/agent/artifacts"
-            test -s "$disk_agent/ArkHostAgent-Windows-x64.zip"
-            test -s "$disk_agent/ArkHostAgent-Windows-x64-update.zip"
-            (cd "$disk_agent" && sha256sum --check ArkHostAgent-Windows-x64.zip.sha256 ArkHostAgent-Windows-x64-update.zip.sha256)
-            mkdir -p "$artifact_dir/release"
-            tar -czf "$archive" -C "$artifact_dir/agent" artifacts
-          fi
-          bash "$artifact_dir/scripts/publish-backend.sh" "$archive"
+          bash "$artifact_dir/deploy/publish-backend.sh" "$artifact_dir/ark-control-backend.tar.gz"
         env:
           SERVER_DEPLOY_DIR: ${{ vars.SERVER_DEPLOY_DIR }}
           ARK_DEPLOY_API: ${{ needs.check.outputs.api }}
