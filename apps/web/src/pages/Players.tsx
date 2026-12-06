@@ -574,18 +574,25 @@ export default function Players() {
                             {t('最近出现')} {formatDate(player.lastSeenAt)} · {t('累计在线')}{' '}
                             {Math.floor(player.onlineSeconds / 60)} {t('分钟')}
                           </Typography>
-                          {binding && (
-                            <Stack spacing={0.25} sx={{ mt: 1, overflowWrap: 'anywhere' }}>
-                              <Typography variant="body2" color="text.secondary">
-                                {[t('已绑定 QQ'), binding.groupName, binding.nickname]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </Typography>
+                          <Stack spacing={0.25} sx={{ mt: 1, overflowWrap: 'anywhere' }}>
+                            <Typography variant="body2" color="text.secondary">
+                              {binding
+                                ? [
+                                    t('已绑定 QQ'),
+                                    binding.groupName,
+                                    binding.nickname,
+                                    !binding.canUnlink && t('无解除权限'),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')
+                                : t('暂无 QQ 绑定记录')}
+                            </Typography>
+                            {binding && (
                               <Typography variant="body2">
                                 {t('群名片参考')} {card}
                               </Typography>
-                            </Stack>
-                          )}
+                            )}
+                          </Stack>
                         </Box>
                         <Box sx={{ minWidth: 140 }}>
                           <Typography variant="h4">
@@ -661,11 +668,14 @@ export default function Players() {
                         <Button size="small" onClick={() => action('note', player)}>
                           {t('备注')}
                         </Button>
-                        {binding?.canUnlink && (
-                          <Button size="small" color="error" onClick={() => setUnlinking(player)}>
-                            {t('解除 QQ 绑定')}
-                          </Button>
-                        )}
+                        <Button
+                          size="small"
+                          color="error"
+                          disabled={!binding?.canUnlink}
+                          onClick={() => setUnlinking(player)}
+                        >
+                          {t('解除 QQ 绑定')}
+                        </Button>
                         {data.dinoGrants && (
                           <Button
                             size="small"

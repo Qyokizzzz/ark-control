@@ -584,6 +584,12 @@ const en: Record<string, string> = {
   已完成主体认证: 'Identity certified',
   验证凭据: 'Verify credentials',
   绑定群: 'Bind group',
+  '已绑定 QQ': 'QQ linked',
+  '暂无 QQ 绑定记录': 'No QQ binding on record',
+  无解除权限: 'No permission to unlink',
+  群名片参考: 'Suggested group nickname',
+  '解除 QQ 绑定': 'Unlink QQ',
+  '已解除 QQ 绑定。': 'QQ unlinked.',
   测试推送: 'Test push',
   测试主动推送: 'Test proactive push',
   '以与部落日志相同的方式，主动向这个 QQ 群发送一条测试消息。':
