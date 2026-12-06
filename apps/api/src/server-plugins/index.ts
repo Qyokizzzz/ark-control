@@ -74,6 +74,12 @@ const builtinName = 'ArkControlShop-Windows-x64.zip';
 const packageKey = (branch: GameBranch, pluginId: PluginKey) => `${branch}:${pluginId}`;
 const archiveAction = 'plugins.install';
 
+function uninstallTaskPriority(task: Command) {
+  if (task.status === 'queued') return 2;
+  if (activeStates.includes(task.status)) return 3;
+  return task.status === 'succeeded' ? 0 : 1;
+}
+
 function affectsFiles(task: FileTask, map: Instance) {
   const asset = map.serverFileId ?? map.serverFileSource;
   return (
@@ -177,7 +183,14 @@ export class ServerPluginsService {
     for (const task of [...installs, ...uninstalls]) {
       if (task.kind !== 'install-plugins' && task.kind !== 'uninstall-plugin') continue;
       const previous = latest.get(task.instanceId);
-      if (!previous || previous.createdAt < task.createdAt)
+      const sameBatch =
+        previous &&
+        task.payload.uninstallBatchId &&
+        previous.payload.uninstallBatchId === task.payload.uninstallBatchId;
+      const priority = sameBatch
+        ? uninstallTaskPriority(task) - uninstallTaskPriority(previous)
+        : 0;
+      if (priority > 0 || (priority === 0 && (!previous || previous.createdAt < task.createdAt)))
         latest.set(task.instanceId, { ...task, kind: task.kind });
     }
     const maps: PluginMap[] = visible.map((map) => {
@@ -504,33 +517,58 @@ export class ServerPluginsService {
       const map = await requireMapAccess(this.db, archiveAction, input.mapId, connection);
       if (playerScope(map) !== input.scopeId)
         throw new BusinessError('PLUGIN_SCOPE_CHANGED', '地图所属互通组已变化，请刷新选择。', 409);
-      const fingerprint = JSON.stringify(['uninstall', input.scopeId, map.id, input.pluginId]);
+      const pluginIds =
+        'pluginIds' in input ? [...new Set(input.pluginIds)].sort() : [input.pluginId];
+      const fingerprint = JSON.stringify([
+        'uninstall',
+        input.scopeId,
+        map.id,
+        pluginIds.length === 1 ? pluginIds[0] : pluginIds,
+      ]);
       const previous = await this.db.get('plugin-requests', input.idempotencyKey, connection);
       if (previous) {
         if (previous.fingerprint !== fingerprint)
           throw new BusinessError('IDEMPOTENCY_CONFLICT', '重复请求标识与原操作不一致。', 409);
-        return { commandId: previous.commandIds[0] };
+        return { commandId: previous.commandIds[0], commandIds: previous.commandIds };
       }
       const snapshot = await this.snapshot(connection);
       const blocked = snapshot.blocked(map);
       if (blocked) throw new BusinessError('PLUGIN_MAP_BUSY', `「${map.name}」${blocked}。`, 409);
       if (!snapshot.byHost.get(map.hostId)?.features?.includes(SERVER_PLUGIN_MANAGEMENT_FEATURE))
         throw new BusinessError('PLUGIN_AGENT_OUTDATED', '请更新并重启主机助手后卸载插件。', 409);
-      if (!map.plugins?.installed.includes(input.pluginId))
-        throw new BusinessError('PLUGIN_NOT_INSTALLED', '这张地图未安装此插件，请刷新状态。', 409);
-      const command = newInstanceCommand(
-        map,
-        { kind: 'uninstall-plugin', idempotencyKey: input.idempotencyKey },
-        { branch: gameBranch(map.branch), pluginId: input.pluginId },
+      const missing = pluginIds.find((id) => !map.plugins?.installed.includes(id));
+      if (missing)
+        throw new BusinessError(
+          'PLUGIN_NOT_INSTALLED',
+          `这张地图未安装 ${pluginName(missing)}，请刷新状态。`,
+          409,
+        );
+      const batch = pluginIds.length > 1;
+      const commands = pluginIds.map((pluginId) =>
+        newInstanceCommand(
+          map,
+          { kind: 'uninstall-plugin', idempotencyKey: batch ? randomUUID() : input.idempotencyKey },
+          {
+            branch: gameBranch(map.branch),
+            pluginId,
+            ...(batch ? { uninstallBatchId: input.idempotencyKey } : {}),
+          },
+        ),
       );
-      await this.db.put('commands', command, connection);
+      for (const command of commands) await this.db.put('commands', command, connection);
+      const commandIds = commands.map(({ id }) => id);
       await this.db.put(
         'plugin-requests',
-        { id: input.idempotencyKey, fingerprint, commandIds: [command.id] },
+        { id: input.idempotencyKey, fingerprint, commandIds },
         connection,
       );
-      await this.control.audit('卸载地图插件', map.id, pluginName(input.pluginId), connection);
-      return { commandId: command.id };
+      await this.control.audit(
+        '卸载地图插件',
+        map.id,
+        pluginIds.map(pluginName).join('、'),
+        connection,
+      );
+      return { commandId: commandIds[0], commandIds };
     });
   }
 

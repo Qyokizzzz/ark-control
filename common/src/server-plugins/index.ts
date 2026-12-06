@@ -286,12 +286,17 @@ export type PluginPackageTarget = z.infer<typeof pluginPackageTargetSchema>;
 
 export const pluginUninstallPlanSchema = pluginPackageTargetSchema;
 export type PluginUninstallPlan = PluginPackageTarget;
-export const pluginUninstallSchema = z.object({
+const pluginUninstallTargetSchema = z.object({
   scopeId: installTargetSchema.shape.scopeId,
   mapId: z.uuid(),
-  pluginId: pluginKeySchema,
   idempotencyKey: z.uuid(),
 });
+export const pluginUninstallSchema = z.union([
+  pluginUninstallTargetSchema.extend({
+    pluginIds: z.array(pluginKeySchema).min(1).max(PLUGIN_REPORT_LIMIT),
+  }),
+  pluginUninstallTargetSchema.extend({ pluginId: pluginKeySchema }),
+]);
 export type PluginUninstallRequest = z.infer<typeof pluginUninstallSchema>;
 
 type PackageWithDependencies = Pick<PluginPackage, 'pluginId' | 'dependencies'>;

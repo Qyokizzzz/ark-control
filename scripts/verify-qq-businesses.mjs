@@ -275,31 +275,99 @@ export async function verifyQqBusinesses({
       dependencies: { 'custom:shop-panel': ['arkapi', 'arkshop'] },
     };
     await fakeMetrics([{ ...report('stopped'), plugins }], features);
+    const endpoint = '/server-plugins/uninstall';
+    await api(
+      endpoint,
+      'POST',
+      {
+        scopeId,
+        mapId: instance.id,
+        pluginIds: ['permissions', 'custom:absent'],
+        idempotencyKey: randomUUID(),
+      },
+      409,
+    );
     await page.goto(new URL('/instances/plugins' + scopeQuery, page.url()).href);
     await page.getByRole('button', { name: '卸载插件', exact: true }).click();
     const uninstall = page.getByRole('dialog', { name: '卸载地图插件', exact: true });
-    await uninstall.getByRole('combobox', { name: '插件', exact: true }).click();
+    const select = uninstall.getByRole('combobox', { name: '插件', exact: true });
+    const submit = uninstall.getByRole('button', { name: '卸载插件', exact: true });
+    assert.equal(await submit.isDisabled(), true);
+    await select.click();
     await page.getByRole('option', { name: 'Permissions', exact: true }).click();
-    await uninstall.getByText(/以下插件可能无法加载或使用.*ArkShop.*shop-panel/i).waitFor();
-    await uninstall.getByRole('button', { name: '卸载插件', exact: true }).click();
+    await page.getByRole('listbox').waitFor();
+    await page.keyboard.press('Escape');
+    await uninstall
+      .getByText('卸载后，以下插件可能无法加载或使用：ArkShop、shop-panel', { exact: true })
+      .waitFor();
+    await select.click();
+    await page.getByRole('option', { name: 'ArkShop', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await uninstall
+      .getByText('卸载后，以下插件可能无法加载或使用：shop-panel', { exact: true })
+      .waitFor();
+    const submitted = page.waitForResponse((response) => response.url().endsWith(endpoint));
+    await submit.click();
     await uninstall.waitFor({ state: 'hidden' });
-    const queue = await agent('/poll', undefined, features.join(','));
-    const removal = queue.commands.find(({ kind }) => kind === 'uninstall-plugin');
-    assert.equal(removal?.payload.pluginId, 'permissions');
-    await agent('/commands/' + removal.id + '/ack', {
+    const submission = await submitted;
+    assert.equal(submission.status(), 201);
+    const payload = submission.request().postDataJSON();
+    assert.deepEqual(payload.pluginIds, ['arkshop', 'permissions']);
+    const queued = (await submission.json()).data;
+    assert.equal(queued.commandIds.length, 2);
+    assert.deepEqual(
+      await api(endpoint, 'POST', { ...payload, pluginIds: [...payload.pluginIds].reverse() }, 201),
+      queued,
+    );
+    const pollRemoval = async () => {
+      const { commands } = await agent('/poll', undefined, features.join(','));
+      return commands.find(({ kind }) => kind === 'uninstall-plugin');
+    };
+    const first = await pollRemoval();
+    assert.ok(queued.commandIds.includes(first?.id));
+    assert.equal(await pollRemoval(), undefined);
+    await agent('/commands/' + first.id + '/ack', {
+      status: 'failed',
+      error: '验收用卸载失败',
+    });
+    const second = await pollRemoval();
+    assert.ok(second && second.id !== first.id && queued.commandIds.includes(second.id));
+    const remaining = plugins.installed.filter((id) => id !== second.payload.pluginId);
+    await agent('/commands/' + second.id + '/ack', {
+      status: 'succeeded',
+      progress: '卸载完成',
+      result: { plugins: { ...plugins, installed: remaining } },
+    });
+    const mapStatus = async () =>
+      (await api('/server-plugins')).maps.find((map) => map.id === instance.id);
+    assert.equal((await mapStatus()).task.status, 'failed');
+    assert.deepEqual((await mapStatus()).report.installed, remaining);
+
+    const retry = await api(
+      endpoint,
+      'POST',
+      {
+        scopeId,
+        mapId: instance.id,
+        pluginId: first.payload.pluginId,
+        idempotencyKey: randomUUID(),
+      },
+      201,
+    );
+    const retried = await pollRemoval();
+    assert.equal(retried?.id, retry.commandId);
+    await agent('/commands/' + retried.id + '/ack', {
       status: 'succeeded',
       progress: '卸载完成',
       result: {
-        plugins: { ...plugins, installed: plugins.installed.filter((id) => id !== 'permissions') },
+        plugins: {
+          ...plugins,
+          installed: remaining.filter((id) => id !== retried.payload.pluginId),
+        },
       },
     });
-    const { maps } = await api('/server-plugins');
-    assert.deepEqual(maps.find((map) => map.id === instance.id).report.installed, [
-      'arkapi',
-      'arkshop',
-      'custom:shop-panel',
-    ]);
-    await page.getByText(/缺少前置插件.*Permissions/).waitFor();
-    passed('卸载前置插件显示直接和间接依赖警告，任务仍可提交，其他插件保留');
+    assert.deepEqual((await mapStatus()).report.installed, ['arkapi', 'custom:shop-panel']);
+    await page.getByText(/缺少前置插件.*ArkShop/).waitFor();
+    passed('可多选卸载地图插件，依赖警告只列保留的插件，任务逐个执行并保留失败结果');
   }
 }

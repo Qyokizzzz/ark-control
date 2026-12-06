@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
   Alert,
@@ -7,9 +7,12 @@ import {
   Checkbox,
   Chip,
   Divider,
+  FormControl,
   FormControlLabel,
+  InputLabel,
   LinearProgress,
   MenuItem,
+  Select,
   Stack,
   TextField,
   Typography,
@@ -42,7 +45,6 @@ import {
   ConfirmDialog,
   Empty,
   FormDialog,
-  FormField,
   PageHeading,
   Status,
   Surface,
@@ -331,6 +333,106 @@ function PluginUploadDialog({
   );
 }
 
+function PluginUninstallDialog({
+  map,
+  name,
+  onClose,
+  onSubmitted,
+}: {
+  map: PluginMap;
+  name: (id: PluginKey) => string;
+  onClose: () => void;
+  onSubmitted: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const labelId = useId();
+  const [selection, setSelection] = useState<PluginKey[]>([]);
+  const attempt = useRef({ key: '', fingerprint: '' });
+  const installed = [...new Set(map.report?.installed)];
+  const selected = installed.filter((id) => selection.includes(id));
+  const dependencies = map.report?.dependencies;
+  const affected = new Set(selected.flatMap((id) => pluginDependents(id, installed, dependencies)));
+  const remaining = installed.filter((id) => !selected.includes(id));
+  const warned = remaining.filter((id) => affected.has(id));
+  const unknown =
+    selected.length > 0 && remaining.some((id) => id !== 'arkapi' && !dependencies?.[id]);
+
+  return (
+    <FormDialog
+      title="卸载地图插件"
+      description={t('只卸载「{{map}}」上的插件，原文件和配置会备份在游戏主机。', {
+        map: map.name,
+      })}
+      initial={{}}
+      fields={[{ key: 'plugins', label: '插件' }]}
+      renderField={(_field, _values, _change, sending) => (
+        <Stack spacing={1.5}>
+          <FormControl fullWidth disabled={sending}>
+            <InputLabel id={labelId}>{t('插件')}</InputLabel>
+            <Select
+              multiple
+              labelId={labelId}
+              label={t('插件')}
+              value={selected}
+              onChange={(event) => {
+                const value = event.target.value;
+                setSelection(
+                  typeof value === 'string'
+                    ? installed.filter((id) => value.split(',').includes(id))
+                    : value,
+                );
+              }}
+              renderValue={(values) => values.map(name).join('、')}
+              MenuProps={{ slotProps: { paper: { sx: { maxHeight: 320 } } } }}
+            >
+              {installed.map((id) => (
+                <MenuItem key={id} value={id}>
+                  <Checkbox
+                    size="small"
+                    checked={selected.includes(id)}
+                    tabIndex={-1}
+                    aria-hidden
+                  />
+                  {name(id)}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+          {warned.length > 0 && (
+            <Alert severity="warning">
+              {t('卸载后，以下插件可能无法加载或使用：{{plugins}}', {
+                plugins: warned.map(name).join('、'),
+              })}
+            </Alert>
+          )}
+          {unknown && (
+            <Alert severity="warning">
+              {t('部分插件的依赖清单不可用，请在卸载后核对加载状态。')}
+            </Alert>
+          )}
+        </Stack>
+      )}
+      submitLabel="卸载插件"
+      submitDisabled={!!map.blocked || !map.pluginManagementSupported || !selected.length}
+      onClose={onClose}
+      onSubmit={async () => {
+        const pluginIds = [...selected].sort();
+        const fingerprint = JSON.stringify(pluginIds);
+        if (attempt.current.fingerprint !== fingerprint)
+          attempt.current = { fingerprint, key: createOperationId() };
+        const input: PluginUninstallRequest = {
+          scopeId: map.scopeId,
+          mapId: map.id,
+          pluginIds,
+          idempotencyKey: attempt.current.key,
+        };
+        await request('/server-plugins/uninstall', 'POST', input);
+        await onSubmitted();
+      }}
+    />
+  );
+}
+
 function PluginInstallation({
   data,
   scope,
@@ -350,7 +452,6 @@ function PluginInstallation({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const attempt = useRef({ key: '', fingerprint: '' });
-  const removeAttempt = useRef({ key: '', plugin: '' });
   const maps = data.maps.filter(({ scopeId }) => scope?.id === scopeId);
   const { packages } = data;
   const active = packages.filter((item) => selectedPackages.includes(packageKey(item)));
@@ -397,7 +498,6 @@ function PluginInstallation({
       checked ? current.filter((item) => item !== id) : [...current, id],
     );
   const uninstallMap = maps.find((map) => map.id === uninstalling);
-  const installed = uninstallMap?.report?.installed ?? [];
 
   function choose(item: PackageEntry, checked: boolean) {
     const key = packageKey(item);
@@ -478,74 +578,12 @@ function PluginInstallation({
         />
       )}
       {uninstallMap && (
-        <FormDialog
+        <PluginUninstallDialog
           key={uninstallMap.id}
-          title="卸载地图插件"
-          description={t('只卸载「{{map}}」上的插件，原文件和配置会备份在游戏主机。', {
-            map: uninstallMap.name,
-          })}
-          initial={{ pluginId: '' }}
-          fields={[
-            {
-              key: 'pluginId',
-              label: '插件',
-              kind: 'select',
-              required: true,
-              options: installed.map((id) => ({
-                value: id,
-                label: nameInBranch(id, uninstallMap.branch),
-              })),
-            },
-          ]}
-          renderField={(field, values, change, sending) => {
-            const selectedId = installed.find((id) => id === values.pluginId);
-            const dependencies = uninstallMap.report?.dependencies;
-            const affected = selectedId
-              ? pluginDependents(selectedId, installed, dependencies)
-              : [];
-            const unknown =
-              selectedId &&
-              installed.some((id) => id !== 'arkapi' && id !== selectedId && !dependencies?.[id]);
-            return (
-              <Stack spacing={1.5}>
-                <FormField
-                  field={field}
-                  value={values[field.key]}
-                  disabled={sending}
-                  onChange={(value) => change({ [field.key]: value })}
-                />
-                {affected.length > 0 && (
-                  <Alert severity="warning">
-                    {t('卸载后，以下插件可能无法加载或使用：{{plugins}}', {
-                      plugins: affected
-                        .map((id) => nameInBranch(id, uninstallMap.branch))
-                        .join('、'),
-                    })}
-                  </Alert>
-                )}
-                {unknown && (
-                  <Alert severity="warning">
-                    {t('部分插件的依赖清单不可用，请在卸载后核对加载状态。')}
-                  </Alert>
-                )}
-              </Stack>
-            );
-          }}
-          submitLabel="卸载插件"
-          submitDisabled={!!uninstallMap.blocked || !installed.length}
+          map={uninstallMap}
+          name={(id) => nameInBranch(id, uninstallMap.branch)}
           onClose={() => setUninstalling(undefined)}
-          onSubmit={async (values) => {
-            const pluginId = installed.find((id) => id === values.pluginId);
-            if (!pluginId) throw new Error(t('请选择要卸载的插件。'));
-            if (removeAttempt.current.plugin !== pluginId)
-              removeAttempt.current = { plugin: pluginId, key: createOperationId() };
-            const input: PluginUninstallRequest = {
-              scopeId: uninstallMap.scopeId,
-              mapId: uninstallMap.id,
-              pluginId,
-              idempotencyKey: removeAttempt.current.key,
-            };
-            await request('/server-plugins/uninstall', 'POST', input);
+          onSubmitted={async () => {
             setError('');
             setNotice(t('已提交「{{map}}」的插件卸载任务。', { map: uninstallMap.name }));
             await refresh();
@@ -698,10 +736,7 @@ function PluginInstallation({
                     names={(id) => nameInBranch(id, map.branch)}
                     onToggle={toggleMap}
                     uninstallDisabled={busy || !!map.blocked || !map.pluginManagementSupported}
-                    onUninstall={() => {
-                      removeAttempt.current = { key: '', plugin: '' };
-                      setUninstalling(map.id);
-                    }}
+                    onUninstall={() => setUninstalling(map.id)}
                   />
                 ))}
               </Box>
