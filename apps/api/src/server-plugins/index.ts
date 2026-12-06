@@ -19,6 +19,7 @@ import {
   instanceTarget,
   isHostOnline,
   PLUGIN_ARCHIVE_LIMIT,
+  PLUGIN_REPORT_LIMIT,
   orderPluginPackages,
   playerScope,
   playerScopes,
@@ -47,7 +48,6 @@ import type {
   PluginMap,
   PluginPackage,
   PluginPlan,
-  PluginUninstallRequest,
   ServerPluginId,
   ServerPluginsView,
 } from '@ark-control/common';
@@ -73,6 +73,14 @@ const activeStates = ['queued', 'leased', 'executing', 'cancelling'];
 const builtinName = 'ArkControlShop-Windows-x64.zip';
 const packageKey = (branch: GameBranch, pluginId: PluginKey) => `${branch}:${pluginId}`;
 const archiveAction = 'plugins.install';
+
+const pluginUninstallRequestSchema = z.union([
+  pluginUninstallSchema.omit({ pluginId: true }).extend({
+    pluginIds: z.array(pluginKeySchema).min(1).max(PLUGIN_REPORT_LIMIT),
+  }),
+  pluginUninstallSchema,
+]);
+type PluginUninstallRequest = z.infer<typeof pluginUninstallRequestSchema>;
 
 function uninstallTaskPriority(task: Command) {
   if (task.status === 'queued') return 2;
@@ -622,7 +630,7 @@ export class ServerPluginsController {
   }
 
   @Post('uninstall') uninstall(@Body() body: unknown) {
-    return this.plugins.uninstall(parse(pluginUninstallSchema, body));
+    return this.plugins.uninstall(parse(pluginUninstallRequestSchema, body));
   }
 
   @Post('packages/:branch/:pluginId') upload(

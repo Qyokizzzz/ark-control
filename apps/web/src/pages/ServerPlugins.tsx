@@ -37,7 +37,6 @@ import type {
   PluginInstallRequest,
   PluginKey,
   PluginMap,
-  PluginUninstallRequest,
   ServerPluginsView,
 } from '@ark-control/common';
 import { http, request } from '@/api';
@@ -420,13 +419,12 @@ function PluginUninstallDialog({
         const fingerprint = JSON.stringify(pluginIds);
         if (attempt.current.fingerprint !== fingerprint)
           attempt.current = { fingerprint, key: createOperationId() };
-        const input: PluginUninstallRequest = {
+        await request('/server-plugins/uninstall', 'POST', {
           scopeId: map.scopeId,
           mapId: map.id,
           pluginIds,
           idempotencyKey: attempt.current.key,
-        };
-        await request('/server-plugins/uninstall', 'POST', input);
+        });
         await onSubmitted();
       }}
     />
