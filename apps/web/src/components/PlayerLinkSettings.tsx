@@ -16,11 +16,12 @@ import {
 } from '@mui/material';
 import { Link } from 'react-router';
 import {
+  adminPlayerCommandKinds,
   defaultPlayerCommandAliases,
   defaultPlayerSuicideSettings,
   gamePlayerCommandKinds,
   playerCommandAliasesSchema,
-  playerCommandKinds,
+  ordinaryPlayerCommandKinds,
   playerLinkSettingsSchema,
   playerSuicideMaxPrice,
 } from '@ark-control/common';
@@ -45,15 +46,19 @@ const commandLabels: Record<PlayerCommandKind, string> = {
   welcome: '新手礼包',
   'check-in': '打卡',
   lottery: '抽奖',
-  profile: '查询资料',
+  profile: '我的信息',
   logout: '下线',
-  nickname: '设置昵称',
+  lookup: '查询资料',
   coins: '发放金币',
   vip: '发放 VIP',
   authorize: '授权群管理员',
-  revoke: '撤销群授权',
+  revoke: '撤销权限',
 };
 const gameKinds = new Set<PlayerCommandKind>(gamePlayerCommandKinds);
+const commandSections = [
+  { title: '普通用户指令', kinds: ordinaryPlayerCommandKinds },
+  { title: '管理员指令', kinds: adminPlayerCommandKinds },
+];
 
 function LinkEditor({
   value,
@@ -203,43 +208,53 @@ function LinkEditor({
             QQ」的指令。
           </Typography>
         )}
-        <Box
-          sx={{
-            display: 'grid',
-            gap: 2,
-            gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
-          }}
-        >
-          {playerCommandKinds.map((kind) => {
-            const issue = parsedAliases.error?.issues.find(({ path }) => path[0] === kind);
-            return (
-              <Autocomplete
-                key={kind}
-                multiple
-                freeSolo
-                autoSelect
-                options={[] as string[]}
-                size="small"
-                disabled={!canEdit}
-                value={settings.aliases[kind]}
-                onChange={(_event, aliases) =>
-                  onChange({
-                    ...settings,
-                    aliases: { ...settings.aliases, [kind]: aliases.map((alias) => alias.trim()) },
-                  })
-                }
-                renderInput={(params) => (
-                  <TextField
-                    {...params}
-                    label={`${commandLabels[kind]}（${gameKinds.has(kind) ? '游戏 / QQ' : 'QQ'}）`}
-                    error={Boolean(issue)}
-                    helperText={issue?.message}
+        {commandSections.map(({ title, kinds }) => (
+          <Box key={title} component="section" aria-label={title}>
+            <Typography variant="subtitle2" sx={{ mb: 1 }}>
+              {title}
+            </Typography>
+            <Box
+              sx={{
+                display: 'grid',
+                gap: 2,
+                gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
+              }}
+            >
+              {kinds.map((kind) => {
+                const issue = parsedAliases.error?.issues.find(({ path }) => path[0] === kind);
+                return (
+                  <Autocomplete
+                    key={kind}
+                    multiple
+                    freeSolo
+                    autoSelect
+                    options={[] as string[]}
+                    size="small"
+                    disabled={!canEdit}
+                    value={settings.aliases[kind]}
+                    onChange={(_event, aliases) =>
+                      onChange({
+                        ...settings,
+                        aliases: {
+                          ...settings.aliases,
+                          [kind]: aliases.map((alias) => alias.trim()),
+                        },
+                      })
+                    }
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        label={`${commandLabels[kind]}（${gameKinds.has(kind) ? '游戏 / QQ' : 'QQ'}）`}
+                        error={Boolean(issue)}
+                        helperText={issue?.message}
+                      />
+                    )}
                   />
-                )}
-              />
-            );
-          })}
-        </Box>
+                );
+              })}
+            </Box>
+          </Box>
+        ))}
         <Divider />
         <Typography variant="subtitle1">自杀指令</Typography>
         <FormControlLabel
@@ -345,7 +360,7 @@ function LinkEditor({
                 <TextField
                   {...params}
                   label="授权群管理员"
-                  helperText="可授权已开通群指令的玩家在群里发金币和 VIP。"
+                  helperText="已绑定的玩家可获查询资料、发放金币和 VIP、管理群指令权限。"
                 />
               )}
             />
@@ -524,7 +539,7 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
         <Stack spacing={1}>
           <Typography variant="h4">使用指令</Typography>
           <Typography variant="body2">
-            在 QQ 群 @机器人 发送「{activeAliases.bind[0]} SteamID」，登录 Steam 后即可使用群指令。
+            在 QQ 群 @机器人 发送「{activeAliases.bind[0]} SteamID」即可绑定并使用群指令。
           </Typography>
           <Typography variant="body2">
             游戏内可直接使用{' '}
@@ -533,37 +548,26 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
               .join('、')}
             。游戏与 QQ 群共享领奖记录。
           </Typography>
-          {view.steamBindingPage && (
-            <Typography variant="body2">
-              机器人只回复验证编号时，玩家可以打开{' '}
-              <Button
-                component="a"
-                href={view.steamBindingPage}
-                target="_blank"
-                rel="noreferrer"
-                size="small"
-                sx={{ px: 0.5 }}
-              >
-                Steam 绑定页
-              </Button>{' '}
-              填入编号。服主可把此页面地址放到群公告。
-            </Typography>
-          )}
+          <Typography variant="body2">
+            玩家可在 QQ 内编辑自己的群名片，群管理员也可在 QQ
+            内修改。用户管理提供群名片参考与解除绑定。
+          </Typography>
           <Typography variant="body2">
             掉线后提示仍在游戏中，已绑定玩家可在 QQ 群 @机器人 发送「{activeAliases.logout[0]}
             」断开自己的游戏连接，再重新进服。
           </Typography>
           <Typography variant="body2">
-            群内 @机器人 后可用「{activeAliases.coins[0]} @玩家 金额」和「{activeAliases.vip[0]}{' '}
-            @玩家 vip3 30」。群主可用「{activeAliases.authorize[0]} @玩家」或「
-            {activeAliases.revoke[0]} @玩家」。
+            管理员可在群内 @机器人 后发送「{activeAliases.lookup[0]} @玩家」或填写对方的 SteamID。
+            发放奖励可用「{activeAliases.coins[0]} @玩家 金额」和「{activeAliases.vip[0]} @玩家 vip3
+            30」。 管理权限可用「{activeAliases.authorize[0]} @玩家」和「{activeAliases.revoke[0]}{' '}
+            @玩家」。
           </Typography>
         </Stack>
       </Surface>
       {unlinking && (
         <ConfirmDialog
           title="解除 QQ 绑定"
-          message={`确认解除 ${title(unlinking)} 的绑定并撤销群内发放权限？`}
+          message={`确认解除 ${title(unlinking)} 的绑定并撤销群指令管理员权限？`}
           onClose={() => setUnlinking(null)}
           onConfirm={unlink}
           destructive

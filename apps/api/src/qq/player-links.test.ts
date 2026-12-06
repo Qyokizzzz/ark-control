@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import type { Bot, Instance, NativePlayerCommand } from '@ark-control/common';
+import type { Bot, Instance, NativePlayerCommand, PlayerPresenceEvent } from '@ark-control/common';
 import {
   defaultPlayerCommandAliases,
   playerCommandAliasesSchema,
@@ -24,17 +24,7 @@ vi.mock('@/infrastructure', () => ({
 vi.mock('@/control', () => ({ ControlService: class {} }));
 vi.mock('../management/management.service', () => ({ ManagementService: class {} }));
 vi.mock('../management/dino-grants', () => ({ DinoGrantsService: class {} }));
-vi.mock('@/qq/qq.client', () => ({
-  QqClient: class {},
-  QqFailure: class extends Error {
-    constructor(
-      message: string,
-      readonly outcome: string,
-    ) {
-      super(message);
-    }
-  },
-}));
+vi.mock('@/qq/qq.client', () => ({ QqClient: class {} }));
 vi.mock('@/qq/platform-bot', () => ({
   isPlatformBot: () => false,
   findBot: (_db: unknown, id: string) => ({ id, appId: 'QQ-APP-1', enabled: true }),
@@ -42,11 +32,14 @@ vi.mock('@/qq/platform-bot', () => ({
 vi.mock('@/workspaces/access', () => ({ requireGameAccess: vi.fn() }));
 
 import { drawPlayerPrize, linkedDay, PlayerLinksService } from './player-links';
-import { SteamPlayerBindingService } from './steam-player-binding';
-import { QqFailure } from '@/qq/qq.client';
-
-const instance = { id: randomUUID(), hostId: randomUUID(), clusterId: '' } as Instance;
-const scopeId = 'instance:' + instance.id;
+const instance = {
+  id: randomUUID(),
+  hostId: randomUUID(),
+  clusterId: '测试组',
+  name: '孤岛',
+  status: 'running',
+} as Instance;
+const scopeId = 'cluster:' + instance.clusterId;
 const group = { id: randomUUID(), botId: randomUUID(), openId: 'GROUP-1', name: '测试群' };
 const bot = { id: group.botId, enabled: true } as Bot;
 const steamId = '76561198000000001';
@@ -58,8 +51,9 @@ function fixture() {
   const rows = new Map<string, Record>();
   let written = Promise.resolve();
   const db = {
-    locate: async (kind: string, id: string) => (rows.has(kind + '/' + id) ? workspace.id : null),
     get: async (kind: string, id: string) => rows.get(kind + '/' + id) ?? null,
+    list: async (kind: string) =>
+      [...rows].filter(([key]) => key.startsWith(kind + '/')).map(([, row]) => row),
     put: async (kind: string, value: Record) => {
       rows.set(kind + '/' + value.id, value);
     },
@@ -81,17 +75,18 @@ function fixture() {
   };
   const enqueue = vi.fn().mockResolvedValue([{ id: 'task', status: 'succeeded' }]);
   const reply = vi.fn().mockResolvedValue('sent');
-  const management = { enqueue };
+  const management = {
+    enqueue,
+    playerEconomy: async (data: unknown) => ({ mode: 'arkshop', data }),
+  };
   const enqueueLotteryPrize = vi.fn().mockResolvedValue('grant');
   const control = { audit: vi.fn().mockResolvedValue(undefined) };
-  const bindings = new SteamPlayerBindingService(db as never, control as never);
   const service = new PlayerLinksService(
     db as never,
     management as never,
     control as never,
     { reply } as never,
     { enqueueLotteryPrize } as never,
-    bindings,
   );
   const game = (kind: NativePlayerCommand['kind'], command?: string) =>
     service.gameCommand(instance, {
@@ -108,28 +103,36 @@ function fixture() {
     role?: string,
     id = randomUUID(),
     groupId = group.openId,
+    memberNickname?: string,
   ) =>
     runInWorkspace(workspace.id, () =>
       service.receiveGroup(bot, {
         id,
         content,
         group_openid: groupId,
-        author: { member_openid: member, member_role: role, username: 'QQ昵称' },
+        author: {
+          member_openid: member,
+          member_role: role,
+          member_nickname: memberNickname,
+          username: 'QQ昵称',
+        },
       }),
     );
-  const observe = () =>
-    service.recordPresence(instance, [
+  const observe = (
+    map = instance,
+    gameName = '角色',
+    tribe?: PlayerPresenceEvent['tribe'],
+    at = new Date().toISOString(),
+  ) =>
+    service.recordPresence(map, [
       {
         id: randomUUID(),
         stream: 'presence',
-        at: new Date().toISOString(),
-        player: { steamId, steamName: 'Steam', gameName: '角色' },
+        at,
+        tribe,
+        player: { steamId, steamName: 'Steam', gameName },
       },
     ]);
-  const steamFetch = vi.fn(
-    async () => new Response('ns:http://specs.openid.net/auth/2.0\nis_valid:true\n'),
-  );
-  vi.stubGlobal('fetch', steamFetch);
   return {
     db,
     enqueue,
@@ -138,9 +141,8 @@ function fixture() {
     message,
     control,
     enqueueLotteryPrize,
-    bindings,
+    service,
     observe,
-    steamFetch,
   };
 }
 
@@ -163,126 +165,147 @@ describe('QQ player link and economy', () => {
     await env.db.put('management-tasks', { id: 'task', status: 'succeeded' });
     await env.observe();
   });
-  afterEach(() => vi.unstubAllGlobals());
-
-  async function requestBinding(member = 'MEMBER-1', id = steamId) {
-    await env.message('@机器人 /绑定 ' + id, member);
-    const response = env.reply.mock.calls.at(-1)?.[3] as string;
-    return /验证编号 ([0-9a-f-]{36})/.exec(response)![1]!;
-  }
-
-  async function assertion(state: string, id = steamId) {
-    const { login } = await env.bindings.begin(state);
-    const returnTo = new URL(login).searchParams.get('openid.return_to')!;
-    return {
-      state,
-      'openid.ns': 'http://specs.openid.net/auth/2.0',
-      'openid.op_endpoint': 'https://steamcommunity.com/openid/login',
-      'openid.mode': 'id_res',
-      'openid.return_to': returnTo,
-      'openid.claimed_id': 'http://steamcommunity.com/openid/id/' + id,
-      'openid.identity': 'http://steamcommunity.com/openid/id/' + id,
-      'openid.response_nonce': new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') + 'server-nonce',
-      'openid.assoc_handle': 'steam-assoc',
-      'openid.signed': 'op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle',
-      'openid.sig': 'test-signature',
-    };
-  }
-
   async function link(member = 'MEMBER-1', id = steamId) {
-    const state = await requestBinding(member, id);
-    await env.bindings.complete(state, await assertion(state, id));
-    return state;
+    await env.message('@机器人 /绑定 ' + id, member);
   }
 
-  it('allows game rewards without a link and requires Steam binding for every other group command', async () => {
-    expect(await env.game('bind')).toContain('请在 QQ 群');
+  it('allows game rewards without a link and requires QQ binding for other group commands', async () => {
+    expect(await env.game('bind')).toContain('在 QQ 群');
     expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toBeNull();
-    for (const command of ['/下线', '/新手礼包', '/打卡', '/资料', '/加金币 ' + steamId + ' 500'])
+    for (const command of [
+      '/下线',
+      '/新手礼包',
+      '/打卡',
+      '/我的信息',
+      '/资料',
+      '/加金币 ' + steamId + ' 500',
+    ])
       await env.message(command, 'UNBOUND', 'owner');
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain('/绑定 你的SteamID');
     expect(env.enqueue).not.toHaveBeenCalled();
     expect(await env.game('welcome')).toBe('获得 50000 金币。');
   });
 
-  it('links the QQ sender only after Steam verifies the requested account, and consumes the request', async () => {
-    const state = await requestBinding();
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('/api/qq/steam-binding?state=' + state);
+  it('binds the QQ sender immediately and prevents replacing either side of the link', async () => {
+    await env.message('/绑定 123');
     expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toBeNull();
-    await env.message('/打卡');
-    expect(env.enqueue).not.toHaveBeenCalled();
-    await expect(
-      env.bindings.complete(state, await assertion(state, ownerSteamId)),
-    ).rejects.toMatchObject({
-      code: 'STEAM_ACCOUNT_MISMATCH',
-    });
-    expect(env.steamFetch).not.toHaveBeenCalled();
-    const valid = await assertion(state);
-    await expect(
-      env.bindings.complete(state, { ...valid, 'openid.return_to': 'https://other.example.test/' }),
-    ).rejects.toMatchObject({
-      code: 'STEAM_LOGIN_INVALID',
-    });
-    env.steamFetch.mockImplementationOnce(async () => new Response('is_valid:false\n'));
-    await expect(env.bindings.complete(state, valid)).rejects.toMatchObject({
-      code: 'STEAM_LOGIN_INVALID',
-    });
-    expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toBeNull();
-    await env.bindings.complete(state, valid);
-    const record = await env.db.get('player-links', playerKey(scopeId, steamId));
-    expect(record).toMatchObject({
+    await link();
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('已绑定 SteamID ' + steamId);
+    expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toMatchObject({
       memberOpenId: 'MEMBER-1',
       qqNumber: null,
       nickname: 'QQ昵称',
     });
-    await expect(env.bindings.complete(state, valid)).rejects.toMatchObject({
-      code: 'STEAM_BINDING_EXPIRED',
-    });
-    await env.message('/绑定 ' + steamId, 'OTHER');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('已绑定');
-  });
-
-  it('cannot bind an expired request or a request from a group that has changed', async () => {
-    const state = await requestBinding();
-    const valid = await assertion(state);
-    const pending = (await env.db.get('player-steam-bindings', state))!;
-    await env.db.put('player-steam-bindings', {
-      ...pending,
-      expiresAt: new Date(Date.now() - 1000).toISOString(),
-    });
-    await expect(env.bindings.complete(state, valid)).rejects.toMatchObject({
-      code: 'STEAM_BINDING_EXPIRED',
-    });
-    const next = await requestBinding();
-    const nextValid = await assertion(next);
-    await env.db.put('groups', { ...group, openId: 'CHANGED' });
-    await expect(env.bindings.complete(next, nextValid)).rejects.toMatchObject({
-      code: 'STEAM_BINDING_EXPIRED',
-    });
-    expect(env.steamFetch).not.toHaveBeenCalled();
-  });
-
-  it('replies with a verification number if QQ refuses the binding link', async () => {
-    env.reply.mockRejectedValueOnce(new QqFailure('URL not allowed', 'blocked'));
-    const state = await requestBinding();
-    expect(env.reply).toHaveBeenCalledTimes(2);
-    expect(env.reply.mock.calls[1]?.[3]).toContain(state);
-    expect(env.reply.mock.calls[1]?.[3]).not.toContain('https://');
-    expect(env.reply.mock.calls[1]?.[4]).toBe(2);
-  });
-
-  it('commits only one link when two members request the same SteamID', async () => {
-    const first = await requestBinding();
-    const second = await requestBinding('OTHER');
-    const firstReply = await assertion(first);
-    const secondReply = await assertion(second);
-    const completed = await Promise.allSettled([
-      env.bindings.complete(first, firstReply),
-      env.bindings.complete(second, secondReply),
-    ]);
-    expect(completed.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    expect(await env.db.listBy('player-steam-bindings', 'scopeId', scopeId)).toEqual([]);
+    await link('OTHER');
+    await link('MEMBER-1', ownerSteamId);
     expect(await env.db.listBy('player-links', 'scopeId', scopeId)).toHaveLength(1);
+    await env.message('/打卡');
+    expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({ kind: 'coins', amount: 100, steamId });
+  });
+
+  it('binds only once per SteamID and ignores messages from another group', async () => {
+    await env.message(
+      '/绑定 ' + steamId,
+      'OTHER-GROUP-MEMBER',
+      undefined,
+      randomUUID(),
+      'OTHER-GROUP',
+    );
+    expect(env.reply).not.toHaveBeenCalled();
+    await Promise.all([link(), link('OTHER')]);
+    expect(await env.db.listBy('player-links', 'scopeId', scopeId)).toHaveLength(1);
+    expect(env.reply.mock.calls.map((call) => call[3])).toEqual([
+      '已绑定 SteamID ' + steamId + '，可以使用群内玩家指令。',
+      expect.stringContaining('这个 SteamID 已绑定'),
+    ]);
+  });
+
+  it('keeps self information private and includes all sampled map tribes in administrator lookup', async () => {
+    await link();
+    await link('OWNER', ownerSteamId);
+    const second = { ...instance, id: randomUUID(), name: '焦土' };
+    const elsewhere = { ...instance, id: randomUUID(), clusterId: '另一组', name: '不能泄漏' };
+    for (const map of [second, elsewhere]) await env.db.put('instances', map);
+    const now = Date.now();
+    const at = new Date(now + 100).toISOString();
+    await env.observe(instance, '孤岛角色', { id: 1, name: '云边' }, at);
+    await env.observe(
+      second,
+      '焦土角色',
+      { id: 2, name: '沙海' },
+      new Date(now + 500).toISOString(),
+    );
+    await env.observe(
+      second,
+      '焦土角色',
+      { id: 3, name: '已退出' },
+      new Date(now + 200).toISOString(),
+    );
+    await env.observe(elsewhere, '另组角色', { id: 4, name: '不显示' }, at);
+    await env.db.put('player-presence', {
+      id: instance.id,
+      instanceId: instance.id,
+      sampledAt: at,
+      players: [{ steamId }],
+    });
+    const key = playerKey(scopeId, steamId);
+    const player = (await env.db.get('managed-players', key))!;
+    await env.db.put('managed-players', {
+      ...player,
+      vip: [{ group: 'vip3', expiresAt: null }],
+      vipUpdatedAt: at,
+      balance: 1250,
+      balanceUpdatedAt: at,
+    });
+
+    await env.message('/我的信息 <@OWNER>');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toBe('VIP vip3\n金币余额 1250');
+    expect(await env.game('profile', '/我的信息')).toBe('VIP vip3\n金币余额 1250');
+    await env.message('/查询资料 ' + steamId);
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要管理员权限');
+    await env.message('/查询资料 <@MEMBER-1>', 'OWNER', 'owner');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toBe(
+      [
+        'SteamID ' + steamId,
+        '游戏名称 孤岛角色',
+        '当前地图 孤岛',
+        '各地图部落',
+        '孤岛 · 云边',
+        '焦土 · 沙海',
+        'VIP vip3',
+        '金币余额 1250',
+      ].join('\n'),
+    );
+
+    await env.db.remove('player-presence', instance.id);
+    await env.observe(second, '焦土角色', null, new Date(now + 1000).toISOString());
+    await env.message('/查询资料 ' + steamId, 'OWNER', 'owner');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('下线前地图 焦土');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('焦土 · 无部落');
+  });
+
+  it('refreshes the received QQ group card and revokes the role on management unlink', async () => {
+    await link();
+    await link('OWNER', ownerSteamId);
+    await env.message('/授权 <@MEMBER-1>', 'OWNER', 'owner');
+    await env.message(
+      '改好群名片了',
+      'MEMBER-1',
+      undefined,
+      randomUUID(),
+      group.openId,
+      '新群名片',
+    );
+    expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toMatchObject({
+      nickname: '新群名片',
+    });
+    await env.service.unlink(scopeId, steamId);
+    expect(await env.db.get('player-link-settings', scopeId)).toMatchObject({
+      moderatorSteamIds: [],
+    });
+    await link('OTHER');
+    await env.message('/查询资料 ' + steamId, 'OTHER');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要管理员权限');
   });
 
   it('allows an authorized QQ member to queue a logout for their own character only', async () => {
@@ -455,6 +478,18 @@ describe('QQ player link and economy', () => {
     expect(playerCommandAliasesSchema.parse(before)).toMatchObject({
       lottery: ['/抽奖', '/下线'],
       logout: ['/下线2'],
+    });
+  });
+
+  it('migrates a custom old profile alias to administrator lookup and keeps ordinary info separate', () => {
+    const before: Partial<typeof defaultPlayerCommandAliases> = { ...defaultPlayerCommandAliases };
+    delete before.lookup;
+    expect(
+      playerCommandAliasesSchema.parse({ ...before, profile: ['/info'], nickname: ['/昵称'] }),
+    ).toEqual({
+      ...before,
+      profile: ['/我的信息'],
+      lookup: ['/查询资料', '/info'],
     });
   });
 });

@@ -53,6 +53,15 @@ export class QqPlayerCommandsController {
   }
 }
 
+@Controller('management/players/:steamId/qq-binding')
+export class ManagedPlayerQqBindingController {
+  constructor(@Inject(PlayerLinksService) private readonly links: PlayerLinksService) {}
+
+  @Delete() unlink(@Param('steamId') steam: unknown, @Query('scopeId') scope: unknown) {
+    return this.links.unlink(parse(scopeId, scope), parse(steamIdSchema, steam));
+  }
+}
+
 @Public()
 @UseGuards(AgentGuard)
 @Controller('agent/qq-commands')

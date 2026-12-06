@@ -43,6 +43,15 @@ export async function verifyQqBusinesses({
   await dialog.waitFor({ state: 'hidden' });
   await card.getByRole('link', { name: commands, exact: true }).click();
   await page.getByRole('heading', { name: commands, exact: true }).waitFor();
+  await page
+    .getByRole('region', { name: '普通用户指令' })
+    .getByLabel('我的信息（游戏 / QQ）', { exact: true })
+    .waitFor();
+  await page
+    .getByRole('region', { name: '管理员指令' })
+    .getByLabel('查询资料（QQ）', { exact: true })
+    .waitFor();
+  assert.equal(await page.getByLabel(/设置昵称/).count(), 0);
   await page.getByRole('combobox', { name: /已接入 QQ 群/ }).click();
   assert.equal(await page.getByRole('option', { name: /客户推送验收群/ }).count(), 0);
   await page.getByRole('option', { name: /默认推送验收群/ }).click();
@@ -166,32 +175,63 @@ export async function verifyQqBusinesses({
   const native = await agent('/qq-commands/batch', event(bind));
   assert.match(native.replies[0]?.text ?? '', /QQ 群.*SteamID/);
   assert.deepEqual(await agent('/player-guard/batch', event(bind)), native);
-  const linked = await api(settings(first) + scopeQuery);
-  assert.deepEqual(linked.links, []);
-  assert.equal(new URL(linked.steamBindingPage).pathname, '/api/qq/steam-binding');
-  const landing = await fetch(linked.steamBindingPage);
-  assert.equal(landing.status, 200);
-  assert.match(await landing.text(), /验证编号/);
-  assert.match(await qqPlayerCommand('/打卡'), /绑定 你的SteamID/);
-  const bindingReply = await qqPlayerCommand('/绑定 ' + base.player.steamId);
-  const bindingUrl = new URL(bindingReply.split('\n').at(-1));
-  const confirmation = await fetch(bindingUrl);
-  assert.equal(confirmation.status, 200);
-  const confirmationPage = await confirmation.text();
-  assert.match(confirmationPage, /steamcommunity\.com\/openid\/login/);
-  assert.ok(confirmationPage.includes(base.player.steamId));
-  const unverified = new URL('/api/qq/steam-binding/callback', bindingUrl);
-  unverified.searchParams.set('state', bindingUrl.searchParams.get('state'));
-  unverified.searchParams.set('openid.mode', 'id_res');
-  assert.equal((await fetch(unverified)).status, 400);
   assert.deepEqual((await api(settings(first) + scopeQuery)).links, []);
-  passed('腾讯回调发起 Steam 验证，公开绑定页面与未验证账号权限正常');
+  assert.match(await qqPlayerCommand('/打卡'), /绑定 你的SteamID/);
   const aliasReply = await agent(
     '/qq-commands/batch',
     event({ ...bind, id: randomUUID(), kind: 'lottery', command: '/CJ', qq: undefined }),
   );
   assert.match(aliasReply.replies[0]?.text ?? '', /未中奖/);
   passed('未绑定玩家可在游戏内执行扩展指令，旧游戏内绑定只提示新入口');
+  assert.match(await qqPlayerCommand('/绑定 ' + base.player.steamId), /已绑定 SteamID/);
+  assert.match(
+    await qqPlayerCommand('/绑定 ' + base.player.steamId, 'another-member'),
+    /这个 SteamID 已绑定/,
+  );
+  assert.match(await qqPlayerCommand('/我的信息'), /^VIP .+\n金币余额 .+$/u);
+  assert.match(await qqPlayerCommand('/查询资料 ' + base.player.steamId), /管理员权限/);
+  const adminId = '76561198000000002';
+  assert.match(await qqPlayerCommand('/绑定 ' + adminId, 'admin-member'), /已绑定 SteamID/);
+  const linked = await api(settings(first) + scopeQuery);
+  assert.equal(linked.links.length, 2);
+  assert.equal(linked.links.find((link) => link.steamId === adminId)?.groupAuthorized, true);
+  await api(settings(first), 'PUT', { ...linked.settings, moderatorSteamIds: [adminId] });
+  await agent(
+    '/qq-commands/batch',
+    event({
+      ...base,
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      stream: 'presence',
+      tribe: { id: 123, name: '验收部落' },
+    }),
+  );
+  assert.match(
+    await qqPlayerCommand('/查询资料 ' + base.player.steamId, 'admin-member'),
+    /SteamID.+\n游戏名称 QQ 测试玩家\n下线前地图.+\n各地图部落\n.+ · 验收部落\nVIP .+\n金币余额 .+/u,
+  );
+  passed('签名 QQ 回调直接绑定，普通玩家只查询自己的 VIP 和余额，管理员可查看玩家与部落资料');
+
+  await page.getByRole('link', { name: '用户管理', exact: true }).click();
+  await page.getByText(/群名片参考.*验收部落.*QQ 测试玩家/u).waitFor();
+  await page.getByRole('textbox', { name: '搜索玩家', exact: true }).fill(adminId);
+  await page.getByRole('heading', { name: adminId, exact: true }).waitFor();
+  await page
+    .getByRole('heading', { name: 'QQ 测试玩家', exact: true })
+    .waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '解除 QQ 绑定', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '解除 QQ 绑定', exact: true })
+    .getByRole('button', { name: '确认操作', exact: true })
+    .click();
+  await page.getByText('已解除 QQ 绑定。', { exact: true }).waitFor();
+  const remaining = await api(settings(first) + scopeQuery);
+  assert.deepEqual(
+    remaining.links.map((link) => link.steamId),
+    [base.player.steamId],
+  );
+  assert.deepEqual(remaining.settings.moderatorSteamIds, []);
+  passed('用户管理显示群名片参考，可为未进服的已绑定账号解绑并撤销权限');
   if (fakeMetrics) {
     const startedAt = new Date().toISOString();
     await fakeMetrics([report('running', startedAt)], ['management-v1', 'qq-player-logout-v1']);

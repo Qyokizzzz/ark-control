@@ -31,13 +31,12 @@ import type { Connection } from '@/infrastructure';
 import { ManagementService } from '../management/management.service';
 import type { ManagementAction } from '../management/management.service';
 import { DinoGrantsService } from '../management/dino-grants';
-import { QqClient, QqFailure } from '@/qq/qq.client';
+import { QqClient } from '@/qq/qq.client';
 import { findBot, isPlatformBot } from '@/qq/platform-bot';
 import { registerBotBusiness } from './businesses';
 import { requireGameAccess } from '@/workspaces/access';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
-import { steamBindingPage } from './steam-openid';
-import { SteamPlayerBindingService, steamBindingLifetime } from './steam-player-binding';
+import { mergePlayerMapProfile } from '../management/player-profiles';
 
 const openId = z.string().min(1).max(200);
 const qqEvent = z.object({
@@ -70,7 +69,6 @@ const qqEvent = z.object({
     .nullish(),
 });
 type QqEvent = z.infer<typeof qqEvent>;
-type CommandReply = { text: string; steamBindingId?: string };
 
 const weekdays = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai',
@@ -121,6 +119,16 @@ function eventCommand(text: string) {
   );
 }
 
+function qqNickname(event: QqEvent) {
+  return shortName(
+    event.author.member_nickname ||
+      event.author.nickname ||
+      event.author.nick ||
+      event.author.username ||
+      '',
+  );
+}
+
 @Injectable()
 export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
   private cleanup?: ReturnType<typeof setInterval>;
@@ -130,7 +138,6 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     @Inject(ControlService) private readonly control: ControlService,
     @Inject(QqClient) private readonly client: QqClient,
     @Inject(DinoGrantsService) private readonly grants: DinoGrantsService,
-    @Inject(SteamPlayerBindingService) private readonly steamBindings: SteamPlayerBindingService,
   ) {}
 
   onModuleInit() {
@@ -176,7 +183,6 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
         ...link,
         groupAuthorized: Boolean(memberOpenId),
       })),
-      steamBindingPage: steamBindingPage(),
       groups: visibleGroups.map(({ id, name, groupNumber }) => ({ id, name, groupNumber })),
       canConfigure: owner && (!otherBot || confirmedLinks.length === 0),
     };
@@ -233,7 +239,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
   }
 
   async unlink(scopeId: string, steamId: string, botId?: string) {
-    if (workspaceContext.getStore()?.workspace?.role !== 'owner')
+    if (botId && workspaceContext.getStore()?.workspace?.role !== 'owner')
       throw new BusinessError('WORKSPACE_FORBIDDEN', '只有服主可以解除绑定。', 403);
     return this.db.transaction(async (connection) => {
       await requireGameAccess(this.db, 'players.write', scopeId, connection);
@@ -249,14 +255,6 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
           throw new BusinessError('GROUP_NOT_FOUND', '这名玩家未绑定此机器人的群。', 404);
       }
       await this.db.remove('player-links', id, connection);
-      for (const token of await this.db.listBy(
-        'player-steam-bindings',
-        'steamId',
-        steamId,
-        connection,
-      ))
-        if (token.scopeId === scopeId)
-          await this.db.remove('player-steam-bindings', token.id, connection);
       const previousRevision = settings?.revision ?? 0;
       const revoke = settings?.moderatorSteamIds.includes(steamId) ?? false;
       if (settings && revoke)
@@ -281,31 +279,45 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     identity: PlayerIdentity,
     at: string,
     connection: Connection,
+    tribe?: PlayerPresenceEvent['tribe'],
   ) {
     const scopeId = playerScope(instance);
     const key = playerKey(scopeId, identity.steamId);
     const previous = await this.db.get('managed-players', key, connection);
-    const gameName = shortName(identity.gameName) || previous?.gameName;
+    const observedName = shortName(identity.gameName);
+    const latest = !previous?.lastMapId || previous.lastSeenAt <= at;
+    const gameName =
+      (latest ? observedName || previous?.gameName : previous?.gameName || observedName) ||
+      undefined;
     const steamName = shortName(identity.steamName) || previous?.steamName;
-    const name = gameName || steamName || previous?.name || identity.steamId;
-    if (
-      previous &&
-      Date.parse(previous.lastSeenAt) > Date.parse(at) &&
-      previous.gameName &&
-      previous.steamName
-    )
-      return previous;
+    const name = latest
+      ? gameName || steamName || previous?.name || identity.steamId
+      : previous.name;
+    const base = previous ?? emptyPlayer(scopeId, identity.steamId, name);
     const player: ManagedPlayer = {
-      ...(previous ?? emptyPlayer(scopeId, identity.steamId, name)),
+      ...base,
       name,
       gameName,
       steamName,
       names: [
-        ...new Set([...(previous?.names ?? []), name, ...(steamName ? [steamName] : [])]),
+        ...new Set([
+          ...base.names,
+          name,
+          ...(observedName ? [observedName] : []),
+          ...(steamName ? [steamName] : []),
+        ]),
       ].slice(-30),
-      ...(!previous || Date.parse(previous.lastSeenAt) <= Date.parse(at)
-        ? { lastMapId: instance.id, lastSeenAt: at }
+      mapProfiles: mergePlayerMapProfile(base, instance.id, at, {
+        gameName: observedName,
+        tribe: tribe ? { id: String(tribe.id), name: shortName(tribe.name) } : tribe,
+      }),
+      ...(latest && tribe !== undefined
+        ? {
+            tribeId: tribe ? String(tribe.id) : null,
+            tribeName: tribe ? shortName(tribe.name) : null,
+          }
         : {}),
+      ...(latest ? { lastMapId: instance.id, lastSeenAt: at } : {}),
     };
     await this.db.put('managed-players', player, connection);
     return player;
@@ -322,7 +334,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       )
         return;
       for (const event of events)
-        await this.observedPlayer(current, event.player, event.at, connection);
+        await this.observedPlayer(current, event.player, event.at, connection, event.tribe);
     });
   }
 
@@ -351,33 +363,22 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
 
   private async savedReply(
     id: string,
-    execute: (connection: Connection) => Promise<string | CommandReply>,
-  ): Promise<CommandReply> {
+    execute: (connection: Connection) => Promise<string>,
+  ): Promise<string> {
     try {
       return await this.db.transaction(async (connection) => {
         const previous = await this.db.get('player-command-replies', id, connection);
-        if (previous)
-          return previous.privateUntil && Date.parse(previous.privateUntil) <= Date.now()
-            ? { text: '验证编号已过期，请在 QQ 群重新发送绑定指令。' }
-            : previous;
-        const result = await execute(connection);
-        const reply = typeof result === 'string' ? { text: result } : result;
+        if (previous) return previous.privateUntil ? '请在 QQ 群重新发送绑定指令。' : previous.text;
+        const text = await execute(connection);
         await this.db.put(
           'player-command-replies',
-          {
-            id,
-            ...reply,
-            createdAt: new Date().toISOString(),
-            ...(reply.steamBindingId
-              ? { privateUntil: new Date(Date.now() + steamBindingLifetime).toISOString() }
-              : {}),
-          },
+          { id, text, createdAt: new Date().toISOString() },
           connection,
         );
-        return reply;
+        return text;
       });
     } catch (error) {
-      if (error instanceof BusinessError) return { text: error.message };
+      if (error instanceof BusinessError) return error.message;
       throw error;
     }
   }
@@ -388,9 +389,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     if (kind === 'bind') {
       const stored = await this.db.get('player-link-settings', scopeId);
       const alias = stored?.aliases?.bind?.[0] ?? defaultPlayerCommandAliases.bind[0];
-      return `请在 QQ 群 @机器人 发送 ${alias} 你的SteamID，并登录 Steam 完成验证。`;
+      return `在 QQ 群 @机器人 发送 ${alias} ${event.player.steamId}，即可绑定这个 SteamID。`;
     }
-    const reply = await this.savedReply(hash('game', instance.id, event.id), async (connection) => {
+    return this.savedReply(hash('game', instance.id, event.id), async (connection) => {
       const current = await this.db.get('instances', instance.id, connection);
       if (!current || current.hostId !== instance.hostId || playerScope(current) !== scopeId)
         throw fail('QQ_COMMAND_TARGET_CHANGED', '地图归属已变化，请重新发送指令。');
@@ -402,10 +403,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       if (resolvePlayerCommand(settings.aliases, alias) !== kind)
         return `指令已更新，可使用 ${settings.aliases[kind].join(' 或 ')}。`;
       if (kind === 'logout') return this.logout(player, connection, current.id);
-      if (kind === 'profile') return this.profile(player, connection);
+      if (kind === 'profile') return this.economySummary(player, connection);
       return this.reward(settings, player, kind, connection);
     });
-    return reply.text;
   }
 
   private async logout(player: ManagedPlayer, connection: Connection, instanceId?: string) {
@@ -423,7 +423,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     return '已提交下线请求，请稍候再进服。';
   }
 
-  private async profile(observed: ManagedPlayer, connection: Connection) {
+  private async economySummary(observed: ManagedPlayer, connection: Connection) {
     const { mode, data: player } = await this.management.playerEconomy(observed, connection);
     const now = Date.now();
     const knownVip = mode === 'independent' || player.vipUpdatedAt !== null;
@@ -434,28 +434,65 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
           .join('、') || '普通玩家'
       : '待同步';
     const balance = player.balance === null ? '待同步' : player.balance.toString();
-    const age = player.balanceUpdatedAt
-      ? `（更新于 ${economyTime.format(new Date(player.balanceUpdatedAt))}）`
-      : '';
-    const result = `${shortName(player.name)} · VIP ${vip} · 金币 ${balance}${age}`;
+    const result = `VIP ${vip}\n金币余额 ${balance}`;
     const stale = (value: string | null) => !value || now - Date.parse(value) > 120000;
     if (mode === 'independent' || (!stale(player.vipUpdatedAt) && !stale(player.balanceUpdatedAt)))
       return result;
     try {
-      const task = await this.change(
+      await this.change(
         player,
         { kind: 'sync' },
         '玩家联动 · 查询资料',
         hash('profile-sync', player.id, String(Math.floor(now / 120000))),
         connection,
       );
-      return ['queued', 'leased', 'executing'].includes(task.status)
-        ? result + '。正在向游戏服同步，稍后可再次查询。'
-        : result;
     } catch (error) {
-      if (error instanceof BusinessError && error.code === 'RUNNING_REQUIRED') return result;
-      throw error;
+      if (!(error instanceof BusinessError)) throw error;
     }
+    return result;
+  }
+
+  private async playerDetails(player: ManagedPlayer, connection: Connection) {
+    const now = Date.now();
+    const maps = (await this.db.list('instances', connection)).filter(
+      (instance) => playerScope(instance) === player.scopeId,
+    );
+    const running = maps.filter((map) => map.status === 'running');
+    const samples = await Promise.all(
+      running.map((map) => this.db.get('player-presence', map.id, connection)),
+    );
+    const online = running
+      .flatMap((map, index) => {
+        const sample = samples[index];
+        if (
+          !sample ||
+          Math.abs(now - Date.parse(sample.sampledAt)) >= 60000 ||
+          (map.startedAt && sample.sampledAt < map.startedAt) ||
+          !sample.players.some((entry) => entry.steamId === player.steamId)
+        )
+          return [];
+        return [{ map, sampledAt: sample.sampledAt }];
+      })
+      .sort((a, b) => b.sampledAt.localeCompare(a.sampledAt))[0]?.map;
+    const last = maps.find((map) => map.id === player.lastMapId);
+    const location = online ?? last;
+    const gameName =
+      (location && player.mapProfiles?.[location.id]?.gameName?.value) ?? player.gameName;
+    const tribes = maps.flatMap((map) => {
+      const tribe = player.mapProfiles?.[map.id]?.tribe;
+      if (tribe)
+        return [
+          `${shortName(map.name)} · ${tribe.value ? shortName(tribe.value.name) || tribe.value.id : '无部落'}`,
+        ];
+      return [];
+    });
+    return [
+      `SteamID ${player.steamId}`,
+      `游戏名称 ${shortName(gameName ?? '') || '待采集'}`,
+      `${online ? '当前地图' : '下线前地图'} ${location ? shortName(location.name) : '待采集'}`,
+      `各地图部落${tribes.length ? `\n${tribes.join('\n')}` : ' 待采集'}`,
+      await this.economySummary(player, connection),
+    ].join('\n');
   }
 
   private async reward(
@@ -639,7 +676,8 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     }
     const match = eventCommand(event.content);
     const command = match?.[1];
-    if (!command) return;
+    const nickname = qqNickname(event);
+    if (!command && !nickname) return;
     const workspaceId = isPlatformBot(bot.id)
       ? await this.db.locateQqGroupWorkspace(bot.id, event.group_openid)
       : workspaceContext.getStore()?.workspaceId;
@@ -654,39 +692,49 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       const groupAliases = playerCommandAliasesSchema.parse(
         configured.aliases ?? defaultPlayerCommandAliases,
       );
-      if (!resolvePlayerCommand(groupAliases, command)) return;
+      if (!command || !resolvePlayerCommand(groupAliases, command)) {
+        if (!nickname) return;
+        const links = await this.db.listBy(
+          'player-links',
+          'memberOpenId',
+          event.author.member_openid,
+        );
+        if (
+          links.some(
+            (link) =>
+              link.groupId === group.id &&
+              link.scopeId === configured.scopeId &&
+              link.nickname !== nickname,
+          )
+        )
+          await this.db.transaction((connection) =>
+            this.receiveNickname(group.id, configured.scopeId, event, nickname, connection),
+          );
+        return;
+      }
       const response = await this.savedReply(hash('qq', bot.id, group.id, event.id), (connection) =>
         this.handleQq(group, event, command, match?.[2]?.trim() ?? '', connection),
       );
-      if (response.text)
-        void this.replyGroup(bot, event, response).catch(() => {
+      if (response)
+        void this.client.reply(bot, event.group_openid, event.id, response).catch(() => {
           console.warn('QQ 玩家指令回复失败', group.id);
         });
     });
   }
 
-  private async replyGroup(bot: Bot, event: QqEvent, reply: CommandReply) {
-    if (reply.steamBindingId) {
-      try {
-        await this.client.reply(
-          bot,
-          event.group_openid,
-          event.id,
-          `${reply.text}\n${steamBindingPage(reply.steamBindingId)}`,
-        );
-        return;
-      } catch (error) {
-        // The platform can reject domains outside the bot's message URL allowlist.
-        if (!(error instanceof QqFailure) || error.outcome !== 'blocked') throw error;
-      }
-    }
-    await this.client.reply(
-      bot,
-      event.group_openid,
-      event.id,
-      reply.text,
-      reply.steamBindingId ? 2 : 1,
-    );
+  private async receiveNickname(
+    groupId: string,
+    scopeId: string,
+    event: QqEvent,
+    nickname: string,
+    connection: Connection,
+  ) {
+    const [actor] = (
+      await this.db.listBy('player-links', 'memberOpenId', event.author.member_openid, connection)
+    ).filter((link) => link.groupId === groupId && link.scopeId === scopeId);
+    if (actor && nickname && actor.nickname !== nickname)
+      await this.db.put('player-links', { ...actor, nickname }, connection);
+    return actor;
   }
 
   private async handleQq(
@@ -703,51 +751,77 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const settings = playerLinkSettingsSchema.parse(stored);
     const command = resolvePlayerCommand(settings.aliases, alias);
     if (!command) return '';
-    const links = (
-      await this.db.listBy('player-links', 'scopeId', settings.scopeId, connection)
-    ).filter((link) => link.groupId === group.id && link.memberOpenId);
-    const actor = links.find((link) => link.memberOpenId === event.author.member_openid);
-    const nickname = shortName(
-      event.author.member_nickname ||
-        event.author.nickname ||
-        event.author.nick ||
-        event.author.username ||
-        '',
+    const nickname = qqNickname(event);
+    const actor = await this.receiveNickname(
+      group.id,
+      settings.scopeId,
+      event,
+      nickname,
+      connection,
     );
-    const authorizeHint = `请在本群 @机器人 发送 ${settings.aliases.bind[0]} 你的SteamID，并登录 Steam 完成验证。`;
+    const authorizeHint = `在本群 @机器人 发送 ${settings.aliases.bind[0]} 你的SteamID 即可绑定。`;
     if (command === 'bind') {
-      if (actor) return '此 QQ 已开通该互通组的群指令。换号时请联系服主解除原绑定。';
       const steamId = steamIdSchema.safeParse(args);
       if (!steamId.success) return authorizeHint;
-      const steamBindingId = await this.steamBindings.request(
-        current,
-        settings.scopeId,
-        steamId.data,
-        { memberOpenId: event.author.member_openid, nickname: nickname || null },
+      if (actor)
+        return actor.steamId === steamId.data
+          ? `此 QQ 已绑定 SteamID ${actor.steamId}。`
+          : '此 QQ 已绑定。更换 SteamID 请联系服主在用户管理中解除原绑定。';
+      const id = playerKey(settings.scopeId, steamId.data);
+      if ((await this.db.get('player-links', id, connection))?.memberOpenId)
+        return '这个 SteamID 已绑定。请联系服主在用户管理中解除原绑定。';
+      await this.db.put(
+        'player-links',
+        {
+          id,
+          scopeId: settings.scopeId,
+          groupId: group.id,
+          steamId: steamId.data,
+          qqNumber: null,
+          nickname: nickname || null,
+          memberOpenId: event.author.member_openid,
+          boundAt: new Date().toISOString(),
+        },
         connection,
       );
-      return {
-        text: `请在 10 分钟内登录 Steam 验证 ${steamId.data}。可在服主提供的 Steam 绑定页输入验证编号 ${steamBindingId}。`,
-        steamBindingId,
-      };
+      if (settings.moderatorSteamIds.includes(steamId.data))
+        await this.db.put(
+          'player-link-settings',
+          {
+            ...settings,
+            id: settings.scopeId,
+            revision: settings.revision + 1,
+            moderatorSteamIds: settings.moderatorSteamIds.filter((id) => id !== steamId.data),
+          },
+          connection,
+        );
+      await this.control.audit('绑定玩家 QQ 和 Steam', steamId.data, current.name, connection);
+      return `已绑定 SteamID ${steamId.data}，可以使用群内玩家指令。`;
     }
     if (!actor) return authorizeHint;
-    const owner = event.author.member_role === 'owner';
-    const manager = owner || settings.moderatorSteamIds.includes(actor.steamId);
-    if (nickname && actor.nickname !== nickname)
-      await this.db.put('player-links', { ...actor, nickname }, connection);
-    if (command === 'nickname') {
-      const alias = shortName(args);
-      if (!alias) return `请输入 ${settings.aliases.nickname[0]} 显示名称。`;
-      await this.db.put('player-links', { ...actor, nickname: alias }, connection);
-      return '群联动昵称已更新。';
-    }
     if (command === 'logout') {
       if (args) return `发送 ${settings.aliases.logout[0]} 即可下线自己的角色。`;
       const player = await this.db.get('managed-players', actor.id, connection);
       return player ? this.logout(player, connection) : '还没有同步到你的游戏角色。';
     }
+    if (
+      command === 'profile' ||
+      command === 'welcome' ||
+      command === 'check-in' ||
+      command === 'lottery'
+    ) {
+      const player = await this.db.get('managed-players', actor.id, connection);
+      if (command === 'profile')
+        return player ? this.economySummary(player, connection) : 'VIP 待同步\n金币余额 待同步';
+      if (!player) return '还没有同步到你的游戏角色。';
+      return this.reward(settings, player, command, connection);
+    }
+    if (event.author.member_role !== 'owner' && !settings.moderatorSteamIds.includes(actor.steamId))
+      return '此指令需要管理员权限。';
 
+    const links = (
+      await this.db.listBy('player-links', 'scopeId', settings.scopeId, connection)
+    ).filter((link) => link.groupId === group.id && link.memberOpenId);
     const mentionIds = new Set(
       event.mentions?.map((mention) =>
         typeof mention === 'string'
@@ -761,38 +835,29 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     );
     const tokens = args.split(/\s+/u).filter(Boolean);
     const [first] = tokens;
-    const explicit =
-      first && /^765\d{14}$/.test(first) ? links.find((link) => link.steamId === first) : undefined;
+    const explicitSteamId = steamIdSchema.safeParse(first).data;
+    const explicit = links.find((link) => link.steamId === explicitSteamId);
     const selected =
-      mentioned.length === 1 && (!explicit || explicit.id === mentioned[0]!.id)
+      mentioned.length === 1 && (!explicitSteamId || explicitSteamId === mentioned[0]!.steamId)
         ? mentioned[0]
         : mentioned.length === 0
           ? explicit
           : undefined;
 
-    if (
-      command === 'profile' ||
-      command === 'welcome' ||
-      command === 'check-in' ||
-      command === 'lottery'
-    ) {
-      const target =
-        command === 'profile' && (args || mentioned.length)
-          ? manager
-            ? selected
-            : undefined
-          : actor;
-      if (!target) return '请查询自己的资料，或由有权限的管理员指定玩家。';
-      const player = await this.db.get('managed-players', target.id, connection);
-      if (!player) return '还没有同步到这名玩家的角色信息。';
-      return command === 'profile'
-        ? this.profile(player, connection)
-        : this.reward(settings, player, command, connection);
+    if (command === 'lookup') {
+      const steamId = selected?.steamId ?? (!mentioned.length ? explicitSteamId : undefined);
+      if (!steamId)
+        return `用法 ${settings.aliases.lookup[0]} @玩家 或 ${settings.aliases.lookup[0]} SteamID。`;
+      const player = await this.db.get(
+        'managed-players',
+        playerKey(settings.scopeId, steamId),
+        connection,
+      );
+      if (!player) return '该玩家资料暂未同步。';
+      return this.playerDetails(player, connection);
     }
-    if (!manager) return '此指令需要群主权限或群主授权。';
     if (!selected) return '请 @ 一名在本群绑定的玩家。若 QQ 未传递 @ 信息，可用该玩家的 SteamID。';
     if (command === 'authorize' || command === 'revoke') {
-      if (!owner) return '只能由 QQ 回调中已确认的群主授权或撤权。';
       const moderators = new Set(settings.moderatorSteamIds);
       if (command === 'authorize') moderators.add(selected.steamId);
       else moderators.delete(selected.steamId);
@@ -813,7 +878,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
         `${alias} · ${shortName(group.name)}`,
         connection,
       );
-      return command === 'authorize' ? '玩家已获群内发金币和 VIP 权限。' : '已撤销群内发放权限。';
+      return command === 'authorize'
+        ? '已授予此玩家群指令管理员权限。'
+        : '已撤销此玩家的群指令管理员权限。';
     }
 
     const target = await this.db.get('managed-players', selected.id, connection);

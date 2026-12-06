@@ -47,6 +47,7 @@ import { workspaceContext } from '@/workspaces/context';
 import { IndependentShopService } from './independent-shop.service';
 import { dinoGrantView, materialGrantView } from './dino-grants';
 import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './arkshop-players';
+import { mergePlayerMapProfile } from './player-profiles';
 
 export interface ManagementAction {
   scopeId: string;
@@ -146,13 +147,12 @@ export class ManagementService {
     const scope = scopes.find(({ id }) => id === scopeId) ?? scopes[0];
     const selected = scope?.id ?? '';
     const target = targets.get(selected);
+    const canWritePlayers = !!target && allowed('players.write', target);
     const canGrantDino = !!target && allowed('players.dino-grant', target);
     const canGrantMaterials = !!target && allowed('players.material-grant', target);
     const playerDetails =
       !!target &&
-      (allowed('players.read', target) ||
-        allowed('players.write', target) ||
-        allowed('players.ban', target));
+      (allowed('players.read', target) || canWritePlayers || allowed('players.ban', target));
     const commerce =
       !!target && (allowed('commerce.read', target) || allowed('commerce.write', target));
     const shopRead = !!target && (allowed('shop.read', target) || allowed('shop.write', target));
@@ -182,22 +182,70 @@ export class ManagementService {
           allowed('branches.read', gameTarget(instance)) ||
           allowed('branches.retry', gameTarget(instance)),
       );
-    const presence = (await this.db.list('player-presence')).filter(
-      (item) =>
-        Date.now() - Date.parse(item.sampledAt) < 60000 &&
-        scopes.find((scope) => scope.id === selected)?.instanceIds.includes(item.instanceId),
+    const running = new Map(
+      instances
+        .filter((map) => playerScope(map) === selected && map.status === 'running')
+        .map((map) => [map.id, map]),
     );
+    const presence = (await this.db.list('player-presence'))
+      .filter((sample) => {
+        const map = running.get(sample.instanceId);
+        return (
+          map &&
+          Math.abs(Date.now() - Date.parse(sample.sampledAt)) < 60000 &&
+          (!map.startedAt || map.startedAt <= sample.sampledAt)
+        );
+      })
+      .sort((a, b) => b.sampledAt.localeCompare(a.sampledAt));
     const bans = playerDetails ? await this.db.listBy('player-bans', 'scopeId', selected) : [];
     const needle = query.trim().toLowerCase();
-    const all = (
+    const [storedPlayers, storedBindings] = await Promise.all([
       playerDetails || commerce || canGrantDino || canGrantMaterials
-        ? await this.db.listBy('managed-players', 'scopeId', selected)
-        : []
-    )
+        ? this.db.listBy('managed-players', 'scopeId', selected)
+        : [],
+      playerDetails ? this.db.listBy('player-links', 'scopeId', selected) : [],
+    ]);
+    const bindings = storedBindings.filter((link) => link.memberOpenId);
+    const groups = new Map(
+      (bindings.length ? await this.db.list('groups') : []).map((group) => [group.id, group.name]),
+    );
+    const bindingByPlayer = new Map(bindings.map((link) => [link.id, link]));
+    const scopedPlayers = new Map(storedPlayers.map((player) => [player.id, player]));
+    for (const link of bindings)
+      if (!scopedPlayers.has(link.id))
+        scopedPlayers.set(link.id, {
+          ...emptyPlayer(selected, link.steamId),
+          firstSeenAt: '',
+          lastSeenAt: '',
+        });
+
+    const all = [...scopedPlayers.values()]
+      .map((item) => {
+        const link = bindingByPlayer.get(item.id);
+        return {
+          ...item,
+          qqBinding: link
+            ? {
+                nickname: link.nickname,
+                boundAt: link.boundAt,
+                groupName: groups.get(link.groupId) ?? null,
+                canUnlink: canWritePlayers,
+              }
+            : undefined,
+        };
+      })
       .map((item) => ({
         ...item,
         ...(!playerDetails
-          ? { names: [], tribeId: null, tribeName: null, addresses: [], devices: [], note: '' }
+          ? {
+              names: [],
+              tribeId: null,
+              tribeName: null,
+              mapProfiles: undefined,
+              addresses: [],
+              devices: [],
+              note: '',
+            }
           : {}),
         ...(!commerce
           ? {
@@ -221,6 +269,7 @@ export class ManagementService {
               item.steamId,
               item.note,
               item.tribeName ?? '',
+              item.qqBinding?.nickname ?? '',
               ...item.names,
               ...item.addresses.map((address) => address.address),
               ...item.devices.map((device) => device.id),
@@ -1209,12 +1258,17 @@ export class ManagementService {
           sample.players.some((player) => player.balance !== undefined) &&
           (await this.independent.mode(scopeId, connection)) === 'arkshop';
         for (const observed of sample.players) {
-          const player =
-            (await this.db.get(
-              'managed-players',
-              playerKey(scopeId, observed.steamId),
-              connection,
-            )) ?? emptyPlayer(scopeId, observed.steamId, observed.name);
+          const previous = await this.db.get(
+            'managed-players',
+            playerKey(scopeId, observed.steamId),
+            connection,
+          );
+          const player = previous ?? emptyPlayer(scopeId, observed.steamId, observed.name);
+          const latest = !previous?.lastMapId || player.lastSeenAt <= sample.sampledAt;
+          const tribe =
+            observed.tribeId || observed.tribeName
+              ? { id: observed.tribeId ?? '', name: observed.tribeName ?? '' }
+              : undefined;
           const gap = Math.max(
             0,
             (Date.parse(sample.sampledAt) - Date.parse(player.lastSeenAt)) / 1000,
@@ -1230,11 +1284,14 @@ export class ManagementService {
               name: player.gameName || observed.name,
               steamName: player.steamName || (sample.source === 'rcon' ? observed.name : undefined),
               names: [...new Set([...player.names, observed.name])].slice(-30),
-              lastSeenAt: sample.sampledAt,
-              lastMapId: instance.id,
+              ...(latest ? { lastSeenAt: sample.sampledAt, lastMapId: instance.id } : {}),
               onlineSeconds: player.onlineSeconds + seconds,
-              tribeId: observed.tribeId ?? player.tribeId,
-              tribeName: observed.tribeName ?? player.tribeName,
+              tribeId: latest ? (observed.tribeId ?? player.tribeId) : player.tribeId,
+              tribeName: latest ? (observed.tribeName ?? player.tribeName) : player.tribeName,
+              mapProfiles: mergePlayerMapProfile(player, instance.id, sample.sampledAt, {
+                gameName: sample.source === 'bridge' ? observed.name : undefined,
+                tribe,
+              }),
               ...(storeBalances &&
               observed.balance !== undefined &&
               (!player.balanceUpdatedAt ||

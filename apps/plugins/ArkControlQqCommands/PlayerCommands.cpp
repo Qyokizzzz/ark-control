@@ -19,7 +19,7 @@ constexpr auto chatCallback = L"ArkControlQqCommands.Chat";
 constexpr auto reloadTimer = L"ArkControlQqCommands.Aliases";
 constexpr std::array<std::pair<const char*, const char*>, 5> defaults{{
   {"/新手礼包", "welcome"}, {"/打卡", "check-in"},
-  {"/抽奖", "lottery"}, {"/资料", "profile"}, {"/下线", "logout"},
+  {"/抽奖", "lottery"}, {"/我的信息", "profile"}, {"/下线", "logout"},
 }};
 using Aliases = std::unordered_map<std::string, std::string>;
 Aliases aliases;

@@ -26,6 +26,7 @@ import {
 } from '@ark-control/common';
 import type {
   ManagedPlayer,
+  ManagementState,
   ManagementTask,
   PlayerBan,
   LedgerEntry,
@@ -33,7 +34,15 @@ import type {
 } from '@ark-control/common';
 import { request } from '@/api';
 import { useManagementStore, useUiStore, useWorkspaceStore } from '@/store';
-import { Empty, FormDialog, PageHeading, Surface, formatDate, ManagementScope } from '@/components';
+import {
+  ConfirmDialog,
+  Empty,
+  FormDialog,
+  PageHeading,
+  Surface,
+  formatDate,
+  ManagementScope,
+} from '@/components';
 import type { Field, FormValues } from '@/components';
 import DinoGrantDialog from '@/components/DinoGrantDialog';
 import MaterialGrantDialog from '@/components/MaterialGrantDialog';
@@ -124,6 +133,7 @@ export default function Players() {
   const notify = useUiStore((state) => state.notify);
   const [tab, setTab] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [unlinking, setUnlinking] = useState<ManagementState['players'][number] | null>(null);
   const [dinoTarget, setDinoTarget] = useState<string | null>(null);
   const [materialTarget, setMaterialTarget] = useState<string | null>(null);
   const dinoPlayer = data?.players.find(
@@ -507,6 +517,24 @@ export default function Players() {
           ) : (
             <Stack gap={2}>
               {data.players.map((player) => {
+                const binding = player.qqBinding;
+                const currentMapId = player.onlineMaps[0] ?? player.lastMapId;
+                const currentMap = workspace?.instances.find((map) => map.id === currentMapId);
+                const mapProfile = currentMapId ? player.mapProfiles?.[currentMapId] : undefined;
+                const vip = player.vip.filter(
+                  (entry) => !entry.expiresAt || Date.parse(entry.expiresAt) > Date.now(),
+                );
+                const card =
+                  binding &&
+                  [
+                    vip.map(({ group }) => group).join('、') ||
+                      (player.vipUpdatedAt || independentShop ? '普通玩家' : 'VIP 待同步'),
+                    currentMap?.name,
+                    mapProfile?.tribe?.value?.name ?? (mapProfile?.tribe ? '无部落' : undefined),
+                    mapProfile?.gameName?.value ?? player.gameName,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
                 const grant = latestDinoGrants.get(player.steamId);
                 const materialGrant = latestMaterialGrants.get(player.steamId);
                 const ban = data.bans.find(
@@ -546,6 +574,18 @@ export default function Players() {
                             {t('最近出现')} {formatDate(player.lastSeenAt)} · {t('累计在线')}{' '}
                             {Math.floor(player.onlineSeconds / 60)} {t('分钟')}
                           </Typography>
+                          {binding && (
+                            <Stack spacing={0.25} sx={{ mt: 1, overflowWrap: 'anywhere' }}>
+                              <Typography variant="body2" color="text.secondary">
+                                {[t('已绑定 QQ'), binding.groupName, binding.nickname]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </Typography>
+                              <Typography variant="body2">
+                                {t('群名片参考')} {card}
+                              </Typography>
+                            </Stack>
+                          )}
                         </Box>
                         <Box sx={{ minWidth: 140 }}>
                           <Typography variant="h4">
@@ -561,14 +601,12 @@ export default function Players() {
                         </Box>
                       </Stack>
                       <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 2 }}>
-                        {player.vip
-                          .filter((vip) => !vip.expiresAt || Date.parse(vip.expiresAt) > Date.now())
-                          .map((vip) => (
-                            <Chip
-                              key={vip.group}
-                              label={`${vip.group} · ${vip.expiresAt ? formatDate(vip.expiresAt) : t('永久')}`}
-                            />
-                          ))}
+                        {vip.map((vip) => (
+                          <Chip
+                            key={vip.group}
+                            label={`${vip.group} · ${vip.expiresAt ? formatDate(vip.expiresAt) : t('永久')}`}
+                          />
+                        ))}
                         {player.tribeName && <Chip label={`${t('部落')} · ${player.tribeName}`} />}
                       </Stack>
                       <Typography
@@ -623,6 +661,11 @@ export default function Players() {
                         <Button size="small" onClick={() => action('note', player)}>
                           {t('备注')}
                         </Button>
+                        {binding?.canUnlink && (
+                          <Button size="small" color="error" onClick={() => setUnlinking(player)}>
+                            {t('解除 QQ 绑定')}
+                          </Button>
+                        )}
                         {data.dinoGrants && (
                           <Button
                             size="small"
@@ -884,6 +927,22 @@ export default function Players() {
           onClose={close}
           onSubmit={save}
           submitLabel="提交"
+        />
+      )}
+      {unlinking && (
+        <ConfirmDialog
+          title="解除 QQ 绑定"
+          message={`确认解除 ${unlinking.name} · ${unlinking.steamId} 的 QQ 绑定和群指令管理员权限？`}
+          destructive
+          onClose={() => setUnlinking(null)}
+          onConfirm={async () => {
+            await request(
+              `/management/players/${unlinking.steamId}/qq-binding?scopeId=${encodeURIComponent(unlinking.scopeId)}`,
+              'DELETE',
+            );
+            await load();
+            notify(t('已解除 QQ 绑定。'));
+          }}
         />
       )}
     </>

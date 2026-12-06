@@ -20,14 +20,11 @@ export const gamePlayerCommandKinds = [
   'profile',
   'logout',
 ] as const;
+export const ordinaryPlayerCommandKinds = ['bind', ...gamePlayerCommandKinds] as const;
+export const adminPlayerCommandKinds = ['lookup', 'coins', 'vip', 'authorize', 'revoke'] as const;
 export const playerCommandKinds = [
-  'bind',
-  ...gamePlayerCommandKinds,
-  'nickname',
-  'coins',
-  'vip',
-  'authorize',
-  'revoke',
+  ...ordinaryPlayerCommandKinds,
+  ...adminPlayerCommandKinds,
 ] as const;
 export type PlayerCommandKind = (typeof playerCommandKinds)[number];
 export type GamePlayerCommandKind = (typeof gamePlayerCommandKinds)[number];
@@ -37,13 +34,13 @@ export const defaultPlayerCommandAliases: PlayerCommandAliases = {
   welcome: ['/新手礼包'],
   'check-in': ['/打卡'],
   lottery: ['/抽奖'],
-  profile: ['/资料'],
+  profile: ['/我的信息'],
   logout: ['/下线'],
-  nickname: ['/昵称'],
+  lookup: ['/查询资料', '/资料'],
   coins: ['/加金币'],
   vip: ['/加VIP'],
   authorize: ['/授权'],
-  revoke: ['/撤销授权'],
+  revoke: ['/撤销权限', '/撤销授权'],
 };
 
 export const normalizePlayerCommand = (command: string) =>
@@ -99,10 +96,10 @@ const aliasMapSchema = z
       }
   });
 export const playerCommandAliasesSchema = z.preprocess((value) => {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || 'logout' in value)
-    return value;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const { nickname: obsoleteNickname, ...aliases } = value as Record<string, unknown>;
   const used = new Set(
-    Object.values(value).flatMap((aliases: unknown) =>
+    Object.values(aliases).flatMap((aliases: unknown) =>
       Array.isArray(aliases)
         ? aliases
             .filter((alias): alias is string => typeof alias === 'string')
@@ -110,9 +107,21 @@ export const playerCommandAliasesSchema = z.preprocess((value) => {
         : [],
     ),
   );
-  let command = '/下线';
-  for (let suffix = 2; used.has(command); suffix++) command = `/下线${suffix}`;
-  return { ...value, logout: [command] };
+  const nextAlias = (prefix: string) => {
+    let command = prefix;
+    for (let suffix = 2; used.has(command); suffix++) command = `${prefix}${suffix}`;
+    used.add(command);
+    return command;
+  };
+  if (!('lookup' in aliases) && obsoleteNickname !== undefined && Array.isArray(aliases.profile)) {
+    const own = aliases.profile.filter((alias) => alias === '/我的信息');
+    const lookup = aliases.profile.filter((alias) => alias !== '/我的信息');
+    aliases.profile = own.length ? own : [nextAlias('/我的信息')];
+    if (lookup.length < 8 && !used.has('/查询资料')) lookup.unshift(nextAlias('/查询资料'));
+    aliases.lookup = lookup.length ? lookup : [nextAlias('/查询资料')];
+  }
+  if (!('logout' in aliases)) aliases.logout = [nextAlias('/下线')];
+  return aliases;
 }, aliasMapSchema);
 
 export const nativePlayerCommandSchema = playerEventSchema.extend({
@@ -123,6 +132,10 @@ export const nativePlayerCommandSchema = playerEventSchema.extend({
 });
 export const playerPresenceEventSchema = playerEventSchema.extend({
   stream: z.literal('presence'),
+  tribe: z
+    .object({ id: z.number().int().positive(), name: z.string().max(120) })
+    .nullable()
+    .optional(),
 });
 export const qqPlayerEventSchema = z.union([nativePlayerCommandSchema, playerPresenceEventSchema]);
 export const qqPlayerBatchSchema = z.object({
@@ -242,12 +255,17 @@ export interface PlayerLink {
   boundAt: string;
 }
 export type PlayerLinkSummary = Omit<PlayerLink, 'memberOpenId'> & { groupAuthorized: boolean };
+export interface ManagedPlayerQqBinding {
+  nickname: string | null;
+  boundAt: string;
+  groupName: string | null;
+  canUnlink: boolean;
+}
 export interface PlayerLinkView {
   settings: PlayerLinkSettings | null;
   revision: number;
   otherBot: boolean;
   links: PlayerLinkSummary[];
-  steamBindingPage: string;
   groups: { id: string; name: string; groupNumber: string }[];
   canConfigure: boolean;
 }

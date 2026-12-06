@@ -477,6 +477,10 @@ export interface PlayerPresence {
     balance?: number;
   }[];
 }
+export interface PlayerMapProfile {
+  gameName?: { value: string; observedAt: string };
+  tribe?: { value: { id: string; name: string } | null; observedAt: string };
+}
 export interface ManagedPlayer {
   steamName?: string;
   gameName?: string;
@@ -493,6 +497,7 @@ export interface ManagedPlayer {
   onlineSeconds: number;
   tribeId: string | null;
   tribeName: string | null;
+  mapProfiles?: Record<string, PlayerMapProfile>;
   addresses: { address: string; source: 'game' | 'client'; seenAt: string }[];
   devices: { id: string; source: 'client'; seenAt: string }[];
   note: string;
@@ -599,7 +604,7 @@ export interface ClusterAdminSettings {
 }
 export interface ManagementState {
   scopes: PlayerScope[];
-  players: ManagedPlayer[];
+  players: (ManagedPlayer & { qqBinding?: import('@common/management').ManagedPlayerQqBinding })[];
   dinoGrants?: import('@common/management').DinoGrantView[];
   dinoGrantPluginInstalled?: boolean;
   materialGrants?: import('@common/management').MaterialGrantView[];

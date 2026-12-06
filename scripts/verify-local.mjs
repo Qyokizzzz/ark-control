@@ -618,7 +618,7 @@ try {
   }
   passed('QQ 回调验签、标准 ACK、一次性绑定与群内确认');
   const groupMessagesPath = `/v2/groups/${groups[0].openId}/messages`;
-  async function qqPlayerCommand(content) {
+  async function qqPlayerCommand(content, memberOpenId = 'verification-steam-member') {
     const start = sent.length;
     const timestamp = String(Math.floor(Date.now() / 1000));
     const rawBody = JSON.stringify({
@@ -628,7 +628,7 @@ try {
         id: randomUUID(),
         group_openid: groups[0].openId,
         content: '@机器人 ' + content,
-        author: { member_openid: 'verification-steam-member', username: '测试成员' },
+        author: { member_openid: memberOpenId, member_nickname: '测试群名片' },
       },
     });
     const response = await fetch(`${apiUrl}/api/qq/webhook/${bot1.id}`, {

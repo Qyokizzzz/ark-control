@@ -111,24 +111,11 @@ export interface RecordMap {
   'managed-players': ManagedPlayer;
   'player-links': PlayerLink;
   'player-link-settings': PlayerLinkSettings & { id: string };
-  'player-steam-bindings': {
-    id: string;
-    scopeId: string;
-    groupId: string;
-    groupOpenId: string;
-    botId: string;
-    appId: string;
-    steamId: string;
-    memberOpenId: string;
-    nickname: string | null;
-    expiresAt: string;
-  };
   'player-command-replies': {
     id: string;
     text: string;
     createdAt: string;
     privateUntil?: string;
-    steamBindingId?: string;
   };
   'bot-businesses': { id: string; kinds: import('@ark-control/common').QqBusiness[] };
   'player-reward-claims': {
@@ -364,10 +351,7 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     return rows.map(parseBody<RecordMap[K]>);
   }
   // Public callbacks and Agent tokens use server-generated IDs to locate their tenant.
-  async locate(
-    kind: 'hosts' | 'bots' | 'connection-invites' | 'player-steam-bindings',
-    id: string,
-  ) {
+  async locate(kind: 'hosts' | 'bots' | 'connection-invites', id: string) {
     if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
     await this.ready;
     const [rows] = await this.pool.execute<RowDataPacket[]>(
