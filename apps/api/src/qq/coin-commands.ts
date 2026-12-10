@@ -22,8 +22,11 @@ export function activityReply(task: ManagementTask): PlayerCommandResponse {
 
 const requestKey = (...parts: (string | number)[]) =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-const parseCoins = (input: string) =>
+export const parseCoins = (input: string) =>
   /^\d{1,9}$/.test(input) ? coinActivityAmountSchema.safeParse(Number(input)).data : undefined;
+type CoinRequest =
+  { amount: number } | { shopRewardMultiplier: number } | { coinActivity: CoinActivity };
+const reasons = { double: '金币翻倍', rob: '抢钱', transfer: '玩家转账' } as const;
 
 @Injectable()
 export class QqCoinCommands {
@@ -35,21 +38,21 @@ export class QqCoinCommands {
 
   async submit(
     player: ManagedPlayer,
-    activity: CoinActivity,
+    change: CoinRequest,
     reason: string,
     connection: Connection,
-    options: { claimId?: string; instanceId?: string } = {},
+    options: { claimId?: string; instanceId?: string; idempotencyKey?: string } = {},
   ) {
     const [task] = await this.management.enqueue(
       {
         kind: 'coins',
         scopeId: player.scopeId,
         steamId: player.steamId,
-        coinActivity: activity,
+        ...change,
         coinClaimId: options.claimId,
         instanceId: options.instanceId,
-        replyInGame: Boolean(options.instanceId),
-        idempotencyKey: randomUUID(),
+        replyInGame: 'coinActivity' in change ? Boolean(options.instanceId) : undefined,
+        idempotencyKey: options.idempotencyKey ?? randomUUID(),
         reason,
       },
       connection,
@@ -61,16 +64,14 @@ export class QqCoinCommands {
 
   private async play(
     player: ManagedPlayer,
-    activity: Extract<CoinActivity, { kind: 'double' | 'rob' }>,
+    activity: Extract<CoinActivity, { kind: keyof typeof reasons }>,
     connection: Connection,
     instanceId?: string,
   ): Promise<PlayerCommandResponse> {
-    const id = requestKey(
-      'coin-debounce',
-      player.id,
-      activity.kind,
-      activity.kind === 'double' ? activity.stake : activity.target,
-    );
+    const details: (number | string)[] =
+      activity.kind === 'double' ? [activity.stake] : [activity.target];
+    if (activity.kind === 'transfer') details.push(activity.amount);
+    const id = requestKey('coin-debounce', player.id, activity.kind, ...details);
     const previous = await this.db.get('player-command-replies', id, connection);
     if (previous?.taskId) {
       const task = await this.db.get('management-tasks', previous.taskId, connection);
@@ -81,8 +82,8 @@ export class QqCoinCommands {
     }
     const result = await this.submit(
       player,
-      activity,
-      activity.kind === 'double' ? '金币翻倍' : '抢钱',
+      { coinActivity: activity },
+      reasons[activity.kind],
       connection,
       { instanceId },
     );
@@ -144,6 +145,22 @@ export class QqCoinCommands {
         canFail: rule.successRate < 100,
       },
       connection,
+    );
+  }
+
+  transfer(
+    player: ManagedPlayer,
+    target: Pick<ManagedPlayer, 'steamId' | 'name'>,
+    amount: number,
+    connection: Connection,
+    instanceId?: string,
+  ) {
+    if (target.steamId === player.steamId) return '请选择其他玩家。';
+    return this.play(
+      player,
+      { kind: 'transfer', target: target.steamId, targetName: target.name, amount },
+      connection,
+      instanceId,
     );
   }
 
@@ -217,10 +234,16 @@ export class QqCoinCommands {
               Math.floor((2 * packet.coinsLeft) / packet.sharesLeft),
             ) + 1,
           );
-    const task = await this.submit(player, { kind: 'red-packet', amount }, '系统红包', connection, {
-      claimId: id,
-      instanceId,
-    });
+    const task = await this.submit(
+      player,
+      { coinActivity: { kind: 'red-packet', amount } },
+      '系统红包',
+      connection,
+      {
+        claimId: id,
+        instanceId,
+      },
+    );
     await this.db.put(
       'qq-red-packet-claims',
       {

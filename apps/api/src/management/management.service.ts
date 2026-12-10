@@ -5,7 +5,9 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   DINO_GRANT_PLUGIN,
   QQ_COIN_ACTIVITY_FEATURE,
+  QQ_COIN_TRANSFER_FEATURE,
   coinActivitySchema,
+  coinAdjustmentAmountSchema,
   QQ_SHOP_CHECK_IN_FEATURE,
   QQ_PLAYER_LOGOUT_FEATURE,
   QQ_PLAYER_LOGOUT_TTL_MS,
@@ -81,6 +83,12 @@ const gameActions = workspacePermissions
   .filter(([, , area]) => area === 'game')
   .map(([action]) => action);
 const ledgerKinds = ['sync', 'coins', 'vip-grant', 'vip-revoke'] as const;
+const coinActivityFeature = (activity?: CoinActivity) =>
+  activity?.kind === 'transfer' ? QQ_COIN_TRANSFER_FEATURE : QQ_COIN_ACTIVITY_FEATURE;
+function taskPlayers(task: ManagementTask) {
+  const activity = coinActivitySchema.safeParse(task.payload.coinActivity).data;
+  return [task.steamId, activity && 'target' in activity ? activity.target : null];
+}
 const legacySqliteLoadError = '主机助手无法加载内置 SQLite，本次未扣款。请更新主机助手后重试。';
 function isLegacySqliteCoinLoadFailure(task: ManagementTask, error?: string | null): boolean {
   return (
@@ -500,9 +508,25 @@ export class ManagementService {
         : null;
       if (!['shop-read', 'shop-publish'].includes(input.kind) && !player)
         throw new BusinessError('PLAYER_REQUIRED', '请先添加或同步这名玩家。');
+      const activity =
+        input.kind === 'coins' && input.coinActivity
+          ? coinActivitySchema.parse(input.coinActivity)
+          : undefined;
+      if (activity && 'target' in activity) {
+        if (activity.target === input.steamId)
+          throw new BusinessError('COIN_TARGET_INVALID', '请选择其他玩家。', 409);
+        if (
+          !(await this.db.get(
+            'managed-players',
+            playerKey(input.scopeId, activity.target),
+            connection,
+          ))
+        )
+          throw new BusinessError('COIN_TARGET_INVALID', '目标玩家尚未同步到此互通组。', 409);
+      }
       if (independentMode && ledgerKinds.some((kind) => kind === input.kind)) {
         const task = await this.independent.playerAction(
-          input,
+          { ...input, coinActivity: activity },
           instances[0]!,
           settings,
           connection,
@@ -522,7 +546,6 @@ export class ManagementService {
       }
       const tasks = await this.db.listBy('management-tasks', 'scopeId', input.scopeId, connection);
       const logout = input.kind === 'logout';
-      const activity = input.kind === 'coins' ? input.coinActivity : undefined;
       if (
         logout &&
         tasks.some(
@@ -542,10 +565,7 @@ export class ManagementService {
           (task) =>
             task.kind !== 'logout' &&
             (activeManagement(task) || task.status === 'uncertain') &&
-            ((input.steamId &&
-              (task.steamId === input.steamId ||
-                (coinActivitySchema.safeParse(task.payload.coinActivity).data?.kind === 'rob' &&
-                  (task.payload.coinActivity as { target?: string }).target === input.steamId))) ||
+            ((input.steamId && taskPlayers(task).includes(input.steamId)) ||
               (input.kind === 'shop-publish' && task.kind !== 'shop-read')),
         )
       )
@@ -587,7 +607,7 @@ export class ManagementService {
           );
         if (input.kind === 'coins') {
           if (activity) {
-            payload.coinActivity = coinActivitySchema.parse(activity);
+            payload.coinActivity = activity;
             payload.coinDatabase = links.find((link) => link?.shopDatabase)?.shopDatabase ?? null;
             if (input.coinClaimId) payload.coinClaimId = input.coinClaimId;
             if (input.replyInGame) payload.replyInGame = true;
@@ -595,13 +615,12 @@ export class ManagementService {
             if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 1000000)
               throw new BusinessError('AMOUNT_INVALID', '打卡金币倍率无效。');
             payload.shopRewardMultiplier = multiplier;
-          } else if (
-            !input.amount ||
-            !Number.isSafeInteger(input.amount) ||
-            Math.abs(input.amount) > 100000000
-          )
-            throw new BusinessError('AMOUNT_INVALID', '金币变动必须是非零整数，单次最多一亿。');
-          else payload.amount = input.amount;
+          } else {
+            const amount = coinAdjustmentAmountSchema.safeParse(input.amount);
+            if (!amount.success)
+              throw new BusinessError('AMOUNT_INVALID', '金币变动必须是非零整数，单次最多一亿。');
+            payload.amount = amount.data;
+          }
         } else {
           const shop = await this.db.get('shop-drafts', input.scopeId, connection);
           const groups = arkShopVipGroups(shop?.config, links, settings?.vipGroups ?? ['VIP']);
@@ -770,7 +789,7 @@ export class ManagementService {
           );
         if (
           activity &&
-          (!isHostOnline(host) || !host?.features?.includes(QQ_COIN_ACTIVITY_FEATURE))
+          (!isHostOnline(host) || !host?.features?.includes(coinActivityFeature(activity)))
         )
           throw new BusinessError(
             'AGENT_UPDATE_REQUIRED',
@@ -1002,6 +1021,7 @@ export class ManagementService {
           .filter((grant) => grant.hostId === hostId && grant.leaseUntil && grant.leaseUntil > now)
           .map(({ instanceId }) => instanceId),
       );
+      let activeCoinTasks: ManagementTask[] | undefined;
       for (const task of all
         .filter((item) => item.status === 'queued')
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
@@ -1038,8 +1058,23 @@ export class ManagementService {
         }
         if (!['shop-read', 'shop-publish'].includes(task.kind) && instance.status !== 'running')
           continue;
-        if (task.payload.coinActivity && !host.features?.includes(QQ_COIN_ACTIVITY_FEATURE))
-          continue;
+        if (task.kind === 'coins') {
+          const activity = coinActivitySchema.safeParse(task.payload.coinActivity).data;
+          if (task.payload.coinActivity && !host.features?.includes(coinActivityFeature(activity)))
+            continue;
+          activeCoinTasks ??= (
+            await this.db.inStates('management-tasks', ['leased', 'executing'], connection)
+          ).filter((entry) => entry.kind === 'coins' && entry.leaseUntil && entry.leaseUntil > now);
+          const players = taskPlayers(task);
+          if (
+            activeCoinTasks.some(
+              (entry) =>
+                entry.scopeId === task.scopeId &&
+                taskPlayers(entry).some((steamId) => steamId && players.includes(steamId)),
+            )
+          )
+            continue;
+        }
         if (
           task.payload.shopRewardMultiplier !== undefined &&
           !host.features?.includes(QQ_SHOP_CHECK_IN_FEATURE)
@@ -1255,7 +1290,7 @@ export class ManagementService {
     if (!activity || !task.steamId || !['succeeded', 'failed', 'cancelled'].includes(task.status))
       return;
     const succeeded = task.status === 'succeeded';
-    if (succeeded && activity.kind === 'rob' && typeof task.result?.targetBalance === 'number') {
+    if (succeeded && 'target' in activity && typeof task.result?.targetBalance === 'number') {
       const target = await this.db.get(
         'managed-players',
         playerKey(task.scopeId, activity.target),

@@ -7,9 +7,10 @@ import {
   defaultShopMode,
   emptyPlayer,
   independentShopFeature,
+  maxCoinBalance,
   playerKey,
   playerScope,
-  settleCoinActivity,
+  settleCoinChange,
   shopReceiptGraceMs,
   shopRequestLifetimeMs,
 } from '@ark-control/common';
@@ -17,7 +18,7 @@ import type {
   ChatShopReceipt,
   ChatShopReply,
   ChatShopRequest,
-  CoinActivitySettlement,
+  CoinSettlement,
   IndependentProduct,
   IndependentWallet,
   Instance,
@@ -158,18 +159,31 @@ export class IndependentShopService {
     const before = wallet.balance;
     const now = Date.now();
     const activity = input.kind === 'coins' ? input.coinActivity : undefined;
-    let settlement: CoinActivitySettlement | undefined;
-    if (activity) {
+    let settlement: CoinSettlement | undefined;
+    if (input.kind === 'coins') {
+      const change = activity ?? { kind: 'adjust', amount: input.amount ?? 0 };
       const target =
-        activity.kind === 'rob'
-          ? await this.wallet(input.scopeId, activity.target, connection)
-          : null;
+        'target' in change ? await this.wallet(input.scopeId, change.target, connection) : null;
       try {
         if (target?.id === wallet.id) throw new CoinActivityRejected('请选择其他玩家。');
-        settlement = settleCoinActivity(activity, before, target?.balance);
+        settlement = settleCoinChange(
+          change,
+          before,
+          target?.balance,
+          activity ? maxCoinBalance : Number.MAX_SAFE_INTEGER,
+        );
+        if (
+          !Number.isSafeInteger(settlement.balance + wallet.reserved) ||
+          !Number.isSafeInteger((settlement.targetBalance ?? 0) + (target?.reserved ?? 0))
+        )
+          throw new CoinActivityRejected('金币余额超出支持范围。');
       } catch (error) {
         if (error instanceof CoinActivityRejected)
-          throw new BusinessError('COIN_ACTIVITY_REJECTED', error.message, 409);
+          throw new BusinessError(
+            activity ? 'COIN_ACTIVITY_REJECTED' : 'AMOUNT_INVALID',
+            error.message,
+            409,
+          );
         throw error;
       }
       wallet.balance = settlement.balance;
@@ -179,13 +193,6 @@ export class IndependentShopService {
           { ...target, balance: settlement.targetBalance, updatedAt: nowIso() },
           connection,
         );
-    } else if (input.kind === 'coins') {
-      const amount = input.amount ?? 0;
-      if (!Number.isSafeInteger(amount) || !amount || Math.abs(amount) > 100_000_000)
-        throw new BusinessError('AMOUNT_INVALID', '金币变动必须是非零整数，单次最多一亿。');
-      if (before + amount < 0 || !Number.isSafeInteger(before + wallet.reserved + amount))
-        throw new BusinessError('AMOUNT_INVALID', '金币余额不足或超出支持范围。');
-      wallet.balance += amount;
     }
     if (input.kind === 'vip-grant' || input.kind === 'vip-revoke') {
       if (!input.group || !(settings?.vipGroups ?? ['VIP']).includes(input.group))

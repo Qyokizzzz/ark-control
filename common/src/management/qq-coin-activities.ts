@@ -2,9 +2,17 @@ import { z } from 'zod';
 import { steamIdSchema } from './player-events';
 
 export const QQ_COIN_ACTIVITY_FEATURE = 'qq-coin-activity-v1';
+export const QQ_COIN_TRANSFER_FEATURE = 'qq-coin-transfer-v1';
 export const maxCoinBalance = 2_147_483_647;
-const nonnegativeCoins = z.number().int().min(0).max(100_000_000);
+export const maxCoinChange = 100_000_000;
+const nonnegativeCoins = z.number().int().min(0).max(maxCoinChange);
 export const coinActivityAmountSchema = nonnegativeCoins.min(1);
+export const coinAdjustmentAmountSchema = z
+  .number()
+  .int()
+  .min(-maxCoinChange)
+  .max(maxCoinChange)
+  .refine((amount) => amount !== 0);
 const decimal = z
   .number()
   .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
@@ -82,76 +90,95 @@ export const coinActivitySchema = z.discriminatedUnion('kind', [
     stake: coinActivityAmountSchema,
     multiplier: multiplier.nullable(),
   }),
+  z.object({
+    kind: z.literal('transfer'),
+    target: steamIdSchema,
+    targetName: z.string().max(80),
+    amount: coinActivityAmountSchema,
+  }),
 ]);
 export type CoinActivity = z.infer<typeof coinActivitySchema>;
+export type CoinChange = CoinActivity | { kind: 'adjust'; amount: number };
 
-export interface CoinActivitySettlement {
+export interface CoinSettlement {
   before: number;
   balance: number;
   amount: number;
   targetBalance?: number;
-  message: string;
+  message?: string;
 }
 
 export class CoinActivityRejected extends Error {}
 
-export function settleCoinActivity(
-  activity: CoinActivity,
+export function settleCoinChange(
+  change: CoinChange,
   before: number,
   targetBefore?: number,
-): CoinActivitySettlement {
+  balanceLimit = maxCoinBalance,
+): CoinSettlement {
   let amount: number;
-  let message: string;
-  let targetBalance: number | undefined;
-  switch (activity.kind) {
+  let message: string | undefined;
+  switch (change.kind) {
+    case 'adjust':
+      if (!coinAdjustmentAmountSchema.safeParse(change.amount).success)
+        throw new CoinActivityRejected('金币变动必须是非零整数，单次最多一亿。');
+      amount = change.amount;
+      break;
     case 'red-packet':
-      amount = activity.amount;
+      amount = change.amount;
       message = '抢到红包，获得 ' + amount + ' 金币。';
       break;
     case 'lottery':
-      if (before < activity.cost) throw new CoinActivityRejected('金币余额不足，未扣费。');
-      amount = activity.reward - activity.cost;
+      if (before < change.cost) throw new CoinActivityRejected('金币余额不足，未扣费。');
+      amount = change.reward - change.cost;
       message =
         '消耗 ' +
-        activity.cost +
+        change.cost +
         ' 金币。' +
-        (activity.prize === '未中奖' ? '本次未中奖。' : '抽中 ' + activity.prize + '。');
+        (change.prize === '未中奖' ? '本次未中奖。' : '抽中 ' + change.prize + '。');
       break;
     case 'rob': {
       if (targetBefore === undefined || targetBefore < 1)
         throw new CoinActivityRejected('目标玩家没有可抢的金币。');
-      if (activity.canFail && before < activity.failureCoins)
+      if (change.canFail && before < change.failureCoins)
         throw new CoinActivityRejected('余额不足以支付失败赔付。');
-      const rate = activity.percent;
+      const rate = change.percent;
       amount =
         rate === null
-          ? -activity.failureCoins
+          ? -change.failureCoins
           : Math.floor((targetBefore * Math.round(rate * 100)) / 10_000);
       if (rate !== null && !amount)
         throw new CoinActivityRejected('按抽中的比例，目标金额不足 1 金币。');
-      targetBalance = targetBefore - amount;
       message =
         rate === null
-          ? '抢钱失败，' + activity.failureCoins + ' 金币已转给 ' + activity.targetName + '。'
-          : '抢钱成功，从 ' + activity.targetName + ' 获得 ' + amount + ' 金币（' + rate + '%）。';
+          ? '抢钱失败，' + change.failureCoins + ' 金币已转给 ' + change.targetName + '。'
+          : '抢钱成功，从 ' + change.targetName + ' 获得 ' + amount + ' 金币（' + rate + '%）。';
       break;
     }
     case 'double':
-      if (before < activity.stake) throw new CoinActivityRejected('金币余额不足，未扣费。');
+      if (before < change.stake) throw new CoinActivityRejected('金币余额不足，未扣费。');
       amount =
-        activity.multiplier === null
-          ? -activity.stake
-          : Math.floor((activity.stake * (Math.round(activity.multiplier * 100) - 100)) / 100);
+        change.multiplier === null
+          ? -change.stake
+          : Math.floor((change.stake * (Math.round(change.multiplier * 100) - 100)) / 100);
       message =
-        activity.multiplier === null
-          ? '翻倍失败，扣除 ' + activity.stake + ' 金币。'
-          : '翻倍成功（×' + activity.multiplier + '），净赚 ' + amount + ' 金币。';
+        change.multiplier === null
+          ? '翻倍失败，扣除 ' + change.stake + ' 金币。'
+          : '翻倍成功（×' + change.multiplier + '），净赚 ' + amount + ' 金币。';
+      break;
+    case 'transfer':
+      if (targetBefore === undefined) throw new CoinActivityRejected('收款账户未就绪。');
+      if (before < change.amount) throw new CoinActivityRejected('金币余额不足，转账未执行。');
+      amount = -change.amount;
+      message = `已向 ${change.targetName || change.target} 转账 ${change.amount} 金币。`;
       break;
   }
   const balance = before + amount;
+  const targetBalance =
+    'target' in change && targetBefore !== undefined ? targetBefore - amount : undefined;
   if (
     [balance, targetBalance ?? 0].some(
-      (value) => !Number.isSafeInteger(value) || value < 0 || value > maxCoinBalance,
+      (value) => !Number.isSafeInteger(value) || value < 0 || value > balanceLimit,
     )
   )
     throw new CoinActivityRejected('结算后的金币余额超出范围，本次未扣款。');
@@ -160,6 +187,6 @@ export function settleCoinActivity(
     balance,
     amount,
     ...(targetBalance === undefined ? {} : { targetBalance }),
-    message,
+    ...(message === undefined ? {} : { message }),
   };
 }

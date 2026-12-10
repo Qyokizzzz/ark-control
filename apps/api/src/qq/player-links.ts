@@ -8,7 +8,6 @@ import {
   activeManagement,
   emptyPlayer,
   lotteryPrizeLabel,
-  playerCommandAliasesSchema,
   playerKey,
   playerLinkSettingsSchema,
   playerScope,
@@ -34,7 +33,6 @@ import { ControlService } from '@/control';
 import { BusinessError, Database } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
 import { ManagementService } from '../management/management.service';
-import type { ManagementAction } from '../management/management.service';
 import { DinoGrantsService } from '../management/dino-grants';
 import { QqClient } from '@/qq/qq.client';
 import { findBot, isPlatformBot } from '@/qq/platform-bot';
@@ -42,7 +40,7 @@ import { registerBotBusiness } from './businesses';
 import { requireGameAccess } from '@/workspaces/access';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
 import { mergePlayerMapProfile } from '../management/player-profiles';
-import { activityReply, QqCoinCommands } from './coin-commands';
+import { activityReply, parseCoins, QqCoinCommands } from './coin-commands';
 import type { PlayerCommandResponse } from './coin-commands';
 
 const openId = z.string().min(1).max(200);
@@ -398,6 +396,10 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
         return this.coins.claimPacket(player, connection, current.id);
       if (kind === 'coin-double')
         return this.coins.double(settings, player, event.argument ?? '', connection, current.id);
+      if (kind === 'coin-transfer')
+        return this.transfer(settings, player, event.argument ?? '', connection, {
+          instanceId: current.id,
+        });
       return this.reward(settings, player, kind, connection, current.id);
     });
     return reply.text;
@@ -418,6 +420,53 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     return '已提交下线请求，请稍候再进服。';
   }
 
+  private async transfer(
+    settings: PlayerLinkSettings,
+    player: ManagedPlayer,
+    args: string,
+    connection: Connection,
+    source: { instanceId: string } | { groupId: string; event: QqEvent },
+  ) {
+    const fromGame = 'instanceId' in source;
+    const alias = settings.aliases['coin-transfer'][0];
+    const usage = fromGame
+      ? `用法 ${alias} SteamID 金额。`
+      : `用法 ${alias} @玩家 金额，也可以填写对方的 SteamID。`;
+    const tokens = args.trim().split(/\s+/u);
+    const amount = parseCoins(tokens.pop() ?? '');
+    if (amount === undefined) return usage;
+    const reference = tokens.join(' ');
+    let targetSteamId = steamIdSchema.safeParse(reference).data;
+    if (!fromGame && !targetSteamId) {
+      const mentions = new Set(
+        [...reference.matchAll(/<@!?([^<>\s]{1,200})>/gu)].map(([, id]) => id),
+      );
+      if (mentions.size > 1) return '每次只能转账给一名玩家。';
+      const targets = await this.mentionedPlayers(
+        source.groupId,
+        player.scopeId,
+        mentions.size ? mentions : this.mentionIds(source.event),
+        connection,
+      );
+      if (targets.length > 1) return '每次只能转账给一名玩家。';
+      targetSteamId = targets[0]?.steamId;
+    }
+    if (!targetSteamId) return usage;
+    const target = await this.db.get(
+      'managed-players',
+      playerKey(player.scopeId, targetSteamId),
+      connection,
+    );
+    if (!target || target.scopeId !== player.scopeId) return '收款玩家尚未同步到此互通组。';
+    return this.coins.transfer(
+      player,
+      { steamId: target.steamId, name: shortName(target.name) },
+      amount,
+      connection,
+      fromGame ? source.instanceId : undefined,
+    );
+  }
+
   private async economySummary(observed: ManagedPlayer, connection: Connection) {
     const { mode, data: player } = await this.management.playerEconomy(observed, connection);
     const now = Date.now();
@@ -434,11 +483,14 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     if (mode === 'independent' || (!stale(player.vipUpdatedAt) && !stale(player.balanceUpdatedAt)))
       return result;
     try {
-      await this.change(
-        player,
-        { kind: 'sync' },
-        '玩家联动 · 查询资料',
-        hash('profile-sync', player.id, String(Math.floor(now / 120000))),
+      await this.management.enqueue(
+        {
+          kind: 'sync',
+          scopeId: player.scopeId,
+          steamId: player.steamId,
+          reason: '玩家联动 · 查询资料',
+          idempotencyKey: hash('profile-sync', player.id, String(Math.floor(now / 120000))),
+        },
         connection,
       );
     } catch (error) {
@@ -582,10 +634,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       const task = await this.coins.submit(
         player,
         {
-          kind: 'lottery',
-          cost: settings.lotteryCostCoins,
-          reward,
-          prize: name,
+          coinActivity: { kind: 'lottery', cost: settings.lotteryCostCoins, reward, prize: name },
         },
         '付费抽奖',
         connection,
@@ -654,14 +703,10 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     if (kind !== 'lottery' && !reward && !multiplier) return `${labels[kind]}暂未配置奖励。`;
     const task =
       reward > 0 || multiplier > 0
-        ? await this.change(
+        ? await this.coins.submit(
             player,
-            {
-              kind: 'coins',
-              ...(multiplier ? { shopRewardMultiplier: multiplier } : { amount: reward }),
-            },
+            multiplier ? { shopRewardMultiplier: multiplier } : { amount: reward },
             `玩家联动 · ${labels[kind]}`,
-            randomUUID(),
             connection,
           )
         : null;
@@ -685,27 +730,6 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     return task?.status === 'succeeded'
       ? `获得 ${reward} 金币。`
       : `已提交 ${reward} 金币奖励，到账以经济流水为准。`;
-  }
-
-  private async change(
-    player: ManagedPlayer,
-    action: Pick<ManagementAction, 'kind' | 'amount' | 'group' | 'hours' | 'shopRewardMultiplier'>,
-    reason: string,
-    idempotencyKey: string,
-    connection: Connection,
-  ) {
-    const [task] = await this.management.enqueue(
-      {
-        ...action,
-        scopeId: player.scopeId,
-        steamId: player.steamId,
-        idempotencyKey,
-        reason,
-      },
-      connection,
-    );
-    if (!task) throw fail('REWARD_TARGET_UNAVAILABLE', '当前互通组没有可用的商店执行目标。');
-    return task;
   }
 
   async receiveGroup(bot: Bot, raw: unknown) {
@@ -736,9 +760,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       if (!group) return;
       const [configured] = await this.db.listBy('player-link-settings', 'groupId', group.id);
       if (!configured) return;
-      const groupAliases = playerCommandAliasesSchema.parse(
-        configured.aliases ?? defaultPlayerCommandAliases,
-      );
+      const { aliases: groupAliases } = playerLinkSettingsSchema.parse(configured);
       const action = command ? resolvePlayerCommand(groupAliases, command) : undefined;
       if (!command || !action) {
         if (!nickname) return;
@@ -825,11 +847,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const command = resolvePlayerCommand(settings.aliases, alias);
     if (!command) return '';
     const nickname = qqNickname(event);
-    const admin =
-      command === 'lookup' ||
-      command === 'coins' ||
-      command === 'vip' ||
-      command === 'red-packet-send';
+    const admin = adminCommands.has(command);
     if (admin && event.author.member_role !== 'owner' && event.author.member_role !== 'admin')
       return '此指令需要 QQ 群主或管理员身份。';
     const operator = (nickname ? nickname + ' · ' : '') + event.author.member_openid;
@@ -881,6 +899,8 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
           ? '发送 ' + settings.aliases[command][0] + ' 领取红包。'
           : this.coins.claimPacket(player, connection);
       if (command === 'coin-double') return this.coins.double(settings, player, args, connection);
+      if (command === 'coin-transfer')
+        return this.transfer(settings, player, args, connection, { groupId: group.id, event });
       if (command === 'coin-rob') {
         const targets = await this.mentionedPlayers(
           group.id,
@@ -935,15 +955,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const id = hash('qq-award', group.botId, group.id, event.id);
     const reason = 'QQ 群发放 · ' + shortName(group.name) + ' · ' + operator;
     if (command === 'coins') {
-      const amount = Number(tokens.at(-1));
-      if (
-        !/^\d{1,9}$/.test(tokens.at(-1) ?? '') ||
-        !Number.isInteger(amount) ||
-        amount < 1 ||
-        amount > 100000000
-      )
-        return `用法 ${settings.aliases.coins[0]} @玩家 金额。`;
-      await this.change(target, { kind: 'coins', amount }, reason, id, connection);
+      const amount = parseCoins(tokens.at(-1) ?? '');
+      if (amount === undefined) return `用法 ${settings.aliases.coins[0]} @玩家 金额。`;
+      await this.coins.submit(target, { amount }, reason, connection, { idempotencyKey: id });
       return `已提交给 ${shortName(target.name)} 的 ${amount} 金币发放，到账以经济流水为准。`;
     }
     const vip = tokens.at(-2) ?? '';
@@ -956,13 +970,19 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       days > 365
     )
       return `用法 ${settings.aliases.vip[0]} @玩家 权限组 天数。例如 ${settings.aliases.vip[0]} @玩家 vip3 30。`;
-    await this.change(
-      target,
-      { kind: 'vip-grant', group: vip, hours: days * 24 },
-      reason,
-      id,
+    const [task] = await this.management.enqueue(
+      {
+        kind: 'vip-grant',
+        scopeId: target.scopeId,
+        steamId: target.steamId,
+        group: vip,
+        hours: days * 24,
+        idempotencyKey: id,
+        reason,
+      },
       connection,
     );
+    if (!task) throw fail('REWARD_TARGET_UNAVAILABLE', '当前互通组没有可用的商店执行目标。');
     return `已提交给 ${shortName(target.name)} 的 ${vip} 发放，有效期 ${days} 天。`;
   }
 

@@ -22,6 +22,7 @@ export const gamePlayerCommandKinds = [
   'logout',
   'red-packet-claim',
   'coin-double',
+  'coin-transfer',
 ] as const;
 export const ordinaryPlayerCommandKinds = ['bind', ...gamePlayerCommandKinds, 'coin-rob'] as const;
 export const adminPlayerCommandKinds = ['lookup', 'coins', 'vip', 'red-packet-send'] as const;
@@ -42,6 +43,7 @@ export const defaultPlayerCommandAliases: PlayerCommandAliases = {
   'red-packet-claim': ['/抢红包'],
   'coin-rob': ['/抢钱'],
   'coin-double': ['/金币翻倍'],
+  'coin-transfer': ['/转账'],
   lookup: ['/查询资料', '/资料'],
   coins: ['/加金币'],
   vip: ['/加VIP'],
@@ -100,20 +102,21 @@ const aliasMapSchema = z
         seen.add(normalized);
       }
   });
-export const playerCommandAliasesSchema = z.preprocess((value) => {
+function migrateAliases(value: unknown, reserved: string[] = []) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const { nickname: obsoleteNickname, ...aliases } = value as Record<string, unknown>;
   delete aliases.authorize;
   delete aliases.revoke;
-  const used = new Set(
-    Object.values(aliases).flatMap((aliases: unknown) =>
+  const used = new Set([
+    ...reserved.map(normalizePlayerCommand),
+    ...Object.values(aliases).flatMap((aliases: unknown) =>
       Array.isArray(aliases)
         ? aliases
             .filter((alias): alias is string => typeof alias === 'string')
             .map(normalizePlayerCommand)
         : [],
     ),
-  );
+  ]);
   const nextAlias = (prefix: string) => {
     let command = prefix;
     for (let suffix = 2; used.has(command); suffix++) command = `${prefix}${suffix}`;
@@ -133,10 +136,15 @@ export const playerCommandAliasesSchema = z.preprocess((value) => {
     'red-packet-send',
     'coin-rob',
     'coin-double',
+    'coin-transfer',
   ] as const)
     if (!(kind in aliases)) aliases[kind] = [nextAlias(defaultPlayerCommandAliases[kind][0]!)];
   return aliases;
-}, aliasMapSchema);
+}
+export const playerCommandAliasesSchema = z.preprocess(
+  (value) => migrateAliases(value),
+  aliasMapSchema,
+);
 
 export const nativePlayerCommandSchema = playerEventSchema.extend({
   stream: z.literal('commands'),
@@ -210,7 +218,7 @@ export function lotteryPrizeLabel(prize: PlayerLotteryPrize) {
   return `${names}${prize.itemIds.length > 3 ? `等 ${prize.itemIds.length} 种物资` : ''} · 每种 ${prize.quantity.toLocaleString('zh-CN')}`;
 }
 
-export const playerLinkSettingsSchema = z
+const linkSettingsSchema = z
   .object({
     scopeId: z.string().min(1).max(112),
     revision: z.number().int().nonnegative().default(0),
@@ -260,6 +268,18 @@ export const playerLinkSettingsSchema = z
       settings.checkInSource ?? (settings.checkInCoins === undefined ? 'shop' : 'fixed'),
     checkInCoins: settings.checkInCoins ?? 0,
   }));
+export const playerLinkSettingsSchema = z.preprocess((value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const settings = value as Record<string, unknown>;
+  const suicide = suicideSettingsSchema.safeParse(settings.suicide).data;
+  if (!suicide?.enabled) return value;
+  const aliases =
+    settings.aliases ??
+    Object.fromEntries(
+      Object.entries(defaultPlayerCommandAliases).filter(([kind]) => kind !== 'coin-transfer'),
+    );
+  return { ...settings, aliases: migrateAliases(aliases, suicide.aliases) };
+}, linkSettingsSchema);
 
 export type PlayerLinkSettings = z.infer<typeof playerLinkSettingsSchema>;
 export interface PlayerLink {

@@ -12,7 +12,9 @@ import {
   arkShopUiKeySchema,
   coinActivitySchema,
   CoinActivityRejected,
+  maxCoinChange,
   QQ_PLAYER_LOGOUT_TTL_MS,
+  settleCoinChange,
 } from '@ark-control/common';
 import { atomicJson, ensureSafeParent, filesBelow, inside, readJson } from '@/files';
 import type { AgentClient } from '@/client';
@@ -26,7 +28,11 @@ import {
   pluginReply,
 } from './arkshop-players';
 import { pluginDirectory, publishShop, readShop } from './shop';
-import { ArkShopAccountError, settleArkShopCoins } from './arkshop-coins';
+import {
+  ArkShopAccountError,
+  readArkShopCoinConfiguration,
+  settleArkShopCoinTransfer,
+} from './arkshop-coins';
 import { ManagedFirewall } from './firewall';
 
 export { IndependentShopBridge, checkIndependentShop } from './independent-shop';
@@ -102,6 +108,16 @@ export class ManagementRuntime {
         result.balanceSampledAt = new Date().toISOString();
         return balance;
       };
+      const changePoints = async (before: number, amount: number) => {
+        await checkpoint();
+        result.reply = pluginReply(await ask(`ChangePoints ${steam} ${amount}`));
+        expectSuccess(String(result.reply), /^Successfully set points[.!]?$/i);
+        result.amount = amount;
+        const balance = await recordBalance();
+        if (balance === before)
+          throw new Error(`ArkShop 回执为成功，读回余额仍为 ${before} 金币，请核实游戏内余额。`);
+        return balance;
+      };
       const recordGroups = async () => {
         const reply = await ask(`Permissions.PlayerGroups ${steam}`);
         result.groupsReply = pluginReply(reply).slice(0, 2000);
@@ -175,62 +191,67 @@ export class ManagementRuntime {
         if (!players || parsePlayerList(players).some((player) => player.steamId === steam))
           throw new Error('无法确认玩家已断开，请查看游戏服状态。');
         result.disconnected = true;
-      } else if (task.kind === 'coins' && task.payload.coinActivity) {
-        const activity = coinActivitySchema.safeParse(task.payload.coinActivity);
-        if (!activity.success) throw new Rejected('金币活动参数无效。');
-        await checkpoint();
-        const settlement = await settleArkShopCoins(
-          this.config.root,
-          this.config.hostId,
-          task,
-          activity.data,
-        ).catch(async (error: unknown) => {
-          if (!(error instanceof ArkShopAccountError)) throw error;
-          const balance =
-            error.steamId === steam
-              ? await this.send(instance, 'GetPlayerPoints ' + error.steamId, 2000)
-                  .then(parsePoints)
-                  .catch(() => null)
-              : null;
-          const rcon = balance === null ? '' : '当前地图 RCON 返回余额 ' + balance + ' 金币。';
-          throw new CoinActivityRejected(
-            '「' + instance.name + '」' + error.message + '。' + rcon + '本次未扣款。',
-          );
-        });
-        Object.assign(result, settlement, { balanceSampledAt: new Date().toISOString() });
       } else if (task.kind === 'coins') {
-        let amount = Number(task.payload.amount);
-        const multiplier = task.payload.shopRewardMultiplier;
-        if (multiplier !== undefined) {
-          if (
-            typeof multiplier !== 'number' ||
-            !Number.isFinite(multiplier) ||
-            multiplier <= 0 ||
-            multiplier > 1000000
-          )
-            throw new Rejected('打卡金币倍率无效。');
-          const current = await readShop(this.config.root, instance.id, this.config.hostId);
-          const groups = activePermissionGroups(await recordGroups());
-          result.shopRewardPoints = arkShopTimedPoints(current.config, groups);
-          amount = Math.min(100000000, Math.floor(result.shopRewardPoints * multiplier));
-          if (!amount) throw new Rejected('当前权限组的打卡奖励为 0 金币。');
+        const parsed = task.payload.coinActivity
+          ? coinActivitySchema.safeParse(task.payload.coinActivity)
+          : undefined;
+        if (parsed && !parsed.success) throw new Rejected('金币活动参数无效。');
+        const activity = parsed?.data;
+        if (activity && 'target' in activity) {
+          await checkpoint();
+          const settlement = await settleArkShopCoinTransfer(
+            this.config.root,
+            this.config.hostId,
+            task,
+            activity,
+          ).catch(async (error: unknown) => {
+            if (!(error instanceof ArkShopAccountError)) throw error;
+            const balance =
+              error.steamId === steam
+                ? await this.send(instance, 'GetPlayerPoints ' + error.steamId, 2000)
+                    .then(parsePoints)
+                    .catch(() => null)
+                : null;
+            const rcon = balance === null ? '' : '当前地图 RCON 返回余额 ' + balance + ' 金币。';
+            throw new CoinActivityRejected(
+              '「' + instance.name + '」' + error.message + '。' + rcon + '本次未扣款。',
+            );
+          });
+          Object.assign(result, settlement, { balanceSampledAt: new Date().toISOString() });
+        } else {
+          if (task.payload.coinDatabase)
+            await readArkShopCoinConfiguration(this.config.root, this.config.hostId, task);
+          let amount = Number(task.payload.amount);
+          const multiplier = task.payload.shopRewardMultiplier;
+          if (!activity && multiplier !== undefined) {
+            if (
+              typeof multiplier !== 'number' ||
+              !Number.isFinite(multiplier) ||
+              multiplier <= 0 ||
+              multiplier > 1_000_000
+            )
+              throw new Rejected('打卡金币倍率无效。');
+            const current = await readShop(this.config.root, instance.id, this.config.hostId);
+            const groups = activePermissionGroups(await recordGroups());
+            result.shopRewardPoints = arkShopTimedPoints(current.config, groups);
+            amount = Math.min(maxCoinChange, Math.floor(result.shopRewardPoints * multiplier));
+            if (!amount) throw new Rejected('当前权限组的打卡奖励为 0 金币。');
+          }
+          const before = parsePoints(await ask(`GetPlayerPoints ${steam}`));
+          result.before = before;
+          const settlement = settleCoinChange(activity ?? { kind: 'adjust', amount }, before);
+          const balance = settlement.amount
+            ? await changePoints(before, settlement.amount)
+            : before;
+          if (activity && balance !== settlement.balance)
+            throw new Error(
+              `预期余额为 ${settlement.balance} 金币，读回 ${balance} 金币，请核实游戏内余额。`,
+            );
+          Object.assign(result, settlement, {
+            balance,
+            balanceSampledAt: result.balanceSampledAt ?? new Date().toISOString(),
+          });
         }
-        const before = parsePoints(await ask(`GetPlayerPoints ${steam}`));
-        result.before = before;
-        if (
-          !Number.isSafeInteger(amount) ||
-          !amount ||
-          Math.abs(amount) > 100000000 ||
-          before + amount < 0 ||
-          before + amount > 2147483647
-        )
-          throw new Rejected('金币变动超限或余额不足，未执行。');
-        await checkpoint();
-        result.reply = pluginReply(await ask(`ChangePoints ${steam} ${amount}`));
-        expectSuccess(String(result.reply), /^Successfully set points[.!]?$/i);
-        result.amount = amount;
-        if ((await recordBalance()) === before)
-          throw new Error(`ArkShop 回执为成功，读回余额仍为 ${before} 金币，请核实游戏内余额。`);
       } else if (task.kind === 'vip-grant' || task.kind === 'vip-revoke') {
         const group = String(task.payload.group);
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(group) || /admin|default|everyone/i.test(group))

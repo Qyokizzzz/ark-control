@@ -91,13 +91,14 @@ function fixture() {
     { enqueueLotteryPrize } as never,
     new QqCoinCommands(db as never, management as never, control as never),
   );
-  const game = (kind: NativePlayerCommand['kind'], command?: string) =>
+  const game = (kind: NativePlayerCommand['kind'], command?: string, argument?: string) =>
     service.gameCommand(instance, {
       id: randomUUID(),
       at: new Date().toISOString(),
       stream: 'commands',
       kind,
       command,
+      argument,
       player: { steamId, steamName: 'Steam', gameName: '角色' },
     });
   const message = (
@@ -452,6 +453,55 @@ describe('QQ player link and economy', () => {
     );
   });
 
+  it('submits one transfer for the same recipient and amount across QQ and game', async () => {
+    const stored = (await env.db.get('player-link-settings', scopeId))!;
+    await env.db.put('player-link-settings', {
+      ...stored,
+      aliases: { ...defaultPlayerCommandAliases, 'coin-transfer': ['/转账', '/transfer'] },
+    });
+    await link();
+    await link('MEMBER-2', ownerSteamId);
+    await env.db.put('managed-players', {
+      id: playerKey(scopeId, ownerSteamId),
+      steamId: ownerSteamId,
+      name: '收款人',
+      scopeId,
+    });
+    await env.message('/转账 <@MEMBER-2> 0500');
+    await env.game('coin-transfer', '/transfer', ownerSteamId + ' 500');
+    await env.game('coin-transfer', '/transfer', ownerSteamId + ' 600');
+    expect(env.enqueue).toHaveBeenCalledTimes(2);
+    expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'coins',
+      steamId,
+      scopeId,
+      coinActivity: { kind: 'transfer', target: ownerSteamId, targetName: '收款人', amount: 500 },
+    });
+    expect(env.enqueue.mock.calls[1]?.[0]).toMatchObject({
+      steamId,
+      replyInGame: true,
+      instanceId: instance.id,
+      coinActivity: { kind: 'transfer', target: ownerSteamId, amount: 600 },
+    });
+  });
+
+  it('blocks QQ transfers without binding and rejects self and out-of-scope transfers', async () => {
+    await env.message(`/转账 ${ownerSteamId} 500`, 'UNBOUND');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('/绑定');
+    await link();
+    await env.message(`/转账 ${steamId} 500`);
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('请选择其他玩家');
+    await env.db.put('managed-players', {
+      id: playerKey('cluster:其他组', ownerSteamId),
+      scopeId: 'cluster:其他组',
+      steamId: ownerSteamId,
+      name: '其他组玩家',
+    });
+    expect(await env.game('coin-transfer', '/转账', ownerSteamId + ' 500')).toContain('未同步');
+    expect(await env.game('coin-transfer', '/转账', ownerSteamId + ' -500')).toContain('用法');
+    expect(env.enqueue).not.toHaveBeenCalled();
+  });
+
   it('draws weighted rewards and rolls the reward date at midnight in China', () => {
     expect(linkedDay(new Date('2026-12-04T15:59:59Z'))).toBe('2026-12-04');
     expect(linkedDay(new Date('2026-12-04T16:00:00Z'))).toBe('2026-12-05');
@@ -564,6 +614,21 @@ describe('QQ player link and economy', () => {
       lottery: ['/抽奖', '/下线'],
       logout: ['/下线2'],
     });
+  });
+
+  it('adds a transfer alias to old settings without replacing a suicide alias', async () => {
+    const stored = (await env.db.get('player-link-settings', scopeId))!;
+    expect(
+      playerLinkSettingsSchema.parse({
+        ...stored,
+        suicide: {
+          enabled: true,
+          aliases: ['/转账'],
+          requirePermission: false,
+          prices: { normal: 0, handcuffed: 0, noglin: 0 },
+        },
+      }).aliases['coin-transfer'],
+    ).toEqual(['/转账2']);
   });
 
   it('migrates a custom old profile alias to administrator lookup and keeps ordinary info separate', () => {

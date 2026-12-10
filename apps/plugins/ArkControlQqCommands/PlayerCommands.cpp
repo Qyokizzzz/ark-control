@@ -17,10 +17,11 @@ constexpr auto replyReady = "ARK_CONTROL_QQ_COMMANDS_V1";
 constexpr auto sender = L"[方舟控制台]";
 constexpr auto chatCallback = L"ArkControlQqCommands.Chat";
 constexpr auto reloadTimer = L"ArkControlQqCommands.Aliases";
-constexpr std::array<std::pair<const char*, const char*>, 7> defaults{{
+constexpr std::array<std::pair<const char*, const char*>, 8> defaults{{
   {"/新手礼包", "welcome"}, {"/打卡", "check-in"},
   {"/抽奖", "lottery"}, {"/我的信息", "profile"}, {"/下线", "logout"},
   {"/抢红包", "red-packet-claim"}, {"/金币翻倍", "coin-double"},
+  {"/转账", "coin-transfer"},
 }};
 using Aliases = std::unordered_map<std::string, std::string>;
 Aliases aliases;
@@ -79,6 +80,7 @@ void RefreshAliases() noexcept {
     Aliases next;
     for (const auto& [original, kind] : defaults) {
       const auto names = configured.find(kind);
+      if (names == configured.end() && std::string_view(kind) == "coin-transfer") continue;
       if (names == configured.end() &&
           (std::string_view(kind) == "logout" || std::string_view(kind) == "red-packet-claim" ||
             std::string_view(kind) == "coin-double")) {
@@ -101,6 +103,12 @@ void RefreshAliases() noexcept {
   }
 }
 
+bool Digits(std::wstring_view text) {
+  return !text.empty() && std::all_of(text.begin(), text.end(), [](wchar_t digit) {
+    return digit >= L'0' && digit <= L'9';
+  });
+}
+
 void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
     const std::wstring& word, const Aliases::value_type& command) {
   if (command.second == "suicide") {
@@ -113,17 +121,22 @@ void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
     return;
   }
   std::string argument;
-  if (command.second == "coin-double") {
+  const auto transfer = command.second == "coin-transfer";
+  if (transfer || command.second == "coin-double") {
+    std::wstring recipient;
     std::wstring token;
     std::wstring extra;
-    if (!(input >> token) || input >> extra || token.size() > 9 ||
-        !std::all_of(token.begin(), token.end(), [](wchar_t digit) {
-          return digit >= L'0' && digit <= L'9';
-        })) {
-      Tell(player, L"发送 " + word + L" 金额。");
+    if ((transfer && (!(input >> recipient) || recipient.size() != 17 ||
+                     !recipient.starts_with(L"765") || !Digits(recipient))) ||
+        !(input >> token) || input >> extra || token.size() > 9 || !Digits(token)) {
+      Tell(player, L"发送 " + word + (transfer ? L" SteamID 金额。" : L" 金额。"));
       return;
     }
-    argument = std::to_string(std::stoul(token));
+    if (transfer) {
+      argument = FString(recipient.c_str()).ToString();
+      argument.push_back(' ');
+    }
+    argument += std::to_string(std::stoul(token));
   } else if (command.second == "logout" || command.second == "red-packet-claim") {
     std::wstring extra;
     if (input >> extra) {

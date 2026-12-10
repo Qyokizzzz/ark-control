@@ -55,6 +55,7 @@ const commandLabels: Record<PlayerCommandKind, string> = {
   'red-packet-claim': '抢红包',
   'coin-rob': '抢钱',
   'coin-double': '金币翻倍',
+  'coin-transfer': '转账',
   lookup: '查询资料',
   coins: '发放金币',
   vip: '发放 VIP',
@@ -670,6 +671,10 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
               金额」。成功按倍率结算，失败扣除投入金币。
             </Typography>
           )}
+          <Typography variant="body2">
+            在 QQ 发送「{activeAliases['coin-transfer'][0]} @玩家 金额」，或在游戏中发送「
+            {activeAliases['coin-transfer'][0]} SteamID 金额」，可向同一互通组的玩家转账。
+          </Typography>
           <Typography variant="body2">
             玩家可在 QQ 内编辑自己的群名片，群管理员也可在 QQ
             内修改。用户管理提供群名片参考与解除绑定。

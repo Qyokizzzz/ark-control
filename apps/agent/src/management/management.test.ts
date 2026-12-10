@@ -206,6 +206,42 @@ describe('ArkShop management execution', () => {
     expect((await restarted.runTask(task)).status).toBe('uncertain');
     expect(sends).toBe(1);
   });
+  it.each([
+    { before: 9_999, multiplier: null, error: '金币余额不足' },
+    { before: 2_147_483_647, multiplier: 2, error: '结算后的金币余额超出范围' },
+  ])('rejects invalid doubling balances before changing points ($before)', async (scenario) => {
+    const { config, task } = await fixture();
+    task.payload = {
+      coinActivity: { kind: 'double', stake: 10_000, multiplier: scenario.multiplier },
+    };
+    const send = vi.fn(async () => `Player has ${scenario.before} points`);
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    expect(await runtime.runTask(task)).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining(scenario.error),
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith(task.instance, `GetPlayerPoints ${task.steamId}`);
+  });
+  it('keeps a doubling that disagrees with the readback uncertain, without sending it twice', async () => {
+    const { config, task } = await fixture();
+    task.payload = { coinActivity: { kind: 'double', stake: 10_000, multiplier: null } };
+    let balance = 87_111_992;
+    const send = vi.fn(async (_instance: unknown, command: string) => {
+      if (command.startsWith('GetPlayerPoints')) return `Player has ${balance} points`;
+      balance -= 9_999;
+      return 'Successfully set points';
+    });
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    const first = await runtime.runTask(task);
+    expect(first).toMatchObject({
+      status: 'uncertain',
+      result: { before: 87_111_992, amount: -10_000, balance: 87_101_993 },
+    });
+    expect(await runtime.runTask(task)).toEqual(first);
+    expect(
+      send.mock.calls.filter(([, command]) => command.startsWith('ChangePoints')),
+    ).toHaveLength(1);
+  });
   it('keeps a zero balance when the separate Permissions read fails', async () => {
     const { config, task } = await fixture();
     task.kind = 'sync';

@@ -8,10 +8,10 @@ import {
   QQ_COMMAND_ALIASES_FEATURE,
   PLAYER_GUARD_PLUGIN,
   defaultPlayerCommandAliases,
+  defaultPlayerSuicideSettings,
   defaultShopMode,
   gamePlayerCommandKinds,
-  playerCommandAliasesSchema,
-  playerSuicideSettingsSchema,
+  playerLinkSettingsSchema,
   effectiveGameConfig,
   independentShopFeature,
   pluginPlanSchema,
@@ -71,12 +71,9 @@ export class AgentsService {
         let settings = commandSettings.get(scopeId);
         if (!settings) {
           const stored = await this.db.get('player-link-settings', scopeId, connection);
-          settings = {
-            aliases: stored?.aliases
-              ? playerCommandAliasesSchema.parse(stored.aliases)
-              : defaultPlayerCommandAliases,
-            suicide: playerSuicideSettingsSchema.parse(stored?.suicide),
-          };
+          settings = stored
+            ? playerLinkSettingsSchema.parse(stored)
+            : { aliases: defaultPlayerCommandAliases, suicide: defaultPlayerSuicideSettings };
           commandSettings.set(scopeId, settings);
         }
         const { aliases, suicide } = settings;
