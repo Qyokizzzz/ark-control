@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { CronExpressionParser } from 'cron-parser';
 import { Database } from '@/infrastructure';
 import { ControlService, activeCommand, nowIso } from '@/control';
+import { advanceMapStarts } from '@/control/map-starts';
 import { OutboxService } from '@/logs';
 
 @Injectable()
@@ -75,9 +76,17 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         .filter((item) => !['succeeded', 'failed'].includes(item.phase))
         .flatMap((item) => item.instanceIds);
       const hosts = await this.db.list('hosts', connection);
-      for (const instance of await this.db.list('instances', connection)) {
+      const instances = await this.db.list('instances', connection);
+      const batchHosts = await advanceMapStarts(
+        this.db,
+        this.control,
+        { instances, hosts, commands },
+        connection,
+      );
+      for (const instance of instances) {
         if (
           !instance.autoRestart ||
+          batchHosts.has(instance.hostId) ||
           rolling.includes(instance.id) ||
           !!instance.pid ||
           instance.desiredState !== 'running' ||

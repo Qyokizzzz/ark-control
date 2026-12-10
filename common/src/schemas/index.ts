@@ -84,6 +84,48 @@ export const createInstanceSchema = instanceFields.extend({
   name: name.optional(),
   config: gameConfigFields.extend({ sessionName: steamServerName.optional() }).prefault({}),
 });
+const uniqueMaps = (items: string[]) => new Set(items).size === items.length;
+export const instanceBatchPreviewSchema = instanceFields
+  .pick({ hostId: true, clusterId: true })
+  .extend({
+    maps: z
+      .array(instanceFields.shape.map)
+      .min(2)
+      .max(MAPS.length)
+      .refine(uniqueMaps, '请勿重复选择地图。'),
+  });
+
+const instanceBatchRowSchema = instanceFields
+  .pick({
+    map: true,
+    name: true,
+    gamePort: true,
+    queryPort: true,
+    rconPort: true,
+  })
+  .extend({ sessionName: steamServerName });
+
+export const createInstanceBatchSchema = createInstanceSchema
+  .omit({ map: true, name: true, gamePort: true, queryPort: true, rconPort: true })
+  .extend({
+    idempotencyKey: z.uuid(),
+    maps: z
+      .array(instanceBatchRowSchema)
+      .min(2)
+      .max(MAPS.length)
+      .refine((rows) => uniqueMaps(rows.map(({ map }) => map)), '请勿重复选择地图。'),
+  });
+
+export const startMapBatchSchema = z.object({
+  instanceIds: z.array(z.uuid()).min(1).max(2000).refine(uniqueMaps, '请勿重复选择地图。'),
+  prepareMissing: z.boolean().default(true),
+});
+
+export type InstanceBatchPreview = z.infer<typeof instanceBatchPreviewSchema>;
+export type InstanceBatchRow = z.infer<typeof instanceBatchRowSchema>;
+export type CreateInstanceBatchInput = z.infer<typeof createInstanceBatchSchema>;
+export type StartMapBatchInput = z.infer<typeof startMapBatchSchema>;
+
 export const fileTaskSchema = z.object({
   branch: z.enum(['public', 'preaquatica']).optional(),
   hostId: z.string().uuid(),

@@ -188,6 +188,18 @@ export interface Delivery {
   sentAt: string | null;
   createdAt: string;
 }
+export interface MapStartJob {
+  id: string;
+  hostId: string;
+  clusterId: string;
+  prepareMissing: boolean;
+  status: 'queued' | 'preparing' | 'starting' | 'succeeded' | 'failed' | 'cancelled';
+  commandId: string | null;
+  error: string | null;
+  createdAt: string;
+  order: number;
+}
+
 export interface Command {
   id: string;
   hostId: string;
@@ -287,6 +299,7 @@ export interface CapacityEstimate {
 export interface Dashboard {
   serverFiles?: ServerFiles[];
   fileTasks?: FileTask[];
+  mapStarts?: MapStartJob[];
   demo: boolean;
   hosts: Host[];
   instances: Instance[];

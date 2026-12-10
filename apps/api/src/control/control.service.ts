@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { CronExpressionParser } from 'cron-parser';
 import type {
   Admin,
@@ -11,6 +11,9 @@ import type {
   CommandInput,
   ConfigAuditEntry,
   CreateInstanceInput,
+  CreateInstanceBatchInput,
+  InstanceBatchPreview,
+  InstanceBatchRow,
   Dashboard,
   Host,
   Instance,
@@ -27,6 +30,8 @@ import {
   SHARED_MAP_FILES_FEATURE,
   STEAM_SERVER_NAME_LIMIT,
   canDeleteStoppedInstance,
+  activeMapStart,
+  allocateInstancePorts,
   canTerminateStartup,
   applyClusterPreset,
   clusterGameConfig,
@@ -132,6 +137,7 @@ export class ControlService {
       active,
       serverFiles,
       fileTasks,
+      mapStarts,
     ] = await Promise.all([
       this.db.list('hosts'),
       this.db.list('instances'),
@@ -153,6 +159,7 @@ export class ControlService {
       this.db.inStates('commands', ['queued', 'leased', 'executing', 'cancelling']),
       this.db.list('server-files'),
       this.db.list('file-tasks', undefined, 200),
+      this.db.list('map-start-jobs'),
     ]);
     // Keep the latest configuration receipt visible even after it leaves the recent task history.
     const recentIds = new Set(commands.map((command) => command.id));
@@ -191,6 +198,7 @@ export class ControlService {
         demo: config.DEMO_MODE === 'true',
         serverFiles: serverFiles.filter((item) => item.status !== 'deleted'),
         fileTasks,
+        mapStarts,
         hosts,
         instances,
         bots: attachBotBusinesses(
@@ -449,78 +457,134 @@ export class ControlService {
     };
     return estimateCapacity(onlineHost, await this.db.list('instances'), maxPlayers, mods);
   }
-  async createInstance(input: CreateInstanceInput) {
+  async previewInstanceBatch(input: InstanceBatchPreview): Promise<InstanceBatchRow[]> {
     requireAccess('maps.create', hostTarget(input.hostId));
-    return this.db.transaction(async (connection) => {
-      await this.requireQuota('instances', connection);
-      if (!(await this.db.get('hosts', input.hostId, connection)))
-        throw new BusinessError('NOT_FOUND', '请先添加主机。');
-      await this.validateFileSource(input.serverFileSource, input.hostId, connection, input.branch);
-      const members = await this.db.list('instances', connection);
-      const presets = await this.presetsForCluster(input.clusterId, connection);
-      const settings = input.clusterId
-        ? await this.db.get('cluster-settings', input.clusterId, connection)
-        : null;
-      if (
-        input.clusterId &&
-        (settings || presets.length || members.some((item) => item.clusterId === input.clusterId))
-      )
-        requireAccess('maps.configure', { kind: 'cluster', clusterId: input.clusterId });
-      if (
-        input.clusterId &&
-        (await this.db.get('cluster-admin-passwords', input.clusterId, connection))
-      )
-        requireAccess('clusters.admin-password', { kind: 'cluster', clusterId: input.clusterId });
-      if (
-        input.clusterId &&
-        ((settings && settings.branch !== gameBranch(input.branch)) ||
-          presets.some((item) => item.branch !== gameBranch(input.branch)) ||
-          members.some(
-            (item) =>
-              item.clusterId === input.clusterId &&
-              gameBranch(item.branch) !== gameBranch(input.branch),
-          ))
-      )
-        throw new BusinessError('BRANCH_CONFLICT', '同一互通组需要使用相同 Steam 分支。');
-      const id = randomUUID();
-      const mapLabel = MAPS.find((item) => item.value === input.map)?.label ?? input.map;
-      const name = input.name ?? mapLabel;
-      const sessionName =
-        input.config.sessionName ?? defaultSteamServerName(name, settings?.serverNamePrefix);
+    if (!(await this.db.get('hosts', input.hostId)))
+      throw new BusinessError('NOT_FOUND', '请先添加主机。');
+    const maps = await this.db.list('instances');
+    const settings = input.clusterId
+      ? await this.db.get('cluster-settings', input.clusterId)
+      : null;
+    if (input.clusterId && (settings || maps.some((map) => map.clusterId === input.clusterId)))
+      requireAccess('maps.configure', { kind: 'cluster', clusterId: input.clusterId });
+    const ports = allocateInstancePorts(input.hostId, maps, input.maps.length);
+    if (!ports) throw new BusinessError('PORTS_UNAVAILABLE', '主机剩余的可分配端口不足。', 409);
+    return input.maps.map((map, index) => {
+      const name = MAPS.find((entry) => entry.value === map)!.label;
+      const sessionName = defaultSteamServerName(name, settings?.serverNamePrefix);
       if (sessionName.length > STEAM_SERVER_NAME_LIMIT)
         throw new BusinessError(
           'SESSION_NAME_TOO_LONG',
-          '默认 Steam 服名超过 80 个字符，请填写较短的服名。',
+          '请缩短互通组公共前缀，让每张地图的 Steam 服名不超过 80 个字符。',
         );
-      const instance: Instance = {
-        ...input,
-        id,
-        name,
-        mapLabel,
-        config: parse(gameConfigSchema, { ...input.config, sessionName }),
-        status: 'stopped',
-        desiredState: 'stopped',
-        installed: false,
-        filesTouched: false,
-        cpuPercent: 0,
-        memoryMb: 0,
-        pid: null,
-        startedAt: null,
-        lastError: null,
-        buildId: null,
-        createdAt: nowIso(),
-      };
-      const conflict = validatePortAllocation(instance, members);
-      if (conflict) throw new BusinessError('PORT_CONFLICT', conflict);
-      await this.db.put('instances', instance, connection);
+      return { map, name, sessionName, ...ports[index]! };
+    });
+  }
+
+  async createInstanceBatch(input: CreateInstanceBatchInput): Promise<string[]> {
+    requireAccess('maps.create', hostTarget(input.hostId));
+    const { idempotencyKey, maps, ...shared } = input;
+    const fingerprint = createHash('sha256').update(JSON.stringify({ shared, maps })).digest('hex');
+    return this.db.transaction(async (connection) => {
+      const previous = await this.db.get('instance-batch-requests', idempotencyKey, connection);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint)
+          throw new BusinessError('IDEMPOTENCY_CONFLICT', '重复请求标识与原操作不一致。', 409);
+        return previous.instanceIds;
+      }
+      const instanceIds: string[] = [];
+      for (const { sessionName, ...map } of maps) {
+        const instance = await this.createInstance(
+          {
+            ...shared,
+            ...map,
+            config: { ...shared.config, sessionName },
+          },
+          connection,
+        );
+        instanceIds.push(instance.id);
+      }
       await this.db.put(
-        'instance-credentials',
-        { id, rconPassword: encryptSecret(newToken()) },
+        'instance-batch-requests',
+        { id: idempotencyKey, fingerprint, instanceIds },
         connection,
       );
-      await this.audit('创建地图', name, `地图：${mapLabel}，需要安装服务端后启动。`, connection);
-      return instance;
+      return instanceIds;
     });
+  }
+
+  async createInstance(input: CreateInstanceInput, connection?: Connection): Promise<Instance> {
+    requireAccess('maps.create', hostTarget(input.hostId));
+    if (!connection)
+      return this.db.transaction((transaction) => this.createInstance(input, transaction));
+    await this.requireQuota('instances', connection);
+    if (!(await this.db.get('hosts', input.hostId, connection)))
+      throw new BusinessError('NOT_FOUND', '请先添加主机。');
+    await this.validateFileSource(input.serverFileSource, input.hostId, connection, input.branch);
+    const members = await this.db.list('instances', connection);
+    const presets = await this.presetsForCluster(input.clusterId, connection);
+    const settings = input.clusterId
+      ? await this.db.get('cluster-settings', input.clusterId, connection)
+      : null;
+    if (
+      input.clusterId &&
+      (settings || presets.length || members.some((item) => item.clusterId === input.clusterId))
+    )
+      requireAccess('maps.configure', { kind: 'cluster', clusterId: input.clusterId });
+    if (
+      input.clusterId &&
+      (await this.db.get('cluster-admin-passwords', input.clusterId, connection))
+    )
+      requireAccess('clusters.admin-password', { kind: 'cluster', clusterId: input.clusterId });
+    if (
+      input.clusterId &&
+      ((settings && settings.branch !== gameBranch(input.branch)) ||
+        presets.some((item) => item.branch !== gameBranch(input.branch)) ||
+        members.some(
+          (item) =>
+            item.clusterId === input.clusterId &&
+            gameBranch(item.branch) !== gameBranch(input.branch),
+        ))
+    )
+      throw new BusinessError('BRANCH_CONFLICT', '同一互通组需要使用相同 Steam 分支。');
+    const id = randomUUID();
+    const mapLabel = MAPS.find((item) => item.value === input.map)?.label ?? input.map;
+    const name = input.name ?? mapLabel;
+    const sessionName =
+      input.config.sessionName ?? defaultSteamServerName(name, settings?.serverNamePrefix);
+    if (sessionName.length > STEAM_SERVER_NAME_LIMIT)
+      throw new BusinessError(
+        'SESSION_NAME_TOO_LONG',
+        '默认 Steam 服名超过 80 个字符，请填写较短的服名。',
+      );
+    const instance: Instance = {
+      ...input,
+      id,
+      name,
+      mapLabel,
+      config: parse(gameConfigSchema, { ...input.config, sessionName }),
+      status: 'stopped',
+      desiredState: 'stopped',
+      installed: false,
+      filesTouched: false,
+      cpuPercent: 0,
+      memoryMb: 0,
+      pid: null,
+      startedAt: null,
+      lastError: null,
+      buildId: null,
+      createdAt: nowIso(),
+    };
+    const conflict = validatePortAllocation(instance, members);
+    if (conflict) throw new BusinessError('PORT_CONFLICT', conflict);
+    await this.db.put('instances', instance, connection);
+    await this.db.put(
+      'instance-credentials',
+      { id, rconPassword: encryptSecret(newToken()) },
+      connection,
+    );
+    await this.audit('创建地图', name, `地图：${mapLabel}，需要安装服务端后启动。`, connection);
+    return instance;
   }
   private async presetsForCluster(clusterId: string, connection: Connection) {
     if (!clusterId) return [];
@@ -1252,6 +1316,19 @@ export class ControlService {
         : '主机助手恢复连接后将终止启动。';
     }
     await this.db.put('commands', command, connection);
+    if (['stop', 'force-stop', 'delete'].includes(input.kind)) {
+      const job = await this.db.get('map-start-jobs', instanceId, connection);
+      if (job && activeMapStart(job))
+        await this.db.put(
+          'map-start-jobs',
+          {
+            ...job,
+            status: 'cancelled',
+            error: '地图已收到停止或删除指令。',
+          },
+          connection,
+        );
+    }
     const desiredState = ['start', 'restart'].includes(input.kind)
       ? 'running'
       : ['stop', 'force-stop', 'delete', 'install'].includes(input.kind)

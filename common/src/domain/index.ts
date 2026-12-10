@@ -1,4 +1,12 @@
-import type { CapacityEstimate, Command, Host, Instance, Subscription, Tribe } from '@common/types';
+import type {
+  CapacityEstimate,
+  Command,
+  Host,
+  Instance,
+  MapStartJob,
+  Subscription,
+  Tribe,
+} from '@common/types';
 
 export function isHostOnline(host: Host | null | undefined, now = Date.now()): boolean {
   return (
@@ -115,7 +123,7 @@ export function estimateCapacity(
   if (availableMemoryMb < estimatedMemoryMb) {
     const pending = reservations ? `、其他待启动地图 ${memoryGb(reservations)}` : '';
     blockingReasons.push(
-      `主机可用内存 ${memoryGb(freeMemoryMb)}，预留系统 ${memoryGb(reserveMemoryMb)}${pending}后剩余 ${memoryGb(availableMemoryMb)}，低于本地图的启动预算 ${memoryGb(estimatedMemoryMb)}。`,
+      `主机可用内存 ${memoryGb(freeMemoryMb)}，预留系统 ${memoryGb(reserveMemoryMb)}${pending}后剩余 ${memoryGb(availableMemoryMb)}，本地图的启动预算为 ${memoryGb(estimatedMemoryMb)}，还差 ${memoryGb(estimatedMemoryMb - availableMemoryMb)}。`,
     );
   }
   if (cpuPercent >= 90)
@@ -139,6 +147,46 @@ export function estimateCapacity(
   };
 }
 
+export function allocateInstancePorts(
+  hostId: string,
+  existing: readonly Pick<Instance, 'hostId' | 'gamePort' | 'queryPort' | 'rconPort'>[],
+  count: number,
+): Pick<Instance, 'gamePort' | 'queryPort' | 'rconPort'>[] | null {
+  const udp = new Set<number>();
+  const tcp = new Set<number>();
+  for (const instance of existing) {
+    if (instance.hostId !== hostId) continue;
+    udp.add(instance.gamePort);
+    udp.add(instance.gamePort + 1);
+    udp.add(instance.queryPort);
+    tcp.add(instance.rconPort);
+  }
+  const find = (preferred: number, available: (port: number) => boolean) => {
+    for (let candidate = preferred; candidate <= 65534; candidate++)
+      if (available(candidate)) return candidate;
+    for (let candidate = 1024; candidate < preferred; candidate++)
+      if (available(candidate)) return candidate;
+    return undefined;
+  };
+  const ports: NonNullable<ReturnType<typeof allocateInstancePorts>> = [];
+  for (let index = 0; index < count; index++) {
+    const gamePort = find(7777, (port) => !udp.has(port) && !udp.has(port + 1));
+    if (gamePort === undefined) return null;
+    udp.add(gamePort);
+    udp.add(gamePort + 1);
+    const queryPort = find(27015, (port) => !udp.has(port));
+    const rconPort = find(27020, (port) => !tcp.has(port));
+    if (queryPort === undefined || rconPort === undefined) return null;
+    udp.add(queryPort);
+    tcp.add(rconPort);
+    ports.push({ gamePort, queryPort, rconPort });
+  }
+  return ports;
+}
+
+export const activeMapStart = (job: MapStartJob) =>
+  ['queued', 'preparing', 'starting'].includes(job.status);
+
 export function validatePortAllocation(
   candidate: Pick<Instance, 'id' | 'hostId' | 'gamePort' | 'queryPort' | 'rconPort'>,
   existing: Instance[],
@@ -148,8 +196,10 @@ export function validatePortAllocation(
   for (const item of existing) {
     if (item.id === candidate.id || item.hostId !== candidate.hostId) continue;
     const used = [item.gamePort, item.gamePort + 1, item.queryPort];
-    if (udp.some((port) => used.includes(port)) || candidate.rconPort === item.rconPort)
-      return `端口与「${item.name}」冲突。`;
+    const conflictingPorts = udp.filter((port) => used.includes(port)).map((port) => `${port}/UDP`);
+    if (candidate.rconPort === item.rconPort) conflictingPorts.push(`${candidate.rconPort}/TCP`);
+    if (conflictingPorts.length)
+      return `端口 ${conflictingPorts.join('、')} 与「${item.name}」冲突。`;
   }
   return null;
 }

@@ -498,6 +498,32 @@ const en: Record<string, string> = {
     'Manual values take precedence for matching keys in the same file and section. Remove a manual value to restore the form value.',
   '所有地图与部落的运行状态，尽在这里。': 'Your maps, tribes and operations in one place.',
   新建地图: 'New instance',
+  一键启动: 'Start all',
+  批量创建: 'Create maps',
+  创建预览: 'Creation preview',
+  刷新预览: 'Refresh preview',
+  '正在分配可用端口…': 'Allocating available ports…',
+  自动准备服务端后启动: 'Prepare missing server files before starting',
+  批量启动进度: 'Batch startup progress',
+  查看启动进度: 'View startup progress',
+  排队中: 'Queued',
+  地图加载中: 'Loading map',
+  启动完成: 'Started',
+  启动失败: 'Startup failed',
+  清空: 'Clear',
+  待准备服务端: 'Server files needed',
+  主机离线: 'Host offline',
+  '已选 {{count}} 张地图': '{{count}} maps selected',
+  '启动 {{count}} 张地图': 'Start {{count}} maps',
+  '已启动 {{ready}} 张 · 处理中 {{pending}} 张 · 失败 {{failed}} 张':
+    '{{ready}} started · {{pending}} in progress · {{failed}} failed',
+  '暂无待启动地图。': 'No maps are waiting to start.',
+  '同一台主机逐张启动，多台主机并行。':
+    'Maps start one at a time per host. Different hosts can start in parallel.',
+  '已创建 {{count}} 张地图，可在地图管理中一键启动。':
+    'Created {{count}} maps. Start them together in map management.',
+  '每张地图预算 {{map}} GB，{{count}} 张合计约 {{total}} GB。':
+    'Budget {{map}} GB per map, about {{total}} GB total for {{count}} maps.',
   查看地址: 'View addresses',
   已启动地图地址: 'Running map addresses',
   '仅显示运行中的地图。地址取自主机管理填写的服务器 IP，端口为该地图的查询端口。':

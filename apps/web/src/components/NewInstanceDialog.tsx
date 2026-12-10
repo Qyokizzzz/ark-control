@@ -1,5 +1,18 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Alert,
+  Autocomplete,
+  Box,
+  Button,
+  Checkbox,
+  Stack,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { useTranslation } from 'react-i18next';
 import {
   MAPS,
+  createOperationId,
   GAME_BRANCHES,
   STEAM_SERVER_NAME_LIMIT,
   applyClusterPreset,
@@ -10,7 +23,7 @@ import {
   shareableServerFiles,
   workshopMods,
 } from '@ark-control/common';
-import type { ClusterPresetContent } from '@ark-control/common';
+import type { ClusterPresetContent, InstanceBatchRow } from '@ark-control/common';
 import { useWorkspaceStore } from '@/store';
 import { useWorkspaceCan } from '@/store/workspace-selection';
 import { request } from '@/api';
@@ -33,6 +46,87 @@ function pickedPreset<T extends { id: string }>(
     : (presets.find((preset) => preset.id === choice) ?? presets[0]);
 }
 
+type MapOption = (typeof MAPS)[number];
+type PreviewResult = { key: string; rows: InstanceBatchRow[]; error?: string };
+
+function MapBatchPreview({
+  previewKey,
+  result,
+  onResult,
+  busy,
+}: {
+  previewKey: string;
+  result: PreviewResult | null;
+  onResult: (result: PreviewResult | null) => void;
+  busy: boolean;
+}) {
+  const { t } = useTranslation();
+  const [revision, setRevision] = useState(0);
+  const current = result?.key === previewKey ? result : null;
+
+  useEffect(() => {
+    if (!previewKey) return;
+    let currentRequest = true;
+    void request<InstanceBatchRow[]>('/instances/batch/preview', 'POST', JSON.parse(previewKey))
+      .then((rows) => {
+        if (currentRequest) onResult({ key: previewKey, rows });
+      })
+      .catch((failure: unknown) => {
+        if (currentRequest)
+          onResult({
+            key: previewKey,
+            rows: [],
+            error: failure instanceof Error ? failure.message : '无法预览地图。',
+          });
+      });
+    return () => {
+      currentRequest = false;
+    };
+  }, [previewKey, revision, onResult]);
+
+  if (!previewKey) return null;
+  return (
+    <Stack spacing={1}>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+        <Typography variant="subtitle2">{t('创建预览')}</Typography>
+        <Button
+          size="small"
+          disabled={busy || !current}
+          onClick={() => {
+            onResult(null);
+            setRevision((value) => value + 1);
+          }}
+        >
+          {t('刷新预览')}
+        </Button>
+      </Stack>
+      {!current && (
+        <Typography variant="body2" color="text.secondary">
+          {t('正在分配可用端口…')}
+        </Typography>
+      )}
+      {current?.error && <Alert severity="error">{current.error}</Alert>}
+      {!!current?.rows.length && (
+        <Stack sx={{ maxHeight: 228, overflowY: 'auto', pr: 1 }} spacing={1}>
+          {current.rows.map(({ map, name, sessionName, gamePort, queryPort, rconPort }) => (
+            <Box key={map} sx={{ borderBottom: 1, borderColor: 'divider', pb: 1 }}>
+              <Typography variant="body2" fontWeight={600}>
+                {name}
+              </Typography>
+              <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+                {sessionName}
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                {t('游戏端口')} {gamePort} · {t('查询端口')} {queryPort} · RCON {rconPort}
+              </Typography>
+            </Box>
+          ))}
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
 export default function NewInstanceDialog({
   onClose,
   initialHostId,
@@ -48,13 +142,24 @@ export default function NewInstanceDialog({
   const hosts =
     data?.hosts.filter((item) => can('maps.create', { kind: 'host', hostId: item.id })) ?? [];
   const mutate = useMutation();
+  const { t } = useTranslation();
+  const [selectedMaps, setSelectedMaps] = useState<MapOption[]>([MAPS[0]]);
+  const [previewResult, setPreviewResult] = useState<PreviewResult | null>(null);
+  const lastBatch = useRef<{ fingerprint: string; id: string } | null>(null);
+  const batch = selectedMaps.length > 1;
+  const previewKeyFor = (values: FormValues) =>
+    batch && values.hostId
+      ? JSON.stringify({
+          hostId: values.hostId,
+          clusterId: values.clusterId,
+          maps: selectedMaps.map(({ value }) => value),
+        })
+      : '';
   const count = data?.instances.length ?? 0;
   const groupFor = (values: FormValues) =>
     catalog.groups.find((group) => group.id === values.clusterId);
   const mapNameFor = (values: FormValues) =>
-    values.customMapName === true
-      ? String(values.name)
-      : (MAPS.find((map) => map.value === values.map)?.label ?? String(values.map));
+    values.customMapName === true ? String(values.name) : (selectedMaps[0]?.label ?? '');
   const steamNameFor = (values: FormValues) =>
     values.customSteamName === true
       ? String(values.sessionName)
@@ -112,16 +217,26 @@ export default function NewInstanceDialog({
           workshopMods(configuration).length,
         )
       : null;
+    const budget = estimate
+      ? t('每张地图预算 {{map}} GB，{{count}} 张合计约 {{total}} GB。', {
+          map: (estimate.estimatedMemoryMb / 1024).toFixed(1),
+          count: selectedMaps.length,
+          total: ((estimate.estimatedMemoryMb * selectedMaps.length) / 1024).toFixed(1),
+        })
+      : '';
     const helper = !estimate
       ? '先选择主机。'
-      : `启动资源${{ sufficient: '预计充足', tight: '接近上限', insufficient: '不足', unknown: '等待主机采样' }[estimate.verdict]}。地图内存预算约 ${(estimate.estimatedMemoryMb / 1024).toFixed(1)} GB。${estimate.blockingReasons.join(' ')}`;
-    return [
+      : batch
+        ? budget +
+          (estimate.verdict === 'unknown'
+            ? '等待主机资源采样。'
+            : `当前可用于启动的内存约 ${(estimate.availableMemoryMb / 1024).toFixed(1)} GB。`) +
+          estimate.blockingReasons.join(' ')
+        : `启动资源${{ sufficient: '预计充足', tight: '接近上限', insufficient: '不足', unknown: '等待主机采样' }[estimate.verdict]}。地图内存预算约 ${(estimate.estimatedMemoryMb / 1024).toFixed(1)} GB。${estimate.blockingReasons.join(' ')}`;
+    const form: Field[] = [
       {
-        key: 'map',
+        key: 'maps',
         label: '地图',
-        kind: 'select',
-        required: true,
-        options: MAPS.map((item) => ({ value: item.value, label: item.label })),
       },
       {
         key: 'branch',
@@ -196,9 +311,44 @@ export default function NewInstanceDialog({
       { key: 'autoRestart', label: '自动拉起', kind: 'switch' },
       { key: 'autoBranchUpdate', label: '自动跟随分支更新（备份后维护重启）', kind: 'switch' },
     ];
+    return batch
+      ? [
+          ...form.filter(
+            ({ key }) =>
+              !['name', 'sessionName', 'gamePort', 'queryPort', 'rconPort'].includes(key),
+          ),
+          { key: 'batchPreview', label: '创建预览' },
+        ]
+      : form;
   };
   const handleSubmit = (values: FormValues) => {
     const draft = configFor(values);
+    if (batch) {
+      if (previewResult?.key !== previewKeyFor(values) || !previewResult.rows.length)
+        throw new Error(t('请等待地图和端口预览完成。'));
+      const payload = {
+        hostId: values.hostId,
+        clusterId: values.clusterId,
+        autoRestart: values.autoRestart,
+        branch: values.branch,
+        autoBranchUpdate: values.autoBranchUpdate,
+        serverFileSource: values.serverFileSource,
+        config: {
+          ...gameConfigSchema.parse({ ...draft, sessionName: defaults.sessionName }),
+          sessionName: undefined,
+        },
+        maps: previewResult.rows,
+      };
+      const fingerprint = JSON.stringify(payload);
+      if (lastBatch.current?.fingerprint !== fingerprint)
+        lastBatch.current = { fingerprint, id: createOperationId() };
+      const idempotencyKey = lastBatch.current.id;
+      return mutate(
+        () => request<string[]>('/instances/batch', 'POST', { ...payload, idempotencyKey }),
+        (ids) => t('已创建 {{count}} 张地图，可在地图管理中一键启动。', { count: ids.length }),
+      );
+    }
+    if (!selectedMaps.length) throw new Error(t('请至少选择一张地图。'));
     if (draft.sessionName.trim().length > STEAM_SERVER_NAME_LIMIT)
       throw new Error('默认 Steam 服名超过 80 个字符，请填写较短的服名。');
     const config = gameConfigSchema.parse(draft);
@@ -206,7 +356,7 @@ export default function NewInstanceDialog({
       request('/instances', 'POST', {
         name: values.customMapName === true ? mapNameFor(values) : undefined,
         hostId: values.hostId,
-        map: values.map,
+        map: selectedMaps[0]!.value,
         gamePort: Number(values.gamePort),
         queryPort: Number(values.queryPort),
         rconPort: Number(values.rconPort),
@@ -239,7 +389,6 @@ export default function NewInstanceDialog({
         autoBranchUpdate: true,
         hostId: hosts.find((item) => item.id === initialHostId)?.id ?? hosts[0]?.id ?? '',
         serverFileSource: initialFileSource ?? 'auto',
-        map: 'TheIsland',
         maxPlayers: '20',
         gamePort: String(7777 + count * 2),
         queryPort: String(27015 + count),
@@ -253,6 +402,74 @@ export default function NewInstanceDialog({
       onClose={onClose}
       onSubmit={handleSubmit}
       renderField={(field, values, change, busy) => {
+        if (field.key === 'maps') {
+          return (
+            <Stack spacing={0.5}>
+              <Autocomplete<MapOption, true>
+                multiple
+                disableCloseOnSelect
+                disabled={busy}
+                options={MAPS}
+                value={selectedMaps}
+                onChange={(_event, maps) => setSelectedMaps(maps)}
+                getOptionLabel={(option) => t(option.label)}
+                limitTags={3}
+                renderOption={(props, option, { selected }) => {
+                  const { key, ...row } = props;
+                  return (
+                    <li key={key} {...row}>
+                      <Checkbox
+                        checked={selected}
+                        size="small"
+                        tabIndex={-1}
+                        disableRipple
+                        sx={{ mr: 1 }}
+                      />
+                      {t(option.label)}
+                    </li>
+                  );
+                }}
+                renderInput={(params) => <TextField {...params} label={t('地图')} />}
+              />
+              <Stack
+                direction="row"
+                alignItems="center"
+                justifyContent="space-between"
+                flexWrap="wrap"
+              >
+                <Typography variant="caption" color="text.secondary">
+                  {t('已选 {{count}} 张地图', { count: selectedMaps.length })}
+                </Typography>
+                <Stack direction="row">
+                  <Button
+                    size="small"
+                    disabled={busy || selectedMaps.length === MAPS.length}
+                    onClick={() => setSelectedMaps([...MAPS])}
+                  >
+                    {t('全选')}
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={busy || !selectedMaps.length}
+                    onClick={() => setSelectedMaps([])}
+                  >
+                    {t('清空')}
+                  </Button>
+                </Stack>
+              </Stack>
+            </Stack>
+          );
+        }
+        if (field.key === 'batchPreview') {
+          return (
+            <MapBatchPreview
+              previewKey={previewKeyFor(values)}
+              result={previewResult}
+              onResult={setPreviewResult}
+              busy={busy}
+            />
+          );
+        }
         if (field.key === 'name' || field.key === 'sessionName') {
           const isMapName = field.key === 'name';
           const customNameKey = isMapName ? 'customMapName' : 'customSteamName';
@@ -305,7 +522,11 @@ export default function NewInstanceDialog({
           );
         }
       }}
-      submitLabel="创建地图"
+      submitDisabled={(values) =>
+        !selectedMaps.length ||
+        (batch && (previewResult?.key !== previewKeyFor(values) || !previewResult.rows.length))
+      }
+      submitLabel={batch ? '批量创建' : '创建地图'}
     />
   );
 }

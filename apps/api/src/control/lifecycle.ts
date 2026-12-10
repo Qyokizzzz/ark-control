@@ -81,6 +81,7 @@ export async function removeInstanceResources(
     await db.remove('connection-networks', network.id, connection);
     await db.remove('connection-credentials', network.id, connection);
   }
+  await db.remove('map-start-jobs', instanceId, connection);
   await db.remove('instance-credentials', instanceId, connection);
   await db.remove('instances', instanceId, connection);
 }

@@ -1,0 +1,212 @@
+import { randomUUID } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import {
+  MAPS,
+  SHARED_MAP_FILES_FEATURE,
+  createInstanceBatchSchema,
+  createInstanceSchema,
+  startMapBatchSchema,
+} from '@ark-control/common';
+import type { Command, Host, Instance, MapStartJob } from '@ark-control/common';
+
+vi.mock('@/infrastructure', () => ({
+  Database: class {},
+  BusinessError: class extends Error {
+    constructor(
+      public code: string,
+      message: string,
+    ) {
+      super(message);
+    }
+  },
+  encryptSecret: (value: string) => value,
+  newToken: () => randomUUID(),
+  parse: (schema: { parse: (input: unknown) => unknown }, input: unknown) => schema.parse(input),
+}));
+vi.mock('@/control/config-changes', () => ({ configurationChanges: vi.fn() }));
+vi.mock('@/control/lifecycle', async () => import('./lifecycle'));
+vi.mock('@/workspaces/access', () => ({
+  allowed: () => true,
+  requireAccess: vi.fn(),
+  requireAccountAccess: vi.fn(),
+  hostTarget: (hostId: string) => ({ hostId }),
+}));
+vi.mock('@/workspaces/context', () => ({ workspaceContext: { getStore: () => undefined } }));
+vi.mock('@/workspaces/dashboard', () => ({ workspaceDashboard: vi.fn() }));
+vi.mock('@/qq/platform-bot', () => ({ withPlatformBot: vi.fn() }));
+vi.mock('@/qq/businesses', () => ({ attachBotBusinesses: vi.fn() }));
+
+import { ControlService } from './control.service';
+import { advanceMapStarts, queueMapStarts } from './map-starts';
+
+function fixture() {
+  type Row = { id: string; status?: string };
+  const scope = randomUUID();
+  let resources = new Map<string, Row>();
+  const list = async <T extends Row = Row>(kind: string) =>
+    structuredClone(
+      [...resources].filter(([key]) => key.startsWith(kind + '/')).map(([, row]) => row),
+    ) as T[];
+  const db = {
+    workspaceId: scope,
+    list,
+    get: async <T extends Row = Row>(kind: string, id: string) =>
+      structuredClone(resources.get(kind + '/' + id) ?? null) as T | null,
+    put: async <T extends Row>(kind: string, row: T) => {
+      resources.set(kind + '/' + row.id, structuredClone(row));
+    },
+    listBy: async () => [],
+    inStates: async (kind: string, states: string[]) =>
+      (await list(kind)).filter((row) => states.includes(row.status ?? '')),
+    async transaction<T>(run: (connection: never) => Promise<T>) {
+      const snapshot = structuredClone(resources);
+      try {
+        return await run({} as never);
+      } catch (error) {
+        resources = snapshot;
+        throw error;
+      }
+    },
+    findIdempotentCommand: async (key: string) =>
+      (await list<Command>('commands')).find(({ idempotencyKey }) => idempotencyKey === key),
+  };
+  const control = new ControlService(db as never);
+  const addHost = async () => {
+    const host = {
+      id: randomUUID(),
+      status: 'online',
+      features: [SHARED_MAP_FILES_FEATURE, 'steam-branches-v1'],
+      lastSeenAt: new Date(Date.now() + 1000).toISOString(),
+    } as Host;
+    await db.put('hosts', host);
+    return host;
+  };
+  const tick = () =>
+    db.transaction(async (connection) =>
+      advanceMapStarts(
+        db as never,
+        control,
+        {
+          instances: await list<Instance>('instances'),
+          hosts: await list<Host>('hosts'),
+          commands: await list<Command>('commands'),
+        },
+        connection,
+      ),
+    );
+  return { control, db, addHost, tick };
+}
+
+it('previews and creates all twelve maps with shared settings and rolls back a late port conflict', async () => {
+  const { control, db, addHost } = fixture();
+  const host = await addHost();
+  const existing = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  await db.put('cluster-settings', {
+    id: 'cluster-12',
+    branch: 'public',
+    serverNamePrefix: '十二通',
+  });
+  const rows = await control.previewInstanceBatch({
+    hostId: host.id,
+    clusterId: 'cluster-12',
+    maps: MAPS.map(({ value }) => value),
+  });
+  expect(rows).toHaveLength(12);
+  expect(rows[0]).toMatchObject({
+    name: '孤岛',
+    sessionName: '十二通-孤岛',
+    gamePort: 7779,
+    queryPort: 27016,
+  });
+  expect(rows.some((row) => row.rconPort === existing.rconPort)).toBe(false);
+
+  const config = { maxPlayers: 60, pve: false, harvest: 50, modIds: ['731604991'] };
+  const payload = createInstanceBatchSchema.parse({
+    hostId: host.id,
+    clusterId: 'cluster-12',
+    maps: rows,
+    config,
+    idempotencyKey: randomUUID(),
+  });
+  const conflict = { ...rows[11]!, rconPort: rows[0]!.rconPort };
+  await expect(
+    control.createInstanceBatch({ ...payload, maps: [...rows.slice(0, 11), conflict] }),
+  ).rejects.toThrow('TCP');
+  expect(await db.list('instances')).toHaveLength(1);
+  const ids = await control.createInstanceBatch(payload);
+  expect(await control.createInstanceBatch(payload)).toEqual(ids);
+  const created = (await db.list<Instance>('instances')).filter((map) => ids.includes(map.id));
+  expect(created).toHaveLength(12);
+  expect(created.every((map) => map.config.harvest === 50 && map.status === 'stopped')).toBe(true);
+  expect(new Set(created.map((map) => map.config.sessionName)).size).toBe(12);
+});
+
+it('prepares and starts maps sequentially per host, with independent progress and retries elsewhere', async () => {
+  const { control, db, addHost, tick } = fixture();
+  const firstHost = await addHost();
+  const secondHost = await addHost();
+  const addMap = async (
+    host: Host,
+    map: 'TheIsland' | 'Gen2',
+    gamePort: number,
+    installed: boolean,
+  ) => {
+    const row = await control.createInstance(
+      createInstanceSchema.parse({
+        hostId: host.id,
+        map,
+        gamePort,
+        queryPort: gamePort + 10,
+        rconPort: gamePort + 20,
+      }),
+    );
+    const instance = { ...row, installed };
+    await db.put('instances', instance);
+    return instance;
+  };
+  const first = await addMap(firstHost, 'TheIsland', 7777, false);
+  const next = await addMap(firstHost, 'Gen2', 7781, true);
+  const other = await addMap(secondHost, 'TheIsland', 7777, true);
+  const running = { ...(await addMap(secondHost, 'Gen2', 7781, true)), status: 'running' as const };
+  await db.put('instances', running);
+  const input = startMapBatchSchema.parse({
+    instanceIds: [first.id, next.id, other.id, running.id],
+  });
+  await queueMapStarts(db as never, input);
+  expect(await queueMapStarts(db as never, input)).toHaveLength(3);
+
+  await tick();
+  const started = await db.list<Command>('commands');
+  expect(started.map(({ instanceId, kind }) => [instanceId, kind])).toEqual([
+    [first.id, 'install'],
+    [other.id, 'start'],
+  ]);
+  const installation = started[0]!;
+  await db.put('commands', {
+    ...installation,
+    status: 'succeeded',
+    completedAt: new Date().toISOString(),
+  });
+  await tick();
+  expect(await db.list('commands')).toHaveLength(2);
+  await db.put('instances', { ...first, installed: true });
+  await tick();
+  const launch = (await db.list<Command>('commands')).find(
+    (task) => task.instanceId === first.id && task.kind === 'start',
+  );
+  expect(launch).toBeDefined();
+  expect(await db.list('commands')).toHaveLength(3);
+
+  await db.put('commands', { ...launch!, status: 'failed', error: 'RCON 端口 7797/TCP 被占用。' });
+  await tick();
+  expect(await db.get<MapStartJob>('map-start-jobs', first.id)).toMatchObject({
+    status: 'failed',
+    error: 'RCON 端口 7797/TCP 被占用。',
+  });
+  expect(await db.get<MapStartJob>('map-start-jobs', next.id)).toMatchObject({
+    status: 'starting',
+  });
+  expect(await db.get<MapStartJob>('map-start-jobs', running.id)).toBeNull();
+});

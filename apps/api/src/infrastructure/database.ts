@@ -170,6 +170,8 @@ export interface RecordMap {
   'plugin-requests': { id: string; fingerprint: string; commandIds: string[] };
   'server-files': ServerFiles;
   'file-tasks': FileTask;
+  'map-start-jobs': import('@ark-control/common').MapStartJob;
+  'instance-batch-requests': { id: string; fingerprint: string; instanceIds: string[] };
   'instance-cleanups': {
     id: string;
     hostId: string;

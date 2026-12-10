@@ -34,7 +34,7 @@ export default function FormDialog({
   onClose: () => void;
   onSubmit: (values: FormValues) => Promise<unknown>;
   submitLabel?: string;
-  submitDisabled?: boolean;
+  submitDisabled?: boolean | ((values: FormValues) => boolean);
   description?: string;
   renderField?: (
     field: Field,
@@ -47,10 +47,11 @@ export default function FormDialog({
   const [values, setValues] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const disabled = typeof submitDisabled === 'function' ? submitDisabled(values) : submitDisabled;
   const handleSubmit = useCallback(
     async (event: FormEvent) => {
       event.preventDefault();
-      if (busy || submitDisabled) return;
+      if (busy || disabled) return;
       setBusy(true);
       setError(null);
       try {
@@ -62,7 +63,7 @@ export default function FormDialog({
         setBusy(false);
       }
     },
-    [busy, onClose, onSubmit, submitDisabled, values],
+    [busy, disabled, onClose, onSubmit, values],
   );
   return (
     <Dialog open onClose={busy ? undefined : onClose}>
@@ -100,7 +101,7 @@ export default function FormDialog({
           <Button
             type="submit"
             variant="contained"
-            disabled={busy || submitDisabled}
+            disabled={busy || disabled}
             endIcon={<ArrowRightIcon size={16} />}
           >
             {busy ? t('正在处理…') : t(submitLabel)}

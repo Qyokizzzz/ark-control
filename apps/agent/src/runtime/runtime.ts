@@ -22,6 +22,7 @@ import { createBackup, restoreBackup } from '@/backups';
 import { delay, forceStop, pidInUse, processMatches, processMetrics } from '@/runtime/processes';
 import { exists, installServer, serverExecutable } from '@/runtime/install';
 import { launchArguments, writeSettings } from '@/runtime/settings';
+import { checkGamePorts } from './ports';
 import { removeManagedInstance } from '@/runtime/cleanup';
 import { PluginRuntime } from '@/server-plugins';
 import { prepareWorkshopMods } from '@/runtime/workshop';
@@ -334,6 +335,8 @@ export class GameRuntime {
       'Logs',
     );
     await mkdir(logDirectory, { recursive: true });
+    signal.throwIfAborted();
+    await checkGamePorts(instance);
     signal.throwIfAborted();
     const outputFile = openSync(inside(logDirectory, 'ArkControlProcess.log'), 'a', 0o600);
     let child;

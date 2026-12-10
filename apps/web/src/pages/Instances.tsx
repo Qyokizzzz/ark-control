@@ -4,6 +4,7 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -11,9 +12,16 @@ import {
   Stack,
   Typography,
 } from '@mui/material';
-import { ArrowRightIcon, GearSixIcon, LinkIcon, PlugIcon, PlusIcon } from '@phosphor-icons/react';
+import {
+  ArrowRightIcon,
+  GearSixIcon,
+  LinkIcon,
+  PlayIcon,
+  PlugIcon,
+  PlusIcon,
+} from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
-import { effectiveGameConfig, instanceTarget } from '@ark-control/common';
+import { activeMapStart, effectiveGameConfig, instanceTarget } from '@ark-control/common';
 import { useWorkspaceStore } from '@/store';
 import { useWorkspaceCan, useWorkspaceSelection } from '@/store/workspace-selection';
 import {
@@ -27,6 +35,7 @@ import {
 } from '@/components';
 import { NewInstanceDialog } from '@/components';
 import ChangeClusterDialog from '@/components/ChangeClusterDialog';
+import BulkStartDialog from '@/components/BulkStartDialog';
 
 function publicEndpoint(address: string, queryPort: number) {
   const raw = address
@@ -63,6 +72,9 @@ export default function Instances() {
     can('maps.create', { kind: 'host', hostId: host.id }),
   );
   const [create, setCreate] = useState(false);
+  const [bulkStart, setBulkStart] = useState(false);
+  const canStart = data?.instances.some((map) => can('maps.start', instanceTarget(map)));
+  const startJobs = new Map(data?.mapStarts?.filter(activeMapStart).map((job) => [job.id, job]));
   const [changingCluster, setChangingCluster] = useState<string | null>(null);
   const [addressesOpen, setAddressesOpen] = useState(false);
   const handleCreateClick = useCallback(() => setCreate(true), []);
@@ -110,6 +122,15 @@ export default function Instances() {
             >
               {t('查看地址')}
             </Button>
+            {canStart && (
+              <Button
+                variant="outlined"
+                startIcon={<PlayIcon size={18} />}
+                onClick={() => setBulkStart(true)}
+              >
+                {t('一键启动')}
+              </Button>
+            )}
             {canCreate && (
               <Button
                 variant="contained"
@@ -140,7 +161,11 @@ export default function Instances() {
             >
               <Stack direction="row" justifyContent="space-between" sx={{ mb: 3 }}>
                 <MapArt map={instance.map} size={64} />
-                <Status value={instance.status} />
+                {startJobs.get(instance.id)?.status === 'queued' ? (
+                  <Chip size="small" label={t('排队中')} />
+                ) : (
+                  <Status value={instance.status} />
+                )}
               </Stack>
               <Typography variant="h4" sx={{ mb: 1 }}>
                 {instance.name}
@@ -230,6 +255,7 @@ export default function Instances() {
         </Surface>
       )}
       {create && <NewInstanceDialog onClose={() => setCreate(false)} />}
+      {bulkStart && <BulkStartDialog onClose={() => setBulkStart(false)} />}
       {clusterMap && (
         <ChangeClusterDialog instance={clusterMap} onClose={() => setChangingCluster(null)} />
       )}
