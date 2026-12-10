@@ -81,7 +81,7 @@ export class AgentsController {
   @Post('heartbeat') heartbeat(@Req() request: AgentRequest, @Body() body: unknown) {
     const input = parse(
       z.object({
-        features: z.array(z.string().max(80)).max(20).optional(),
+        features: z.array(z.string().max(80)).max(64).optional(),
         branchBuilds: z
           .array(
             z.object({
