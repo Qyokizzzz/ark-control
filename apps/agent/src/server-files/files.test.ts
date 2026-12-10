@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   lstat,
   mkdir,
@@ -16,10 +16,20 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
+import archiver from 'archiver';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gameConfigSchema } from '@ark-control/common';
-import type { AgentFileTask, AgentInstance, FileOperation, ServerFiles } from '@ark-control/common';
+import type {
+  AgentCommand,
+  AgentFileTask,
+  AgentInstance,
+  FileOperation,
+  ServerFiles,
+} from '@ark-control/common';
 import { FileLibrary, copyServerTree } from './index';
+import { PluginRuntime } from '@/server-plugins';
 import * as install from '@/runtime/install';
 import * as processes from '@/runtime/processes';
 import { writeSettings } from '@/runtime/settings';
@@ -467,6 +477,86 @@ describe('server file library', () => {
     expect(await readFile(firstPdb, 'utf8')).toBe('updated branch PDB');
     expect(await readFile(secondPdb, 'utf8')).toBe('updated branch PDB');
   });
+  it.runIf(process.platform === 'win32')(
+    'waits for a shared asset before installing a plugin on a stopped map',
+    async () => {
+      const { root, config, library } = await fixture();
+      const file = asset(config.hostId);
+      const target = { ...map(config.hostId), serverFileSource: file.id };
+      const peer = { ...map(config.hostId), serverFileSource: file.id };
+      const shared = join(root, 'maps', file.id);
+      const executable = install.serverExecutableAt(shared);
+      const bin = dirname(executable);
+      await mkdir(bin, { recursive: true });
+      await writeFile(executable, 'fixture server');
+      await writeFile(join(shared, '.ark-control-install.json'), '{"branch":"public"}');
+      await writeFile(join(bin, 'ShooterGameServer.pdb'), 'fixture symbols');
+      await library.prepare(target, {}, () => undefined, signal());
+      await library.prepare(peer, {}, () => undefined, signal());
+
+      const header = Buffer.alloc(128);
+      header.writeUInt16LE(0x5a4d);
+      header.writeUInt32LE(64, 60);
+      header.writeUInt32LE(0x4550, 64);
+      header.writeUInt16LE(0x8664, 68);
+      header.writeUInt16LE(0x2000, 86);
+      const zip = archiver('zip');
+      const bytes = buffer(zip.pipe(new PassThrough()));
+      zip.append(header, { name: 'version.dll' });
+      zip.append(header, { name: 'msdia140.dll' });
+      await zip.finalize();
+      const archive = await bytes;
+      const command = {
+        id: randomUUID(),
+        instanceId: target.id,
+        instance: target,
+        kind: 'install-plugins',
+        payload: {
+          branch: 'public',
+          dependencies: [],
+          items: [
+            {
+              pluginId: 'arkapi',
+              archive: {
+                id: randomUUID(),
+                size: archive.length,
+                sha256: createHash('sha256').update(archive).digest('hex'),
+              },
+            },
+          ],
+        },
+      } as unknown as AgentCommand;
+      const downloadPlugin = vi.fn(async (_commandId: string, _pluginId: string, path: string) =>
+        writeFile(path, archive),
+      );
+      const runtime = new PluginRuntime(root, { downloadPlugin }, library);
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const otherWork = library.withMapFiles(
+        peer.id,
+        signal(),
+        () => undefined,
+        () => hold,
+      );
+      const output = vi.fn();
+      const installation = runtime.install(command, signal(), output);
+      try {
+        await vi.waitFor(() =>
+          expect(output).toHaveBeenCalledWith('正在等待此地图的服务端文件操作完成。'),
+        );
+        expect(downloadPlugin).not.toHaveBeenCalled();
+      } finally {
+        release();
+        await otherWork;
+      }
+      expect(await installation).toMatchObject({ plugins: { installed: ['arkapi'], pid: null } });
+      expect(library.isBusy(target.id)).toBe(false);
+      expect(await readFile(join(bin, 'version.dll')).catch(() => null)).toBeNull();
+    },
+    30_000,
+  );
   it('rejects a Steam game client and retains an incomplete import for retry', async () => {
     const value = await fixture();
     const source = await folder();

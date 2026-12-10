@@ -183,6 +183,8 @@ export const managementPermission = {
   logout: 'players.write',
   'shop-read': 'shop.write',
   'shop-publish': 'shop.write',
+  'wallet-bind': 'shop.write',
+  'wallet-notify': 'commerce.write',
 } as const satisfies Record<import('@common/types').ManagementTask['kind'], WorkspacePermission>;
 export function workspaceCan(
   workspace: Pick<WorkspaceInfo, 'id' | 'role' | 'grants'>,

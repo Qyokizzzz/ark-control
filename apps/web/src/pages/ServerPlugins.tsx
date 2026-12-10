@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next';
 import {
   ARKSHOP_UI_WORKSHOP_ID,
   PLUGIN_ARCHIVE_LIMIT,
+  PLUGIN_REPORT_LIMIT,
   createOperationId,
   defaultPluginDependencies,
   orderPluginPackages,
@@ -452,7 +453,29 @@ function PluginInstallation({
   const attempt = useRef({ key: '', fingerprint: '' });
   const maps = data.maps.filter(({ scopeId }) => scope?.id === scopeId);
   const { packages } = data;
-  const active = packages.filter((item) => selectedPackages.includes(packageKey(item)));
+  const oppositeShop = scope?.mode === 'independent' ? 'arkshop' : 'ark-control-shop';
+  const selectable = new Set<string>();
+  for (const branch of new Set(maps.map((map) => map.branch))) {
+    const matching = packages.filter((item) => item.branch === branch);
+    const incompatible = new Set<PluginKey>([
+      oppositeShop,
+      ...pluginDependents(
+        oppositeShop,
+        matching.map(({ pluginId }) => pluginId),
+        Object.fromEntries(
+          matching.map(({ pluginId, dependencies }) => [
+            pluginId,
+            dependencies ?? defaultPluginDependencies(pluginId),
+          ]),
+        ),
+      ),
+    ]);
+    for (const item of matching)
+      if (!incompatible.has(item.pluginId)) selectable.add(packageKey(item));
+  }
+  const active = packages.filter(
+    (item) => selectable.has(packageKey(item)) && selectedPackages.includes(packageKey(item)),
+  );
   const title = (item: PackageEntry) => item.pluginName ?? t(pluginName(item.pluginId));
   const packageTitles = new Map(packages.map((item) => [packageKey(item), title(item)]));
   const nameInBranch = (pluginId: PluginKey, branch: GameBranch) =>
@@ -469,13 +492,6 @@ function PluginInstallation({
       else if (!needed.length) blocked = '这张地图已安装所选插件';
       else if (!map.pluginLibrarySupported || (needed.length > 1 && !map.pluginManagementSupported))
         blocked = '请更新并重启主机助手';
-      else if (
-        needed.some(
-          ({ pluginId }) =>
-            pluginId === (scope?.mode === 'arkshop' ? 'ark-control-shop' : 'arkshop'),
-        )
-      )
-        blocked = '请先切换互通组的商店模式';
       else if (circular) blocked = '选中的安装包存在循环依赖。';
       else if (missing.length && !map.report) blocked = '等待主机助手检测前置插件';
     }
@@ -491,29 +507,33 @@ function PluginInstallation({
     ({ blocked, missing }) => active.length > 0 && !blocked && !missing.length,
   );
   const selected = eligible.filter(({ map }) => !deselected.includes(map.id));
+  const selectedBranches = new Set(selected.map(({ map }) => map.branch));
+  const installPackages = active.filter(({ branch }) => selectedBranches.has(branch));
+  const tooManyPackages = installPackages.length > PLUGIN_REPORT_LIMIT;
   const toggleMap = (id: string, checked: boolean) =>
     setDeselected((current) =>
       checked ? current.filter((item) => item !== id) : [...current, id],
     );
   const uninstallMap = maps.find((map) => map.id === uninstalling);
 
-  function choose(item: PackageEntry, checked: boolean) {
-    const key = packageKey(item);
+  function choose(keys: string[], checked: boolean) {
     setSelectedPackages((current) =>
-      checked ? [...new Set([...current, key])] : current.filter((value) => value !== key),
+      checked
+        ? [...new Set([...current, ...keys])]
+        : current.filter((value) => !keys.includes(value)),
     );
     setError('');
     setNotice('');
   }
 
   async function install() {
-    if (!scope || !active.length || !selected.length) return;
+    if (!scope || !installPackages.length || tooManyPackages) return;
     const mapIds = selected.map(({ map }) => map.id).sort();
-    const targets = active.map(({ branch, pluginId }) => ({ branch, pluginId }));
+    const targets = installPackages.map(({ branch, pluginId }) => ({ branch, pluginId }));
     const fingerprint = JSON.stringify([
       scope.id,
       mapIds,
-      active.map((item) => [packageKey(item), item.uploadedAt]),
+      installPackages.map((item) => [packageKey(item), item.uploadedAt]),
     ]);
     if (attempt.current.fingerprint !== fingerprint)
       attempt.current = { fingerprint, key: createOperationId() };
@@ -551,7 +571,7 @@ function PluginInstallation({
           branch={active[0]?.branch ?? maps[0]?.branch ?? 'public'}
           onClose={() => setShowUpload(false)}
           onUploaded={async (item) => {
-            choose(item, true);
+            choose([packageKey(item)], true);
             setNotice(t('已上传 {{plugin}}。选择地图后可安装。', { plugin: title(item) }));
             await refresh();
           }}
@@ -568,7 +588,7 @@ function PluginInstallation({
               `/server-plugins/packages/${deleting.branch}/${encodeURIComponent(deleting.pluginId)}`,
               'DELETE',
             );
-            choose(deleting, false);
+            choose([packageKey(deleting)], false);
             setError('');
             setNotice(t('已删除插件安装包。'));
             await refresh();
@@ -606,24 +626,42 @@ function PluginInstallation({
             gap={1}
           >
             <Typography variant="h4">{t('服务端插件列表')}</Typography>
-            {data.canUpload && (
-              <Button
-                variant="outlined"
-                color="inherit"
-                size="small"
-                disabled={busy}
-                onClick={() => setShowUpload(true)}
-                startIcon={<UploadSimpleIcon size={16} />}
-              >
-                {t('上传插件包')}
-              </Button>
-            )}
+            <Stack direction="row" flexWrap="wrap" gap={1} alignItems="center">
+              {packages.length > 0 && (
+                <FormControlLabel
+                  sx={{ m: 0 }}
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={selectable.size > 0 && active.length === selectable.size}
+                      indeterminate={active.length > 0 && active.length < selectable.size}
+                      disabled={busy || !selectable.size}
+                      onChange={(_, checked) => choose([...selectable], checked)}
+                    />
+                  }
+                  label={t('全选可用插件')}
+                />
+              )}
+              {data.canUpload && (
+                <Button
+                  variant="outlined"
+                  color="inherit"
+                  size="small"
+                  disabled={busy}
+                  onClick={() => setShowUpload(true)}
+                  startIcon={<UploadSimpleIcon size={16} />}
+                >
+                  {t('上传插件包')}
+                </Button>
+              )}
+            </Stack>
           </Stack>
           {packages.length ? (
             <Stack component="ul" divider={<Divider component="li" />} sx={{ p: 0, mb: 0 }}>
               {packages.map((item) => {
                 const key = packageKey(item);
-                const isSelected = selectedPackages.includes(key);
+                const canSelect = selectable.has(key);
+                const isSelected = canSelect && selectedPackages.includes(key);
                 return (
                   <Stack
                     component="li"
@@ -646,8 +684,8 @@ function PluginInstallation({
                         <Checkbox
                           size="small"
                           checked={isSelected}
-                          disabled={busy || !maps.length}
-                          onChange={(_, checked) => choose(item, checked)}
+                          disabled={busy || !canSelect}
+                          onChange={(_, checked) => choose([key], checked)}
                         />
                       }
                       label={
@@ -738,10 +776,17 @@ function PluginInstallation({
                   />
                 ))}
               </Box>
+              {tooManyPackages && (
+                <Alert severity="warning" sx={{ mb: 2 }}>
+                  {t('单次最多安装 {{count}} 个插件包，请减少勾选。', {
+                    count: PLUGIN_REPORT_LIMIT,
+                  })}
+                </Alert>
+              )}
               <Button
                 variant="contained"
                 fullWidth
-                disabled={busy || !selected.length}
+                disabled={busy || !selected.length || tooManyPackages}
                 onClick={() => void install()}
               >
                 {t('为 {{count}} 张地图安装', { count: selected.length })}

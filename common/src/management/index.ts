@@ -8,6 +8,7 @@ export * from './player-guard';
 export * from './player-events';
 export * from './qq-player-commands';
 export * from './qq-coin-activities';
+export * from './arkshop-wallet';
 
 export const arkShopUiKeys = [
   'F1',

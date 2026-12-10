@@ -469,6 +469,7 @@ export interface PlayerPresence {
   instanceId: string;
   sampledAt: string;
   source: 'rcon' | 'bridge';
+  walletSignature?: string;
   players: {
     steamId: string;
     name: string;
@@ -504,6 +505,7 @@ export interface ManagedPlayer {
   note: string;
   balance: number | null;
   balanceUpdatedAt: string | null;
+  balanceWalletSignature?: string;
   vip: { group: string; expiresAt: string | null }[];
   vipUpdatedAt: string | null;
 }
@@ -526,7 +528,9 @@ export type ManagementKind =
   | 'unban'
   | 'logout'
   | 'shop-read'
-  | 'shop-publish';
+  | 'shop-publish'
+  | 'wallet-bind'
+  | 'wallet-notify';
 export interface ManagementTask {
   id: string;
   scopeId: string;
@@ -618,6 +622,7 @@ export interface ManagementState {
   shopMode: import('@common/management').ShopMode | null;
   independentCatalog: import('@common/management').IndependentCatalog | null;
   links: EconomyLink[];
+  arkShopWallet?: import('@common/management').ArkShopWalletBinding | null;
   settings: ManagementSettings | null;
   rollouts: BranchRollout[];
 }

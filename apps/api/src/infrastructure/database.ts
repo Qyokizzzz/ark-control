@@ -30,6 +30,7 @@ import type {
   LedgerEntry,
   ShopDraft,
   EconomyLink,
+  ArkShopWalletBinding,
   ManagementSettings,
   IndependentCatalog,
   IndependentWallet,
@@ -161,6 +162,7 @@ export interface RecordMap {
   'shop-orders': ShopOrder;
   'shop-purchase-counts': { id: string; count: number };
   'economy-links': EconomyLink;
+  'arkshop-wallets': ArkShopWalletBinding;
   'management-settings': ManagementSettings;
   'branch-rollouts': BranchRollout;
   'management-requests': { id: string; fingerprint: string; taskIds: string[] };

@@ -503,8 +503,6 @@ export class GameRuntime {
           'mods-update',
           'delete',
           'sync-config',
-          'install-plugins',
-          'uninstall-plugin',
         ].includes(command.kind)
       )
         throw new Error('此地图的服务端文件正在操作，请等待文件任务完成。');
@@ -527,10 +525,8 @@ export class GameRuntime {
         }
         case 'install-plugins': {
           if (await this.alive(instance)) throw new Error('请先停止地图。');
-          const installed = this.files
-            ? (await this.files.installation(instance)).installed
-            : await exists(serverExecutable(root, instance.id));
-          if (!installed) throw new Error('此地图的游戏服务端文件不存在，请先安装地图。');
+          if (!this.files && !(await exists(serverExecutable(root, instance.id))))
+            throw new Error('此地图的游戏服务端文件不存在，请先安装地图。');
           return await this.plugins.install(command, signal, output);
         }
         case 'sync-config': {

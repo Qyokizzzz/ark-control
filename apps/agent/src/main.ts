@@ -4,6 +4,7 @@ import { parse, resolve } from 'node:path';
 import si from 'systeminformation';
 import {
   ARKSHOP_UI_PLUGIN_FEATURE,
+  ARKSHOP_WALLET_FEATURE,
   CLUSTER_ADMIN_PASSWORD_FEATURE,
   CONFIG_SYNC_FEATURE,
   PLAYER_GRANTS_FEATURE,
@@ -374,6 +375,7 @@ async function main() {
             CONFIG_SYNC_FEATURE,
             SERVER_PLUGINS_FEATURE,
             ARKSHOP_UI_PLUGIN_FEATURE,
+            ARKSHOP_WALLET_FEATURE,
             IMPROVED_COMMANDS_PLUGIN_FEATURE,
             SERVER_PLUGIN_LIBRARY_FEATURE,
             SERVER_PLUGIN_MANAGEMENT_FEATURE,

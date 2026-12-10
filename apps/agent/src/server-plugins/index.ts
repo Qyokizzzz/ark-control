@@ -290,16 +290,24 @@ export class PluginRuntime {
   constructor(
     private readonly root: string,
     private readonly client: Pick<AgentClient, 'downloadPlugin'>,
-    private readonly files?: Pick<FileLibrary, 'prepare' | 'isBusy'>,
+    private readonly files?: Pick<FileLibrary, 'prepare' | 'installation' | 'withMapFiles'>,
   ) {}
 
   private win64(id: string) {
     return inside(managedPath(this.root, 'instances', id), 'ShooterGame', 'Binaries', 'Win64');
   }
 
+  private withMapFiles<T>(
+    id: string,
+    signal: AbortSignal,
+    output: (message: string) => void,
+    operation: () => Promise<T>,
+  ) {
+    return this.files ? this.files.withMapFiles(id, signal, output, operation) : operation();
+  }
+
   private async confirmStopped(id: string, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (this.files?.isBusy(id)) throw new Error('此地图的服务端文件正在操作。');
     const executable = serverExecutableAt(managedPath(this.root, 'instances', id));
     const processes = await powershell(
       '$ErrorActionPreference = "Stop"; Get-Process | Where-Object { $_.ProcessName -eq "ShooterGameServer" } | ForEach-Object { if ($_.Path) { $_.Path } elseif (-not $_.HasExited) { "unknown" } }',
@@ -390,23 +398,30 @@ export class PluginRuntime {
     if (!managedId.test(command.id)) throw new Error('安装任务标识无效。');
     const win64 = this.win64(instance.id);
     const instanceDirectory = managedPath(this.root, 'instances', instance.id);
-    await ownedDirectory(this.root, win64, true);
-    if (selection.includes(QQ_COMMANDS_PLUGIN) && (await combinedPlayerGuard(win64))) {
-      throw new Error('请先卸载该地图上的旧版玩家防护插件，再安装 QQ 群指令插件。');
-    }
     const confirmStopped = () => this.confirmStopped(instance.id, signal);
-    await confirmStopped();
-    const shop =
-      (instance.shopMode ?? defaultShopMode) === 'arkshop' ? 'arkshop' : 'ark-control-shop';
-    const opposite = dllPath(win64, shop === 'arkshop' ? 'ark-control-shop' : 'arkshop');
-    if (selection.includes(shop) && ((await info(opposite)) || (await info(`${opposite}.ArkApi`))))
-      throw new Error('地图仍装有另一种商店插件。请先备份原配置并将旧插件移出 Plugins 目录。');
-    if (selection.some((id) => ['arkshop', 'ark-control-shop'].includes(id) && id !== shop))
-      throw new Error('地图的商店模式已更换，请刷新后重新安装。');
-    const existing = await installedPlugins(win64);
-    const missing = dependencies?.filter((id) => !existing.has(id)) ?? [];
-    if (missing.length)
-      throw new Error(`请先安装前置插件：${missing.map(pluginName).join('、')}。`);
+    const existing = await this.withMapFiles(instance.id, signal, output, async () => {
+      await ownedDirectory(this.root, win64, true);
+      await confirmStopped();
+      if (this.files && !(await this.files.installation(instance)).installed)
+        throw new Error('此地图的游戏服务端文件不存在，请先安装地图。');
+      if (selection.includes(QQ_COMMANDS_PLUGIN) && (await combinedPlayerGuard(win64)))
+        throw new Error('请先卸载该地图上的旧版玩家防护插件，再安装 QQ 群指令插件。');
+      const shop =
+        (instance.shopMode ?? defaultShopMode) === 'arkshop' ? 'arkshop' : 'ark-control-shop';
+      const opposite = dllPath(win64, shop === 'arkshop' ? 'ark-control-shop' : 'arkshop');
+      if (
+        selection.includes(shop) &&
+        ((await info(opposite)) || (await info(`${opposite}.ArkApi`)))
+      )
+        throw new Error('地图仍装有另一种商店插件。请先备份原配置并将旧插件移出 Plugins 目录。');
+      if (selection.some((id) => ['arkshop', 'ark-control-shop'].includes(id) && id !== shop))
+        throw new Error('地图的商店模式已更换，请刷新后重新安装。');
+      const installed = await installedPlugins(win64);
+      const missing = dependencies?.filter((id) => !installed.has(id)) ?? [];
+      if (missing.length)
+        throw new Error(`请先安装前置插件：${missing.map(pluginName).join('、')}。`);
+      return installed;
+    });
     const prefix = inside(this.root, 'plugin-staging', `${command.id}-`);
     await ensureSafeParent(this.root, prefix);
     const staging = await mkdtemp(prefix);
@@ -439,24 +454,28 @@ export class PluginRuntime {
           signal,
         );
       }
-      if (!(await hasServerPdb(instanceDirectory)))
-        throw new Error('地图运行目录缺少 ShooterGameServer.pdb，请校验同分支服务端文件后重试。');
-      output('正在安装并核对插件文件');
-      if (!(await ownedDirectory(this.root, win64, true))) await mkdir(win64);
-      await ensureSafeParent(win64, inside(win64, 'ArkApi', 'Plugins', 'placeholder'));
-      const backup = inside(win64, 'ArkControlPluginBackups', command.id);
-      const written = await copyNewFiles(win64, backup, files, signal, confirmStopped);
-      try {
-        const plugins = await this.inspect(instance.id, null);
-        if (![...selection, ...(dependencies ?? [])].every((id) => plugins.installed.includes(id)))
-          throw new Error('回读未确认所有选定的插件文件。');
-        this.reports.set(instance.id, plugins);
-        output('安装完成，启动地图后可验证 DLL 是否加载');
-        return { plugins };
-      } catch (error) {
-        await rollback(written);
-        throw error;
-      }
+      return await this.withMapFiles(instance.id, signal, output, async () => {
+        if (!(await hasServerPdb(instanceDirectory)))
+          throw new Error('地图运行目录缺少 ShooterGameServer.pdb，请校验同分支服务端文件后重试。');
+        output('正在安装并核对插件文件');
+        if (!(await ownedDirectory(this.root, win64, true))) await mkdir(win64);
+        await ensureSafeParent(win64, inside(win64, 'ArkApi', 'Plugins', 'placeholder'));
+        const backup = inside(win64, 'ArkControlPluginBackups', command.id);
+        const written = await copyNewFiles(win64, backup, files, signal, confirmStopped);
+        try {
+          const plugins = await this.inspect(instance.id, null);
+          if (
+            ![...selection, ...(dependencies ?? [])].every((id) => plugins.installed.includes(id))
+          )
+            throw new Error('回读未确认所有选定的插件文件。');
+          this.reports.set(instance.id, plugins);
+          output('安装完成，启动地图后可验证 DLL 是否加载');
+          return { plugins };
+        } catch (error) {
+          await rollback(written);
+          throw error;
+        }
+      });
     } finally {
       await ownedDirectory(this.root, staging)
         .then(() =>
@@ -472,9 +491,21 @@ export class PluginRuntime {
     const { branch, pluginId } = pluginUninstallPlanSchema.parse(command.payload);
     if (branch !== gameBranch(instance.branch)) throw new Error('地图分支已变化，请重新提交卸载。');
     if (!managedId.test(command.id)) throw new Error('卸载任务标识无效。');
-    const win64 = this.win64(instance.id);
+    return this.withMapFiles(instance.id, signal, output, () =>
+      this.uninstallFiles(instance.id, command.id, pluginId, signal, output),
+    );
+  }
+
+  private async uninstallFiles(
+    instanceId: string,
+    commandId: string,
+    pluginId: PluginKey,
+    signal: AbortSignal,
+    output: (message: string) => void,
+  ) {
+    const win64 = this.win64(instanceId);
     await ownedDirectory(this.root, win64);
-    await this.confirmStopped(instance.id, signal);
+    await this.confirmStopped(instanceId, signal);
     const installed = await installedPlugins(win64, true);
     const dependencies = await inspectDependencies(installed);
     const installedIds = [...installed.keys()];
@@ -503,21 +534,21 @@ export class PluginRuntime {
               'Plugins',
               preset.success ? serverPlugins[preset.data].folder : pluginId.slice(7),
             );
-    const destination = inside(win64, 'ArkControlPluginBackups', command.id, basename(target));
+    const destination = inside(win64, 'ArkControlPluginBackups', commandId, basename(target));
     if (await info(target)) {
       if (!dll) throw new Error('无法确认待卸载插件属于当前地图，请检查插件文件。');
       if (pluginId !== 'arkapi') await ownedDirectory(this.root, target);
       else if (!(await regularFile(target))) throw new Error('无法确认 ArkApi 文件属于当前地图。');
       await ensureSafeParent(win64, destination);
       if (await info(destination)) throw new Error('插件备份目录已存在，请重新提交卸载。');
-      await this.confirmStopped(instance.id, signal);
+      await this.confirmStopped(instanceId, signal);
       output(`正在移出 ${pluginName(pluginId)} 并保留配置备份`);
       await rename(target, destination);
     }
-    const plugins = await this.inspect(instance.id, null);
+    const plugins = await this.inspect(instanceId, null);
     if (plugins.installed.includes(pluginId))
       throw new Error('回读仍能检测到此插件，请核对地图目录。');
-    this.reports.set(instance.id, plugins);
+    this.reports.set(instanceId, plugins);
     const backupPath = (await info(destination)) ? destination : null;
     output(backupPath ? `卸载完成，原文件已备份至 ${backupPath}` : '已确认地图中没有此插件。');
     return { plugins, backupPath };

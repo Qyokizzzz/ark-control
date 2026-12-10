@@ -21,4 +21,5 @@ bool Ready() noexcept;
 
 namespace ChatCommands { bool Start(); void Stop(); }
 namespace PlayerPresence { bool Start(); void Stop(); }
+namespace WalletRefresh { void Start(); void Stop(); }
 }

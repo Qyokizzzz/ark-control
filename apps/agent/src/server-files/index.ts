@@ -17,7 +17,7 @@ import type { AgentFileTask, AgentInstance, Json, ServerFiles } from '@ark-contr
 import type { AgentConfig } from '@/config';
 import { atomicJson, ensureSafeParent, inside, readJson } from '@/files';
 import { installServer, serverExecutableAt } from '@/runtime/install';
-import { processMatches } from '@/runtime/processes';
+import { delay, processMatches } from '@/runtime/processes';
 import { recycleManagedSaved, recycleSharedInstance } from '@/runtime/cleanup';
 import { installationBranch } from '@/runtime/branches';
 import {
@@ -106,6 +106,7 @@ export async function copyServerTree(
 }
 
 type Binding = { assetId: string; migrating?: true };
+type FileLockWait = { signal: AbortSignal; report: (text: string) => void };
 type PrepareOptions = {
   update?: boolean;
   requireArkApiPdb?: boolean;
@@ -220,6 +221,17 @@ export class FileLibrary {
   isBusy(id: string) {
     return this.locked.has(id) || this.locked.has(this.bindings.get(id)?.assetId ?? '');
   }
+  withMapFiles<T>(
+    id: string,
+    signal: AbortSignal,
+    report: (text: string) => void,
+    operation: () => Promise<T>,
+  ) {
+    return this.lock(() => [id, this.bindings.get(id)?.assetId ?? id], operation, {
+      signal,
+      report,
+    });
+  }
   sync(instances: AgentInstance[]) {
     this.instances = instances;
     if (!this.scanning && Date.now() - this.lastScan > 60000)
@@ -241,14 +253,28 @@ export class FileLibrary {
       release();
     }
   }
-  private async lock<T>(ids: string[], operation: () => Promise<T>) {
-    if (ids.some((id) => this.locked.has(id)))
-      throw new Error('此套服务端文件正在操作，请稍后重试。');
-    for (const id of ids) this.locked.add(id);
+  private async lock<T>(
+    ids: string[] | (() => string[]),
+    operation: () => Promise<T>,
+    wait?: FileLockWait,
+  ) {
+    const keys = () => (typeof ids === 'function' ? ids() : ids);
+    let targets = keys();
+    const busy = () => targets.some((id) => this.locked.has(id));
+    if (busy()) {
+      if (!wait) throw new Error('此套服务端文件正在操作，请稍后重试。');
+      wait.report('正在等待此地图的服务端文件操作完成。');
+      do {
+        await delay(250, wait.signal);
+        targets = keys();
+      } while (busy());
+    }
+    wait?.signal.throwIfAborted();
+    for (const id of targets) this.locked.add(id);
     try {
       return await operation();
     } finally {
-      for (const id of ids) this.locked.delete(id);
+      for (const id of targets) this.locked.delete(id);
     }
   }
   private async processes() {
@@ -458,6 +484,7 @@ export class FileLibrary {
           continue;
         if (seen.has(id)) continue;
         seen.add(id);
+        if (this.locked.has(id)) continue;
         const path = this.path(group, id);
         const prior = this.entries[id];
         if (
@@ -517,9 +544,11 @@ export class FileLibrary {
   ) {
     return this.steam(async () => {
       await this.scan();
+      const wait = { signal, report };
       let id = this.bindings.get(instance.id)?.assetId;
       if (!id || this.bindings.get(instance.id)?.migrating)
-        id = (await this.lock([instance.id], () => this.migrateInstance(instance))) ?? undefined;
+        id =
+          (await this.lock([instance.id], () => this.migrateInstance(instance), wait)) ?? undefined;
       const branch = gameBranch(instance.branch);
       const selection = instance.serverFileSource ?? 'auto';
       const explicit = uuid.test(selection) ? selection : null;
@@ -535,59 +564,65 @@ export class FileLibrary {
             .sort((a, b) => (b.verifiedAt ?? '').localeCompare(a.verifiedAt ?? ''))[0]?.id ??
           randomUUID();
       const assetId = id;
-      return this.lock([assetId], async () => {
-        signal.throwIfAborted();
-        const directory = this.path('maps', assetId);
-        const prior = this.entries[assetId];
-        if (prior?.branch && prior.branch !== 'unknown' && prior.branch !== branch)
-          throw new Error('服务端分支与地图设置不一致，请检查文件来源。');
-        if (!this.bindings.has(instance.id)) await this.bind(instance.id, { assetId });
-        const canReuse =
-          !options.update &&
-          (!!this.compatible(prior, instance) ||
-            (options.requireArkApiPdb === true &&
-              assetId === instance.id &&
-              prior?.branch === 'unknown' &&
-              prior.status === 'ready' &&
-              branch === 'public')) &&
-          !!(await info(serverExecutableAt(directory)))?.isFile();
-        const confirmPackageUpdate = async () => {
-          await this.assertIdle(assetId, instance.id, options.update === true);
-          const peers = this.users(assetId).filter((id) => id !== instance.id);
-          if (options.beforeUpdate)
-            await options.beforeUpdate([
-              instance,
-              ...this.instances.filter((item) => peers.includes(item.id)),
-            ]);
-          await this.assertIdle(assetId, instance.id);
-        };
-        if (!canReuse) await confirmPackageUpdate();
-        const repaired = await this.repairLegacyLayout(assetId, instance.id, report);
-        if (canReuse && repaired?.lastError) throw new Error(repaired.lastError);
-        const missingPdb = options.requireArkApiPdb && !(await hasServerPdb(directory));
-        if (canReuse && missingPdb) {
-          report('当前服务端缺少 ShooterGameServer.pdb，正在准备通过 SteamCMD 校验同分支服务端。');
-          await confirmPackageUpdate();
-        }
-        const reused = canReuse && !missingPdb;
-        if (!reused) {
-          await this.patchPackage(
-            assetId,
-            branch,
-            report,
-            signal,
-            options.logFile,
-            `ASE 服务端 · ${branch}`,
-          );
-        } else report(`正在关联「${prior!.name}」，直接使用同一份服务端文件。`);
-        if (options.requireArkApiPdb && !(await hasServerPdb(directory)))
-          throw new Error(
-            'SteamCMD 校验后仍缺少 ShooterGameServer.pdb，无法完成 ArkApi 安装。请检查同分支服务端文件。',
-          );
-        await prepareView(this.config.root, instance.id, assetId);
-        report('服务端已准备；各地图的配置、存档与日志独立。');
-        return { reused, fileId: assetId };
-      });
+      return this.lock(
+        [assetId],
+        async () => {
+          signal.throwIfAborted();
+          const directory = this.path('maps', assetId);
+          const prior = this.entries[assetId];
+          if (prior?.branch && prior.branch !== 'unknown' && prior.branch !== branch)
+            throw new Error('服务端分支与地图设置不一致，请检查文件来源。');
+          if (!this.bindings.has(instance.id)) await this.bind(instance.id, { assetId });
+          const canReuse =
+            !options.update &&
+            (!!this.compatible(prior, instance) ||
+              (options.requireArkApiPdb === true &&
+                assetId === instance.id &&
+                prior?.branch === 'unknown' &&
+                prior.status === 'ready' &&
+                branch === 'public')) &&
+            !!(await info(serverExecutableAt(directory)))?.isFile();
+          const confirmPackageUpdate = async () => {
+            await this.assertIdle(assetId, instance.id, options.update === true);
+            const peers = this.users(assetId).filter((id) => id !== instance.id);
+            if (options.beforeUpdate)
+              await options.beforeUpdate([
+                instance,
+                ...this.instances.filter((item) => peers.includes(item.id)),
+              ]);
+            await this.assertIdle(assetId, instance.id);
+          };
+          if (!canReuse) await confirmPackageUpdate();
+          const repaired = await this.repairLegacyLayout(assetId, instance.id, report);
+          if (canReuse && repaired?.lastError) throw new Error(repaired.lastError);
+          const missingPdb = options.requireArkApiPdb && !(await hasServerPdb(directory));
+          if (canReuse && missingPdb) {
+            report(
+              '当前服务端缺少 ShooterGameServer.pdb，正在准备通过 SteamCMD 校验同分支服务端。',
+            );
+            await confirmPackageUpdate();
+          }
+          const reused = canReuse && !missingPdb;
+          if (!reused) {
+            await this.patchPackage(
+              assetId,
+              branch,
+              report,
+              signal,
+              options.logFile,
+              `ASE 服务端 · ${branch}`,
+            );
+          } else report(`正在关联「${prior!.name}」，直接使用同一份服务端文件。`);
+          if (options.requireArkApiPdb && !(await hasServerPdb(directory)))
+            throw new Error(
+              'SteamCMD 校验后仍缺少 ShooterGameServer.pdb，无法完成 ArkApi 安装。请检查同分支服务端文件。',
+            );
+          await prepareView(this.config.root, instance.id, assetId);
+          report('服务端已准备；各地图的配置、存档与日志独立。');
+          return { reused, fileId: assetId };
+        },
+        wait,
+      );
     }, signal);
   }
   async prepareLaunch(

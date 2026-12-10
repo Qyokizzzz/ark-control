@@ -15,7 +15,9 @@ import {
 import { CaretDownIcon, CaretUpIcon, InfoIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import {
+  activeManagement,
   arkShopUiKeys,
+  createOperationId,
   arkShopUiKeySchema,
   instanceTarget,
   publicShopConfig,
@@ -145,7 +147,10 @@ export default function Shop() {
           ) : mode === 'independent' ? (
             <IndependentCatalogEditor key={scopeId} scopeId={scopeId} canEdit={canEdit} />
           ) : (
-            <ArkShopEditor key={scopeId} canEdit={canEdit} />
+            <>
+              <ArkShopWalletSettings key={scopeId} canEdit={canEdit} />
+              <ArkShopEditor key={scopeId} canEdit={canEdit} />
+            </>
           )}
         </>
       )}
@@ -191,6 +196,82 @@ function parseConfig(text: string): Record<string, Json> {
   return publicShopConfig(value as Record<string, Json>);
 }
 type Edit = { category: string; id: string; value: Record<string, Json> } | 'new' | null;
+function ArkShopWalletSettings({ canEdit }: { canEdit: boolean }) {
+  const { t } = useTranslation();
+  const { data, scopeId, load } = useManagementStore();
+  const instances = useWorkspaceStore((state) => state.data?.instances);
+  const [dialogId, setDialogId] = useState<string | null>(null);
+  const wallet = data?.arkShopWallet;
+  const mapIds = data?.scopes.find(({ id }) => id === scopeId)?.instanceIds;
+  const options = (instances ?? [])
+    .filter((map) => mapIds?.includes(map.id))
+    .map((map) => ({ value: map.id, label: map.name }));
+  const source = options.find(({ value }) => value === wallet?.instanceId);
+  const latest = data?.tasks.find((task) => task.kind === 'wallet-bind');
+  const binding = !!latest && activeManagement(latest);
+  const close = useCallback(() => setDialogId(null), []);
+  const submit = async ({ instanceId }: FormValues) => {
+    await request('/management/shop/wallet', 'POST', {
+      scopeId,
+      instanceId,
+      idempotencyKey: dialogId,
+    });
+    await load();
+  };
+
+  return (
+    <Surface sx={{ mb: 3 }}>
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        spacing={2}
+        justifyContent="space-between"
+        alignItems={{ xs: 'stretch', sm: 'center' }}
+      >
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="h6">{t('金币账本')}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+            {wallet
+              ? [
+                  wallet.engine === 'mysql' ? 'MySQL' : 'SQLite',
+                  wallet.database + '.' + wallet.table,
+                  source?.label ?? t('来源地图已变更'),
+                  formatDate(wallet.checkedAt),
+                ].join(' · ')
+              : t('绑定 ArkShop 玩家表后，地图停服期间也可以结算金币。')}
+          </Typography>
+        </Box>
+        {canEdit && (
+          <Button
+            variant="outlined"
+            disabled={!options.length || binding}
+            onClick={() => setDialogId(createOperationId())}
+          >
+            {t(binding ? '验证账本中…' : wallet ? '更换账本来源' : '绑定金币账本')}
+          </Button>
+        )}
+      </Stack>
+      {latest?.error && !binding && (
+        <Alert severity="error" sx={{ mt: 2 }}>
+          {latest.error}
+        </Alert>
+      )}
+      {dialogId && (
+        <FormDialog
+          title="绑定金币账本"
+          description="主机助手会验证所选地图的 ArkShop 玩家表。多地图组使用同一张 MySQL 玩家表。验证时可以停止地图。"
+          fields={[
+            { key: 'instanceId', label: '账本来源地图', kind: 'select', required: true, options },
+          ]}
+          initial={{ instanceId: source?.value ?? (options.length === 1 ? options[0]!.value : '') }}
+          submitLabel="验证并绑定"
+          onSubmit={submit}
+          onClose={close}
+        />
+      )}
+    </Surface>
+  );
+}
+
 function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   const { t } = useTranslation();
   const {

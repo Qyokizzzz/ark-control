@@ -20,6 +20,7 @@ bool LegacyPluginInstalled() {
 
 void StopModules() {
   running = false;
+  QqCommands::WalletRefresh::Stop();
   QqCommands::PlayerPresence::Stop();
   QqCommands::ChatCommands::Stop();
   QqCommands::Spool::Stop();
@@ -35,6 +36,7 @@ void StartAfterMap() {
     QqCommands::Spool::Start(QqCommands::DataPath(), streams, QqCommands::pluginName);
     QqCommands::ChatCommands::Start();
     QqCommands::PlayerPresence::Start();
+    QqCommands::WalletRefresh::Start();
     running = true;
     QqCommands::Status("commands and presence", true);
   } catch (...) {

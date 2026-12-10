@@ -4,7 +4,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import type { AgentManagementTask, CoinActivity } from '@ark-control/common';
+import type { AgentManagementTask, ArkShopWallet, CoinActivity } from '@ark-control/common';
 import { AgentClient } from '@/client';
 import { settleArkShopCoinTransfer } from './arkshop-coins';
 import { ManagementRuntime } from './index';
@@ -151,11 +151,96 @@ it('distinguishes missing accounts from invalid balances', async () => {
       await expect(settleArkShopCoinTransfer(root, 'host', task, activity)).rejects.toThrow(
         '未找到该 SteamID',
       );
-      sqlite.prepare('INSERT INTO Players VALUES (?, ?)').run(steamId, '87111992.50');
+      sqlite.prepare('INSERT INTO Players VALUES (?, ?)').run(steamId, 'not-points');
       await expect(settleArkShopCoinTransfer(root, 'host', task, activity)).rejects.toThrow(
         '余额格式无效',
       );
-      expect(sqlite.prepare('SELECT Points FROM Players').get()).toEqual({ Points: '87111992.50' });
+      expect(sqlite.prepare('SELECT Points FROM Players').get()).toEqual({ Points: 'not-points' });
+    },
+  );
+});
+
+it('binds a stopped map and settles adjustments and VIP check-in from its database', async () => {
+  await withArkShop(
+    'CREATE TABLE Players (SteamId TEXT, Points TEXT)',
+    async (root, sqlite, task) => {
+      sqlite.prepare('INSERT INTO Players VALUES (?, ?)').run(steamId, '87111992.50');
+      sqlite.prepare('INSERT INTO Players VALUES (?, ?)').run(target, '50000');
+      const directory = pluginDirectory(root, task.instanceId, 'ArkShop');
+      await writeFile(
+        join(directory, 'config.json'),
+        JSON.stringify({
+          Mysql: { UseMysql: false },
+          General: {
+            TimedPointsReward: { Groups: { Default: { Amount: 5 }, vip1: { Amount: 15 } } },
+          },
+        }),
+      );
+      const perms = pluginDirectory(root, task.instanceId, 'Permissions');
+      await mkdir(perms, { recursive: true });
+      await writeFile(join(perms, 'config.json'), '{"Database":"sqlite"}');
+      const permissions = new DatabaseSync(join(perms, 'ArkDB.db'));
+      try {
+        permissions.exec('CREATE TABLE Players (SteamId INTEGER, "Groups" TEXT, TimedGroups TEXT)');
+        permissions
+          .prepare('INSERT INTO Players VALUES (?, ?, ?)')
+          .run(
+            BigInt(steamId),
+            'Default,',
+            '0;' + (Math.floor(Date.now() / 1000) + 120) + ';vip1,',
+          );
+      } finally {
+        permissions.close();
+      }
+      const cfg = { root, apiUrl: 'http://127.0.0.1:3000', hostId: 'host', token: 'test' };
+      const send = vi.fn(async () => {
+        throw new Error('Unexpected RCON');
+      });
+      const runtime = new ManagementRuntime(
+        cfg,
+        new AgentClient(cfg),
+        new Set([task.instanceId]),
+        send,
+      );
+      task.instance = { id: task.instanceId, status: 'stopped' } as AgentManagementTask['instance'];
+      const bind = await runtime.runTask({ ...task, kind: 'wallet-bind', steamId: null });
+      expect(bind).toMatchObject({
+        status: 'succeeded',
+        result: { wallet: { database: 'ArkShop.db', table: 'Players', engine: 'sqlite' } },
+      });
+      expect(
+        sqlite.prepare("SELECT name FROM sqlite_master WHERE name='ArkControlCoinReceipts'").get(),
+      ).toBeUndefined();
+      const walletSignature = (bind.result.wallet as ArkShopWallet).signature;
+      const coins = (payload: AgentManagementTask['payload']) =>
+        runtime.runTask({
+          ...task,
+          id: randomUUID(),
+          kind: 'coins',
+          payload: { walletSignature, ...payload },
+        });
+      expect(await coins({ amount: 10000 })).toMatchObject({
+        status: 'succeeded',
+        result: { before: 87111992, balance: 87121992 },
+      });
+      expect(
+        await coins({ coinActivity: { kind: 'double', stake: 10000, multiplier: null } }),
+      ).toMatchObject({
+        status: 'succeeded',
+        result: { amount: -10000, balance: 87111992 },
+      });
+      expect(await coins({ shopRewardMultiplier: 2 })).toMatchObject({
+        status: 'succeeded',
+        result: { amount: 30, balance: 87112022, shopRewardPoints: 15 },
+      });
+      expect(await coins({ walletSignature: 'd'.repeat(64), amount: 10000 })).toMatchObject({
+        status: 'failed',
+      });
+      expect(sqlite.prepare('SELECT Points FROM Players ORDER BY SteamId').all()).toEqual([
+        { Points: '87112022' },
+        { Points: '50000' },
+      ]);
+      expect(send).not.toHaveBeenCalled();
     },
   );
 });

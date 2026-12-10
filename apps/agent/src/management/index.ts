@@ -10,6 +10,8 @@ import type {
 } from '@ark-control/common';
 import {
   arkShopUiKeySchema,
+  ARKSHOP_WALLET_NOTICE_TTL_MS,
+  isArkShopDatabaseTask,
   coinActivitySchema,
   CoinActivityRejected,
   maxCoinChange,
@@ -30,10 +32,15 @@ import {
 import { pluginDirectory, publishShop, readShop } from './shop';
 import {
   ArkShopAccountError,
+  inspectArkShopWallet,
+  readArkShopBalance,
   readArkShopCoinConfiguration,
+  readArkShopWallet,
+  settleArkShopCoins,
   settleArkShopCoinTransfer,
 } from './arkshop-coins';
 import { ManagedFirewall } from './firewall';
+import { readArkShopPermissions } from './arkshop-permissions';
 
 export { IndependentShopBridge, checkIndependentShop } from './independent-shop';
 
@@ -126,11 +133,56 @@ export class ManagementRuntime {
         return groups;
       };
       if (
-        ['sync', 'coins', 'vip-grant', 'vip-revoke', 'logout'].includes(task.kind) &&
+        ['sync', 'coins', 'vip-grant', 'vip-revoke', 'logout', 'wallet-notify'].includes(
+          task.kind,
+        ) &&
         (!steam || !steamId64.test(steam))
       )
         throw new Rejected('玩家 SteamID64 无效。');
-      if (task.kind === 'shop-read')
+      if (task.kind === 'wallet-bind') {
+        result.wallet = await inspectArkShopWallet(
+          await readArkShopWallet(this.config.root, this.config.hostId, task),
+        );
+      } else if (task.kind === 'wallet-notify') {
+        await this.notifyWallet(task, result);
+      } else if (isArkShopDatabaseTask(task)) {
+        const wallet = await readArkShopWallet(this.config.root, this.config.hostId, task);
+        if (task.kind === 'sync') {
+          result.balance = await readArkShopBalance(wallet, steam!);
+          result.balanceSampledAt = new Date().toISOString();
+          const groups = await readArkShopPermissions(this.config.root, instance.id, steam!).catch(
+            () => undefined,
+          );
+          if (groups) result.groups = groups;
+        } else {
+          const activity =
+            task.payload.coinActivity === undefined
+              ? undefined
+              : coinActivitySchema.safeParse(task.payload.coinActivity);
+          if (activity && !activity.success) throw new Rejected('金币活动参数无效。');
+          let amount = Number(task.payload.amount);
+          if (!activity && task.payload.shopRewardMultiplier !== undefined) {
+            const multiplier = task.payload.shopRewardMultiplier;
+            if (typeof multiplier !== 'number' || multiplier <= 0 || multiplier > 1_000_000)
+              throw new Rejected('打卡金币倍率无效。');
+            const groups = await readArkShopPermissions(this.config.root, instance.id, steam!);
+            result.shopRewardPoints = arkShopTimedPoints(wallet.config, groups);
+            amount = Math.min(maxCoinChange, Math.floor(result.shopRewardPoints * multiplier));
+            if (!amount) throw new Rejected('当前权限组的打卡奖励为 0 金币。');
+          }
+          await checkpoint();
+          Object.assign(
+            result,
+            await settleArkShopCoins(
+              wallet,
+              task.id,
+              steam!,
+              activity?.data ?? { kind: 'adjust', amount },
+            ),
+          );
+          result.balanceSampledAt = new Date().toISOString();
+        }
+      } else if (task.kind === 'shop-read')
         Object.assign(result, await readShop(this.config.root, instance.id, this.config.hostId));
       else if (task.kind === 'shop-publish') {
         // Hash validation happens before any write. A crash after the checkpoint is uncertain.
@@ -338,6 +390,7 @@ export class ManagementRuntime {
         result,
         error: error instanceof Error ? error.message.slice(0, 2000) : '用户管理操作失败。',
       };
+      if (task.kind === 'wallet-notify' && result.retry === true) return outcome;
       await this.remember(task.id, outcome);
       await atomicJson(path, { status: 'finished', outcome });
       return outcome;
@@ -357,6 +410,44 @@ export class ManagementRuntime {
     this.outcomes[id] = result;
     await atomicJson(inside(this.config.root, 'management-outcomes.json'), this.outcomes);
   }
+  private async writeGameReceipt(task: ManagementTask, text: string) {
+    const path = inside(
+      this.config.root,
+      'instances',
+      task.instanceId,
+      'ShooterGame',
+      'Saved',
+      'ArkControlQqCommands',
+      'inbox',
+      task.id + '.json',
+    );
+    await ensureSafeParent(this.config.root, path);
+    await atomicJson(path, { id: task.id, steamId: task.steamId, text: text.slice(0, 1000) });
+  }
+
+  private async notifyWallet(task: AgentManagementTask, result: Record<string, Json>) {
+    if (Date.parse(task.createdAt) + ARKSHOP_WALLET_NOTICE_TTL_MS <= Date.now())
+      throw new Rejected('金币到账通知已过期。');
+    if (typeof task.payload.text === 'string') {
+      await this.writeGameReceipt(task, task.payload.text);
+      result.textQueued = true;
+    }
+    if (!task.payload.refresh) return;
+    await readArkShopWallet(this.config.root, this.config.hostId, task);
+    const response = await this.send(
+      task.instance,
+      'ArkControl.RefreshWallet ' + task.steamId,
+      2500,
+    )
+      .then(pluginReply)
+      .catch(() => '');
+    if (response === 'ARK_CONTROL_WALLET_REFRESH_V1 refreshed') return;
+    if (response === 'ARK_CONTROL_WALLET_REFRESH_V1 unsupported')
+      throw new Rejected('此地图缺少支持余额刷新的 ArkShop 或 ArkShopUI。');
+    result.retry = true;
+    throw new Rejected('地图暂未确认 ArkShopUI 余额已刷新。');
+  }
+
   private async flushOutcomes() {
     this.outcomes ??= await readJson<Record<string, Outcome>>(
       inside(this.config.root, 'management-outcomes.json'),
@@ -369,21 +460,9 @@ export class ManagementRuntime {
           task.status === 'succeeded' && typeof task.result?.message === 'string'
             ? task.result.message
             : (task.error ?? '金币活动已结算，请查看经济流水。');
-        const reply = inside(
-          this.config.root,
-          'instances',
-          task.instanceId,
-          'ShooterGame',
-          'Saved',
-          'ArkControlQqCommands',
-          'inbox',
-          task.id + '.json',
+        await this.writeGameReceipt(task, text).catch(() =>
+          console.warn('金币结算已记账，游戏内回执写入失败。', task.id),
         );
-        await ensureSafeParent(this.config.root, reply)
-          .then(() =>
-            atomicJson(reply, { id: task.id, steamId: task.steamId, text: text.slice(0, 1000) }),
-          )
-          .catch(() => console.warn('金币结算已记账，游戏内回执写入失败。', task.id));
       }
       delete this.outcomes[id];
       await atomicJson(inside(this.config.root, 'management-outcomes.json'), this.outcomes);
@@ -395,8 +474,9 @@ export class ManagementRuntime {
     try {
       await this.flushOutcomes();
       for (const task of await this.client.request<AgentManagementTask[]>('/management/poll')) {
-        if (this.activeMaps.has(task.instanceId)) continue;
-        this.activeMaps.add(task.instanceId);
+        const databaseTask = isArkShopDatabaseTask(task);
+        if (!databaseTask && this.activeMaps.has(task.instanceId)) continue;
+        if (!databaseTask) this.activeMaps.add(task.instanceId);
         let keepAlive: ReturnType<typeof setInterval> | undefined;
         try {
           await this.client.request(`/management/tasks/${task.id}/ack`, { status: 'executing' });
@@ -412,7 +492,7 @@ export class ManagementRuntime {
           await this.flushOutcomes();
         } finally {
           if (keepAlive) clearInterval(keepAlive);
-          this.activeMaps.delete(task.instanceId);
+          if (!databaseTask) this.activeMaps.delete(task.instanceId);
         }
       }
       if (Date.now() - this.lastSample > 30000) {
@@ -464,13 +544,20 @@ export class ManagementRuntime {
       if (!instance || instance.shopMode === 'independent') return [];
       return sample.players
         .filter(({ steamId }) => steamId64.test(steamId))
-        .map((player) => ({ instance, player }));
+        .map((player) => ({ instance, player, sample }));
     });
     if (!candidates.length) return;
     // Bound background RCON work and rotate through the online roster on larger hosts.
     const start = this.balanceCursor % candidates.length;
     const selected = [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, 24);
     this.balanceCursor = start + selected.length;
+    for (const sample of new Set(selected.map((entry) => entry.sample))) {
+      const wallet = await readArkShopWallet(this.config.root, this.config.hostId, {
+        instanceId: sample.instanceId,
+        payload: {},
+      }).catch(() => undefined);
+      sample.walletSignature = wallet?.descriptor.signature;
+    }
     for (let offset = 0; offset < selected.length; offset += 4) {
       await Promise.allSettled(
         selected.slice(offset, offset + 4).map(async ({ instance, player }) => {

@@ -84,7 +84,12 @@ export class IndependentShopService {
       )
         throw new BusinessError('SHOP_MAPS_RUNNING', '还有地图任务正在执行，请等待任务结束。', 409);
       const tasks = await this.db.listBy('management-tasks', 'scopeId', scopeId, connection);
-      if (tasks.some((task) => !['ban', 'unban'].includes(task.kind) && activeManagement(task)))
+      if (
+        tasks.some(
+          (task) =>
+            !['ban', 'unban', 'wallet-notify'].includes(task.kind) && activeManagement(task),
+        )
+      )
         throw new BusinessError('SHOP_TASKS_ACTIVE', '此互通组还有商店或金币任务正在执行。', 409);
       if (mode === 'independent') {
         const hosts = await Promise.all(

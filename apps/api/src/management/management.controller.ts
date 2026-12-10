@@ -110,6 +110,11 @@ export class ManagementController {
   @Post('actions') action(@Body() body: unknown) {
     return this.management.enqueue(parse(actionSchema, body));
   }
+  @Post('shop/wallet') bindWallet(@Body() body: unknown) {
+    return this.management.bindWallet(
+      parse(z.object({ scopeId, instanceId: z.uuid(), idempotencyKey: z.uuid() }), body),
+    );
+  }
   @Post('shop/preflight') prepareShop(@Body() body: unknown) {
     const input = parse(
       z.object({ scopeId, revision: z.number().int().nonnegative(), idempotencyKey: z.uuid() }),
@@ -253,6 +258,10 @@ export class AgentManagementController {
               instanceId: z.string().uuid(),
               sampledAt: z.string().datetime(),
               source: z.enum(['rcon', 'bridge']),
+              walletSignature: z
+                .string()
+                .regex(/^[a-f0-9]{64}$/)
+                .optional(),
               players: z
                 .array(
                   z.object({

@@ -15,6 +15,9 @@ const en: Record<string, string> = {
     'Some dependency manifests are unavailable. Check plugin status after uninstalling.',
   '已提交「{{map}}」的插件卸载任务。': 'Plugin uninstall queued for {{map}}.',
   '已选 {{count}} 个安装包': '{{count}} packages selected',
+  全选可用插件: 'Select all compatible plugins',
+  '单次最多安装 {{count}} 个插件包，请减少勾选。':
+    'Select at most {{count}} plugin packages per installation.',
   '勾选要安装的插件和目标地图。': 'Select the plugins and target maps.',
   这张地图已安装所选插件: 'This map already has the selected plugins.',
   '选中的安装包存在循环依赖。': 'The selected packages have circular dependencies.',

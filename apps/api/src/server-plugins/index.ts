@@ -180,13 +180,15 @@ export class ServerPluginsService {
       this.db.list('plugin-packages'),
       this.builtinPackage(),
     ]);
-    const visible = snapshot.instances.filter(
-      (map) =>
-        allowed('maps.read', instanceTarget(map)) ||
-        allowed(archiveAction, instanceTarget(map)) ||
-        allowed('shop.read', gameTarget(map)) ||
-        allowed('shop.write', gameTarget(map)),
-    );
+    const visible = snapshot.instances
+      .filter(
+        (map) =>
+          allowed('maps.read', instanceTarget(map)) ||
+          allowed(archiveAction, instanceTarget(map)) ||
+          allowed('shop.read', gameTarget(map)) ||
+          allowed('shop.write', gameTarget(map)),
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
     const latest = new Map<string, Command & { kind: 'install-plugins' | 'uninstall-plugin' }>();
     for (const task of [...installs, ...uninstalls]) {
       if (task.kind !== 'install-plugins' && task.kind !== 'uninstall-plugin') continue;
