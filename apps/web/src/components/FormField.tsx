@@ -61,7 +61,11 @@ export default function FormField({
       size={compact ? 'small' : 'medium'}
       label={label}
       required={field.required}
-      type={field.kind === 'password' ? 'password' : field.kind === 'number' ? 'number' : 'text'}
+      type={
+        field.kind === 'password' || field.kind === 'number' || field.kind === 'date'
+          ? field.kind
+          : 'text'
+      }
       select={field.kind === 'select'}
       multiline={field.kind === 'textarea'}
       minRows={field.kind === 'textarea' ? 5 : undefined}
@@ -70,6 +74,7 @@ export default function FormField({
       value={value ?? ''}
       helperText={field.helper ? t(field.helper) : undefined}
       slotProps={{
+        inputLabel: field.kind === 'date' ? { shrink: true } : undefined,
         input: reset && {
           endAdornment: (
             <InputAdornment position="end">

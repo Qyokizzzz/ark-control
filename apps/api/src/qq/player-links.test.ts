@@ -32,6 +32,7 @@ vi.mock('@/qq/platform-bot', () => ({
 vi.mock('@/workspaces/access', () => ({ requireGameAccess: vi.fn() }));
 
 import { drawPlayerPrize, linkedDay, PlayerLinksService } from './player-links';
+import { QqCoinCommands } from './coin-commands';
 const instance = {
   id: randomUUID(),
   hostId: randomUUID(),
@@ -75,6 +76,7 @@ function fixture() {
   };
   const enqueue = vi.fn().mockResolvedValue([{ id: 'task', status: 'succeeded' }]);
   const reply = vi.fn().mockResolvedValue('sent');
+  const groupMemberRole = vi.fn().mockResolvedValue(undefined);
   const management = {
     enqueue,
     playerEconomy: async (data: unknown) => ({ mode: 'arkshop', data }),
@@ -85,8 +87,9 @@ function fixture() {
     db as never,
     management as never,
     control as never,
-    { reply } as never,
+    { reply, groupMemberRole } as never,
     { enqueueLotteryPrize } as never,
+    new QqCoinCommands(db as never, management as never, control as never),
   );
   const game = (kind: NativePlayerCommand['kind'], command?: string) =>
     service.gameCommand(instance, {
@@ -104,6 +107,7 @@ function fixture() {
     id = randomUUID(),
     groupId = group.openId,
     memberNickname?: string,
+    mentions?: string[],
   ) =>
     runInWorkspace(workspace.id, () =>
       service.receiveGroup(bot, {
@@ -116,6 +120,7 @@ function fixture() {
           member_nickname: memberNickname,
           username: 'QQ昵称',
         },
+        mentions,
       }),
     );
   const observe = (
@@ -137,6 +142,7 @@ function fixture() {
     db,
     enqueue,
     reply,
+    groupMemberRole,
     game,
     message,
     control,
@@ -160,7 +166,6 @@ describe('QQ player link and economy', () => {
       welcomeCoins: 50000,
       checkInCoins: 100,
       lottery: [{ coins: 0, weight: 1 }],
-      moderatorSteamIds: [],
     });
     await env.db.put('management-tasks', { id: 'task', status: 'succeeded' });
     await env.observe();
@@ -169,17 +174,10 @@ describe('QQ player link and economy', () => {
     await env.message('@机器人 /绑定 ' + id, member);
   }
 
-  it('allows game rewards without a link and requires QQ binding for other group commands', async () => {
+  it('allows game rewards without a link and requires binding for QQ player commands', async () => {
     expect(await env.game('bind')).toContain('在 QQ 群');
     expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toBeNull();
-    for (const command of [
-      '/下线',
-      '/新手礼包',
-      '/打卡',
-      '/我的信息',
-      '/资料',
-      '/加金币 ' + steamId + ' 500',
-    ])
+    for (const command of ['/下线', '/新手礼包', '/打卡', '/我的信息', '/抢红包', '/金币翻倍 500'])
       await env.message(command, 'UNBOUND', 'owner');
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain('/绑定 你的SteamID');
     expect(env.enqueue).not.toHaveBeenCalled();
@@ -262,7 +260,7 @@ describe('QQ player link and economy', () => {
     expect(env.reply.mock.calls.at(-1)?.[3]).toBe('VIP vip3\n金币余额 1250');
     expect(await env.game('profile', '/我的信息')).toBe('VIP vip3\n金币余额 1250');
     await env.message('/查询资料 ' + steamId);
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要管理员权限');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要 QQ 群主或管理员');
     await env.message('/查询资料 <@MEMBER-1>', 'OWNER', 'owner');
     expect(env.reply.mock.calls.at(-1)?.[3]).toBe(
       [
@@ -284,10 +282,9 @@ describe('QQ player link and economy', () => {
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain('焦土 · 无部落');
   });
 
-  it('refreshes the received QQ group card and revokes the role on management unlink', async () => {
+  it('refreshes the received QQ group card and releases the SteamID on management unlink', async () => {
     await link();
     await link('OWNER', ownerSteamId);
-    await env.message('/授权 <@MEMBER-1>', 'OWNER', 'owner');
     await env.message(
       '改好群名片了',
       'MEMBER-1',
@@ -300,12 +297,10 @@ describe('QQ player link and economy', () => {
       nickname: '新群名片',
     });
     await env.service.unlink(scopeId, steamId);
-    expect(await env.db.get('player-link-settings', scopeId)).toMatchObject({
-      moderatorSteamIds: [],
-    });
+    expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toBeNull();
     await link('OTHER');
     await env.message('/查询资料 ' + steamId, 'OTHER');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要管理员权限');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要 QQ 群主或管理员');
   });
 
   it('allows an authorized QQ member to queue a logout for their own character only', async () => {
@@ -329,7 +324,7 @@ describe('QQ player link and economy', () => {
     expect(env.enqueue.mock.calls.at(-1)?.[0]).toMatchObject({ instanceId: instance.id, steamId });
   });
 
-  it('issues the same reward once across game and QQ and limits free lottery to the same day', async () => {
+  it('issues the same reward once across game and QQ during the lottery interval', async () => {
     await link();
     await Promise.all([env.game('welcome'), env.message('/新手礼包')]);
     expect(env.enqueue).toHaveBeenCalledTimes(1);
@@ -343,20 +338,17 @@ describe('QQ player link and economy', () => {
     expect(env.enqueue).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects ordinary members, permits owner delegation, and deduplicates an award callback', async () => {
+  it('checks only QQ roles for admin commands and deduplicates a retried callback', async () => {
     await link();
-    await link('OWNER', ownerSteamId);
-    await env.message('/加金币 <@MEMBER-1> 500', 'MEMBER-1', 'admin');
+    await env.message('/加金币 <@MEMBER-1> 500', 'MEMBER-1', 'member');
     expect(env.enqueue).not.toHaveBeenCalled();
-    await env.message('/授权 <@MEMBER-1>', 'OWNER', 'owner');
     const id = randomUUID();
     await Promise.all([
-      env.message('<@BOT> /加金币 <@MEMBER-1> 500', 'MEMBER-1', 'member', id),
-      env.message('<@BOT> /加金币 <@MEMBER-1> 500', 'MEMBER-1', 'member', id),
+      env.message('<@BOT> /加金币 <@MEMBER-1> 500', 'ADMIN', 'admin', id),
+      env.message('<@BOT> /加金币 <@MEMBER-1> 500', 'ADMIN', 'admin', id),
     ]);
     expect(env.enqueue).toHaveBeenCalledTimes(1);
     expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({ kind: 'coins', amount: 500, steamId });
-    await env.message('/撤销授权 <@MEMBER-1>', 'OWNER', 'owner');
     await env.message('/加vip <@MEMBER-1> vip3 30', 'MEMBER-1', 'member');
     expect(env.enqueue).toHaveBeenCalledTimes(1);
     await env.message('/加vip ' + steamId + ' vip3 30', 'OWNER', 'owner');
@@ -365,6 +357,99 @@ describe('QQ player link and economy', () => {
       group: 'vip3',
       hours: 720,
     });
+  });
+
+  it('uses QQ member lookup when an admin event omits the role', async () => {
+    await link();
+    env.groupMemberRole.mockResolvedValueOnce('admin');
+    await env.message('/加金币 <@MEMBER-1> 500', 'ADMIN');
+    expect(env.groupMemberRole).toHaveBeenCalledWith(bot, group.openId, 'ADMIN');
+    expect(env.enqueue).toHaveBeenCalledOnce();
+  });
+
+  it('mints one system-funded share across game and QQ, without binding the sender', async () => {
+    await env.message('/发红包 800 1', 'ADMIN', 'admin');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('系统发放 800 金币');
+    await link();
+    await Promise.all([env.game('red-packet-claim'), env.message('/抢红包')]);
+    expect(env.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ steamId, coinActivity: { kind: 'red-packet', amount: 800 } }),
+      expect.anything(),
+    );
+  });
+
+  it('applies the lottery cost once and shares its cooldown between game and QQ', async () => {
+    const stored = (await env.db.get('player-link-settings', scopeId))!;
+    await env.db.put('player-link-settings', {
+      ...stored,
+      lotteryIntervalMinutes: 30,
+      lotteryCostCoins: 15,
+    });
+    await link();
+    await Promise.all([env.game('lottery'), env.message('/抽奖')]);
+    expect(env.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        coinActivity: { kind: 'lottery', cost: 15, reward: 0, prize: '未中奖' },
+      }),
+      expect.anything(),
+    );
+  });
+
+  it('debounces the same stake through aliases and permits a different stake', async () => {
+    const stored = (await env.db.get('player-link-settings', scopeId))!;
+    await env.db.put('player-link-settings', {
+      ...stored,
+      aliases: { ...defaultPlayerCommandAliases, 'coin-double': ['/金币翻倍', '/double'] },
+      coinDouble: { enabled: true, tiers: [{ value: 2, probability: 100 }] },
+    });
+    await link();
+    await Promise.all([
+      env.message('/金币翻倍 500'),
+      env.message('/DOUBLE 0500'),
+      env.message('/double 600'),
+    ]);
+    expect(env.enqueue.mock.calls.map(([input]) => input.coinActivity)).toEqual([
+      { kind: 'double', stake: 500, multiplier: 2 },
+      { kind: 'double', stake: 600, multiplier: 2 },
+    ]);
+  });
+
+  it('requires a real QQ mention for robbing', async () => {
+    const stored = (await env.db.get('player-link-settings', scopeId))!;
+    await env.db.put('player-link-settings', {
+      ...stored,
+      coinRob: {
+        enabled: true,
+        successRate: 100,
+        failureCoins: 500,
+        tiers: [{ value: 5, probability: 100 }],
+      },
+    });
+    await link();
+    await link('MEMBER-2', ownerSteamId);
+    await env.db.put('managed-players', {
+      id: playerKey(scopeId, ownerSteamId),
+      steamId: ownerSteamId,
+      name: '目标',
+      scopeId,
+    });
+    await env.message('/抢钱 <@MEMBER-2>');
+    expect(env.enqueue).not.toHaveBeenCalled();
+    await env.message(
+      '/抢钱 <@MEMBER-2>',
+      'MEMBER-1',
+      'member',
+      randomUUID(),
+      group.openId,
+      undefined,
+      ['MEMBER-2'],
+    );
+    expect(env.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        coinActivity: expect.objectContaining({ kind: 'rob', target: ownerSteamId, percent: 5 }),
+      }),
+      expect.anything(),
+    );
   });
 
   it('draws weighted rewards and rolls the reward date at midnight in China', () => {

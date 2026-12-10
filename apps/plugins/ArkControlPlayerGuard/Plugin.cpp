@@ -12,7 +12,7 @@ struct Module {
   void (*stop)();
 };
 constexpr Module modules[] = {
-    {"c4", [](const Guard::Settings& s) { return s.c4Limit; }, Guard::C4::Start, Guard::C4::Stop},
+    {"placement", [](const Guard::Settings&) { return true; }, Guard::C4::Start, Guard::C4::Stop},
     {"loot", [](const Guard::Settings& s) { return s.lootProtection; }, Guard::Loot::Start, Guard::Loot::Stop},
     {"armor", [](const Guard::Settings& s) { return s.armorProtection; }, Guard::Armor::Start, Guard::Armor::Stop},
     {"ballistics", [](const Guard::Settings& s) { return s.ballistics; },

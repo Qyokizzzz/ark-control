@@ -1,5 +1,10 @@
 import { Body, Controller, Delete, Inject, Param, Patch, Post } from '@nestjs/common';
-import { botSchema, qqBusinessSchema, subscriptionSchema } from '@ark-control/common';
+import {
+  botSchema,
+  qqBusinessSchema,
+  subscriptionSchema,
+  tribeLogSubscriptionSchema,
+} from '@ark-control/common';
 import { z } from 'zod';
 import { parse } from '@/infrastructure';
 import { BotsService } from '@/qq/bots.service';
@@ -70,14 +75,14 @@ export class BotsController {
     @Param('botId') botId: string,
     @Body() body: unknown,
   ) {
-    return this.bots.subscription(parse(subscriptionSchema, body), undefined, botId);
+    return this.bots.subscription(parse(tribeLogSubscriptionSchema, body), undefined, botId);
   }
   @Patch('bots/:botId/tribe-logs/:id') editTribeLog(
     @Param('botId') botId: string,
     @Param('id') id: string,
     @Body() body: unknown,
   ) {
-    return this.bots.subscription(parse(subscriptionSchema, body), id, botId);
+    return this.bots.subscription(parse(tribeLogSubscriptionSchema, body), id, botId);
   }
   @Delete('bots/:botId/tribe-logs/:id') deleteTribeLog(
     @Param('botId') botId: string,

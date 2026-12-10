@@ -39,7 +39,14 @@ bool IsAuthority(AActor* actor);
 FVector Position(AActor* actor);
 json Vector(const FVector& value);
 void Status(std::string_view module, bool loaded) noexcept;
-void Anomaly(AShooterPlayerController* player, std::string_view reason, std::string_view detail = {}) noexcept;
+void Anomaly(AShooterPlayerController* player, std::string_view reason, std::string_view detail = {},
+             json building = nullptr) noexcept;
+
+namespace BuildingZones {
+bool Refresh() noexcept;
+void Clear() noexcept;
+void Inspect(APrimalStructure* structure, AShooterPlayerController* player, const FVector& location) noexcept;
+}
 
 namespace C4 { bool Start(); void Stop(); }
 namespace Loot { bool Start(); void Stop(); }

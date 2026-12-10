@@ -3,11 +3,13 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   activeBan,
   activeManagement,
+  CoinActivityRejected,
   defaultShopMode,
   emptyPlayer,
   independentShopFeature,
   playerKey,
   playerScope,
+  settleCoinActivity,
   shopReceiptGraceMs,
   shopRequestLifetimeMs,
 } from '@ark-control/common';
@@ -15,6 +17,7 @@ import type {
   ChatShopReceipt,
   ChatShopReply,
   ChatShopRequest,
+  CoinActivitySettlement,
   IndependentProduct,
   IndependentWallet,
   Instance,
@@ -154,7 +157,29 @@ export class IndependentShopService {
     const wallet = await this.wallet(input.scopeId, steamId, connection);
     const before = wallet.balance;
     const now = Date.now();
-    if (input.kind === 'coins') {
+    const activity = input.kind === 'coins' ? input.coinActivity : undefined;
+    let settlement: CoinActivitySettlement | undefined;
+    if (activity) {
+      const target =
+        activity.kind === 'rob'
+          ? await this.wallet(input.scopeId, activity.target, connection)
+          : null;
+      try {
+        if (target?.id === wallet.id) throw new CoinActivityRejected('请选择其他玩家。');
+        settlement = settleCoinActivity(activity, before, target?.balance);
+      } catch (error) {
+        if (error instanceof CoinActivityRejected)
+          throw new BusinessError('COIN_ACTIVITY_REJECTED', error.message, 409);
+        throw error;
+      }
+      wallet.balance = settlement.balance;
+      if (target && settlement.targetBalance !== undefined)
+        await this.db.put(
+          'independent-wallets',
+          { ...target, balance: settlement.targetBalance, updatedAt: nowIso() },
+          connection,
+        );
+    } else if (input.kind === 'coins') {
       const amount = input.amount ?? 0;
       if (!Number.isSafeInteger(amount) || !amount || Math.abs(amount) > 100_000_000)
         throw new BusinessError('AMOUNT_INVALID', '金币变动必须是非零整数，单次最多一亿。');
@@ -188,6 +213,7 @@ export class IndependentShopService {
       group: input.group ?? null,
       expiresAt: wallet.vip.find(({ group }) => group === input.group)?.expiresAt ?? null,
       mode: 'independent',
+      ...settlement,
     };
     const task: ManagementTask = {
       id: randomUUID(),
@@ -196,7 +222,7 @@ export class IndependentShopService {
       instanceId: instance.id,
       steamId,
       kind: input.kind,
-      payload: { reason: input.reason },
+      payload: { reason: input.reason, ...(activity ? { coinActivity: activity } : {}) },
       status: 'succeeded',
       idempotencyKey: input.idempotencyKey,
       progress: '独立商店数据已更新',
@@ -215,13 +241,14 @@ export class IndependentShopService {
         instanceId: instance.id,
         steamId,
         kind: task.kind,
-        source: 'admin',
+        source: activity ? 'game' : 'admin',
         operationId: task.id,
         createdAt,
         status: 'succeeded',
         detail: {
           ...result,
           reason: input.reason,
+          ...(activity ? { coinActivity: activity } : {}),
           actorId: workspaceContext.getStore()?.actor?.id ?? null,
         },
       },

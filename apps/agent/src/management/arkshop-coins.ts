@@ -1,0 +1,186 @@
+import { lstat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { createConnection } from 'mysql2/promise';
+import type { RowDataPacket } from 'mysql2/promise';
+import { CoinActivityRejected, settleCoinActivity } from '@ark-control/common';
+import type {
+  AgentManagementTask,
+  CoinActivity,
+  CoinActivitySettlement,
+  Json,
+} from '@ark-control/common';
+import { ensureSafeParent } from '@/files';
+import { databaseSignature, pluginDirectory, readArkShopConfiguration } from './shop';
+
+const receiptTable = 'ArkControlCoinReceipts';
+
+function playerBalance(rows: { Points?: unknown }[]) {
+  if (rows.length !== 1 || !Number.isSafeInteger(rows[0]?.Points) || Number(rows[0]?.Points) < 0)
+    throw new CoinActivityRejected(
+      'ArkShop 中的玩家账户缺失、重复或余额无效，请先核对游戏内金库。',
+    );
+  return Number(rows[0]?.Points);
+}
+
+async function settleSqlite(path: string, taskId: string, steam: string, activity: CoinActivity) {
+  const { DatabaseSync } = await import('node:sqlite');
+  if (!(await lstat(path).catch(() => null))?.isFile())
+    throw new CoinActivityRejected('未找到 ArkShop 的 SQLite 数据库。');
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA busy_timeout=2500');
+    db.exec('BEGIN IMMEDIATE');
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS ArkControlCoinReceipts (Id TEXT PRIMARY KEY, Result TEXT NOT NULL)',
+    );
+    const previous = db.prepare('SELECT Result FROM ArkControlCoinReceipts WHERE Id=?').get(taskId);
+    if (typeof previous?.Result === 'string') {
+      db.exec('COMMIT');
+      return JSON.parse(previous.Result) as CoinActivitySettlement;
+    }
+    const read = db.prepare('SELECT Points FROM Players WHERE SteamId=? LIMIT 2');
+    const result = settleCoinActivity(
+      activity,
+      playerBalance(read.all(BigInt(steam))),
+      activity.kind === 'rob' ? playerBalance(read.all(BigInt(activity.target))) : undefined,
+    );
+    const update = db.prepare('UPDATE Players SET Points=? WHERE SteamId=?');
+    update.run(result.balance, BigInt(steam));
+    if (activity.kind === 'rob' && result.targetBalance !== undefined)
+      update.run(result.targetBalance, BigInt(activity.target));
+    db.prepare('INSERT INTO ArkControlCoinReceipts (Id, Result) VALUES (?,?)').run(
+      taskId,
+      JSON.stringify(result),
+    );
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // SQLite can close the transaction itself.
+    }
+    if (error instanceof CoinActivityRejected) throw error;
+    throw new CoinActivityRejected('ArkShop SQLite 结算未完成，请检查磁盘和数据库是否可写。');
+  } finally {
+    db.close();
+  }
+}
+
+async function settleMysql(
+  config: Record<string, Json>,
+  taskId: string,
+  steam: string,
+  activity: CoinActivity,
+) {
+  const table = String(config.MysqlPlayersTable ?? 'ArkShopPlayers');
+  if (!/^[A-Za-z0-9_]{1,64}$/.test(table) || table.toLowerCase() === receiptTable.toLowerCase())
+    throw new CoinActivityRejected('ArkShop 玩家表名不受支持。');
+  const db = await createConnection({
+    host: String(config.MysqlHost ?? ''),
+    port: Number(config.MysqlPort ?? 3306),
+    user: String(config.MysqlUser ?? ''),
+    password: String(config.MysqlPass ?? ''),
+    database: String(config.MysqlDB ?? ''),
+    connectTimeout: 5_000,
+  }).catch(() => {
+    throw new CoinActivityRejected('无法连接 ArkShop MySQL，请核对游戏主机上的数据库设置。');
+  });
+  let committing = false;
+  try {
+    const [engines] = await db.execute<RowDataPacket[]>(
+      'SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?,?)',
+      [table, receiptTable],
+    );
+    if (
+      !engines.some(
+        ({ TABLE_NAME, ENGINE }) =>
+          String(TABLE_NAME).toLowerCase() === table.toLowerCase() && ENGINE === 'InnoDB',
+      ) ||
+      engines.some(({ ENGINE }) => ENGINE !== 'InnoDB')
+    )
+      throw new CoinActivityRejected('ArkShop 玩家表与回执表需要使用 InnoDB 才能原子结算。');
+    if (engines.length === 1)
+      await db.query(
+        'CREATE TABLE IF NOT EXISTS ArkControlCoinReceipts (Id CHAR(36) PRIMARY KEY, Result TEXT NOT NULL) ENGINE=InnoDB',
+      );
+    await db.beginTransaction();
+    // Lock the operation before locking player balances. Replaying it returns the saved outcome.
+    await db.execute('INSERT IGNORE INTO ArkControlCoinReceipts (Id, Result) VALUES (?,?)', [
+      taskId,
+      '',
+    ]);
+    const [[previous]] = await db.execute<RowDataPacket[]>(
+      'SELECT Result FROM ArkControlCoinReceipts WHERE Id=? FOR UPDATE',
+      [taskId],
+    );
+    if (previous?.Result) {
+      await db.rollback();
+      return JSON.parse(String(previous.Result)) as CoinActivitySettlement;
+    }
+    const ids = activity.kind === 'rob' ? [steam, activity.target].sort() : [steam];
+    const balances = new Map<string, number>();
+    for (const id of ids) {
+      const [rows] = await db.execute<Array<RowDataPacket & { Points: number }>>(
+        'SELECT Points FROM ' +
+          db.escapeId(table) +
+          ' WHERE SteamId=CAST(? AS UNSIGNED) LIMIT 2 FOR UPDATE',
+        [id],
+      );
+      balances.set(id, playerBalance(rows));
+    }
+    const result = settleCoinActivity(
+      activity,
+      balances.get(steam)!,
+      activity.kind === 'rob' ? balances.get(activity.target) : undefined,
+    );
+    const update =
+      'UPDATE ' + db.escapeId(table) + ' SET Points=? WHERE SteamId=CAST(? AS UNSIGNED)';
+    await db.execute(update, [result.balance, steam]);
+    if (activity.kind === 'rob' && result.targetBalance !== undefined)
+      await db.execute(update, [result.targetBalance, activity.target]);
+    await db.execute('UPDATE ArkControlCoinReceipts SET Result=? WHERE Id=?', [
+      JSON.stringify(result),
+      taskId,
+    ]);
+    committing = true;
+    await db.commit();
+    return result;
+  } catch (error) {
+    await db.rollback().catch(() => {});
+    if (error instanceof CoinActivityRejected) throw error;
+    if (committing) throw new Error('ArkShop MySQL 提交结果未知，请核对游戏余额和事务回执。');
+    throw new CoinActivityRejected('ArkShop MySQL 未结算，请检查玩家表及事务回执表的读写权限。');
+  } finally {
+    await db.end().catch(() => {});
+  }
+}
+
+export async function settleArkShopCoins(
+  root: string,
+  hostId: string,
+  task: AgentManagementTask,
+  activity: CoinActivity,
+) {
+  const steam = task.steamId;
+  if (!steam || (activity.kind === 'rob' && steam === activity.target))
+    throw new CoinActivityRejected('金币活动的玩家无效。');
+  const { config } = await readArkShopConfiguration(root, task.instanceId).catch(() => {
+    throw new CoinActivityRejected('无法读取目标地图的 ArkShop 配置。');
+  });
+  const mysql = config.Mysql as Record<string, Json> | undefined;
+  const signature = databaseSignature(config, 'ArkShop', hostId);
+  if (task.payload.coinDatabase && signature !== task.payload.coinDatabase)
+    throw new CoinActivityRejected('ArkShop 数据库已变化，请重新读取目标地图的商店配置。');
+  if (mysql?.UseMysql === true) return settleMysql(mysql, task.id, steam, activity);
+  const directory = pluginDirectory(root, task.instanceId, 'ArkShop');
+  const override = (config.General as Record<string, Json> | undefined)?.DbPathOverride;
+  const path =
+    typeof override === 'string' && override.trim()
+      ? resolve(directory, '..', '..', '..', override)
+      : join(directory, 'ArkShop.db');
+  await ensureSafeParent(root, path).catch(() => {
+    throw new CoinActivityRejected('ArkShop SQLite 路径需位于主机助手的游戏数据目录内。');
+  });
+  return settleSqlite(path, task.id, steam, activity);
+}

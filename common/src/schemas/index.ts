@@ -8,6 +8,7 @@ import {
 import { gameIniIssue } from '@common/game-config';
 
 const name = z.string().trim().min(1).max(80);
+const tribeName = z.string().trim().min(1).max(100);
 const port = z.number().int().min(1024).max(65534);
 const steamServerName = z.string().trim().min(1).max(STEAM_SERVER_NAME_LIMIT);
 const gameConfigFields = z.object({
@@ -140,13 +141,14 @@ export const subscriptionSchema = z.object({
   customer: name,
   instanceId: z.string().uuid(),
   tribeId: z.string().regex(/^\d{1,20}$/),
-  tribeName: name,
+  tribeName,
   botMode: z.enum(['default', 'custom']).default('default'),
   botId: z.string().uuid(),
   groupId: z.string().uuid(),
   enabled: z.boolean().default(true),
   expiresAt: z.string().datetime().nullable().default(null),
 });
+export const tribeLogSubscriptionSchema = subscriptionSchema.partial({ tribeId: true });
 export const commandSchema = z.object({
   kind: z.enum(COMMAND_KINDS),
   countdownSeconds: z.number().int().min(0).max(3600).default(30),
@@ -164,7 +166,7 @@ export const tribeEventSchema = z.object({
   sourceId: z.string().min(1).max(200),
   instanceId: z.string().uuid(),
   tribeId: z.string().regex(/^\d{1,20}$/),
-  tribeName: z.string().trim().min(1).max(100),
+  tribeName,
   text: z.string().min(1).max(64000),
   occurredAt: z.string().datetime(),
 });
@@ -231,5 +233,6 @@ export type CreateInstanceInput = z.infer<typeof createInstanceSchema>;
 export type UpdateInstanceInput = z.infer<typeof updateInstanceSchema>;
 export type BotInput = z.infer<typeof botSchema>;
 export type SubscriptionInput = z.infer<typeof subscriptionSchema>;
+export type TribeLogSubscriptionInput = z.infer<typeof tribeLogSubscriptionSchema>;
 export type CommandInput = z.infer<typeof commandSchema>;
 export type TribeEventInput = z.infer<typeof tribeEventSchema>;

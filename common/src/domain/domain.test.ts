@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   formatTribeMessage,
   normalizeTribeLog,
+  subscriptionTribeIds,
   estimateCapacity,
   validatePortAllocation,
   isHostOnline,
@@ -122,6 +123,27 @@ describe('已确认的部落消息格式', () => {
     expect(normalizeTribeLog('[2026.11.03-12.13.14:123] Day 81, 12:13:14: 成员加入')).toBe(
       '成员加入',
     );
+  });
+});
+
+describe('部落订阅匹配', () => {
+  const tribe = { instanceId: 'map-a', tribeId: '123', name: '海岸部落' };
+
+  it('按地图实例和完整部落名匹配，合并重复的同一 ID', () => {
+    const other = { ...tribe, instanceId: 'map-b', tribeId: '456' };
+    expect(
+      subscriptionTribeIds([tribe, tribe, other], { instanceId: 'map-a', tribeName: ' 海岸部落 ' }),
+    ).toEqual(['123']);
+    expect(subscriptionTribeIds([tribe], { instanceId: 'map-a', tribeName: '海岸' })).toEqual([]);
+  });
+
+  it('保留已有订阅的目标，并识别同地图下不同 ID 的同名部落', () => {
+    const target = { instanceId: tribe.instanceId, tribeName: tribe.name };
+    expect(subscriptionTribeIds([], target, { ...target, tribeId: '123' })).toEqual(['123']);
+    expect(subscriptionTribeIds([tribe, { ...tribe, tribeId: '789' }], target)).toEqual([
+      '123',
+      '789',
+    ]);
   });
 });
 describe('资源预检与端口', () => {

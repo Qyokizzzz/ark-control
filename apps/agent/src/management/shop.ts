@@ -77,7 +77,7 @@ async function readShopUi(root: string, id: string) {
   };
 }
 
-export async function readShop(root: string, id: string, hostIdentity?: string) {
+export async function readArkShopConfiguration(root: string, id: string) {
   const path = join(pluginDirectory(root, id, 'ArkShop'), 'config.json');
   await ensureSafeParent(root, path);
   const text = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
@@ -88,6 +88,11 @@ export async function readShop(root: string, id: string, hostIdentity?: string) 
     );
   });
   const config = parsePlugin(text, 'ArkShop');
+  return { text, config };
+}
+
+export async function readShop(root: string, id: string, hostIdentity?: string) {
+  const { text, config } = await readArkShopConfiguration(root, id);
   const permissionsText = await readFile(
     join(pluginDirectory(root, id, 'Permissions'), 'config.json'),
     'utf8',

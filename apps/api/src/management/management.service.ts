@@ -4,6 +4,8 @@ import { isIP } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import {
   DINO_GRANT_PLUGIN,
+  QQ_COIN_ACTIVITY_FEATURE,
+  coinActivitySchema,
   QQ_SHOP_CHECK_IN_FEATURE,
   QQ_PLAYER_LOGOUT_FEATURE,
   QQ_PLAYER_LOGOUT_TTL_MS,
@@ -26,6 +28,7 @@ import {
 import type {
   AgentManagementTask,
   ArkShopUiKey,
+  CoinActivity,
   EconomyLink,
   GameCommerceEvent,
   Instance,
@@ -45,7 +48,7 @@ import { ControlService, activeCommand, nowIso } from '@/control';
 import { allowed, gameTarget, requireGameAccess } from '@/workspaces/access';
 import { workspaceContext } from '@/workspaces/context';
 import { IndependentShopService } from './independent-shop.service';
-import { dinoGrantView, materialGrantView } from './dino-grants';
+import { DinoGrantsService, dinoGrantView, materialGrantView } from './dino-grants';
 import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './arkshop-players';
 import { mergePlayerMapProfile } from './player-profiles';
 
@@ -58,6 +61,9 @@ export interface ManagementAction {
   reason: string;
   amount?: number;
   shopRewardMultiplier?: number;
+  coinActivity?: CoinActivity;
+  coinClaimId?: string;
+  replyInGame?: boolean;
   group?: string;
   hours?: number;
   ips?: string[];
@@ -121,6 +127,7 @@ export class ManagementService {
     @Inject(Database) private readonly db: Database,
     @Inject(ControlService) private readonly control: ControlService,
     @Inject(IndependentShopService) private readonly independent: IndependentShopService,
+    @Inject(DinoGrantsService) private readonly grants: DinoGrantsService,
   ) {}
   private async scope(scopeId: string, connection?: Connection) {
     const instances = (await this.db.list('instances', connection)).filter(
@@ -507,6 +514,7 @@ export class ManagementService {
       }
       const tasks = await this.db.listBy('management-tasks', 'scopeId', input.scopeId, connection);
       const logout = input.kind === 'logout';
+      const activity = input.kind === 'coins' ? input.coinActivity : undefined;
       if (
         logout &&
         tasks.some(
@@ -520,12 +528,16 @@ export class ManagementService {
         throw new BusinessError('PLAYER_LOGOUT_PENDING', '下线请求已提交，请稍候再进服。', 409);
       if (
         !logout &&
+        !activity &&
         input.kind !== 'sync' &&
         tasks.some(
           (task) =>
             task.kind !== 'logout' &&
             (activeManagement(task) || task.status === 'uncertain') &&
-            ((input.steamId && task.steamId === input.steamId) ||
+            ((input.steamId &&
+              (task.steamId === input.steamId ||
+                (coinActivitySchema.safeParse(task.payload.coinActivity).data?.kind === 'rob' &&
+                  (task.payload.coinActivity as { target?: string }).target === input.steamId))) ||
               (input.kind === 'shop-publish' && task.kind !== 'shop-read')),
         )
       )
@@ -566,7 +578,12 @@ export class ManagementService {
             '请先读取组内每张地图的插件配置，确认它们使用同一 MySQL 数据库；多地图不能各用独立 SQLite。',
           );
         if (input.kind === 'coins') {
-          if (multiplier !== undefined) {
+          if (activity) {
+            payload.coinActivity = coinActivitySchema.parse(activity);
+            payload.coinDatabase = links.find((link) => link?.shopDatabase)?.shopDatabase ?? null;
+            if (input.coinClaimId) payload.coinClaimId = input.coinClaimId;
+            if (input.replyInGame) payload.replyInGame = true;
+          } else if (multiplier !== undefined) {
             if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 1000000)
               throw new BusinessError('AMOUNT_INVALID', '打卡金币倍率无效。');
             payload.shopRewardMultiplier = multiplier;
@@ -743,6 +760,15 @@ export class ManagementService {
             '请更新并重启游戏主机的主机助手后再打卡。',
             409,
           );
+        if (
+          activity &&
+          (!isHostOnline(host) || !host?.features?.includes(QQ_COIN_ACTIVITY_FEATURE))
+        )
+          throw new BusinessError(
+            'AGENT_UPDATE_REQUIRED',
+            '请更新并启动游戏主机助手，再使用金币活动。',
+            409,
+          );
         const capable = host?.features?.includes('management-v1');
         if (!capable && input.preflightRevision === undefined)
           throw new BusinessError(
@@ -810,7 +836,7 @@ export class ManagementService {
             steamId: task.steamId,
             instanceId: task.instanceId,
             kind: task.kind,
-            source: 'admin',
+            source: activity ? 'game' : 'admin',
             operationId: task.id,
             createdAt: task.createdAt,
             detail: Object.fromEntries(
@@ -998,6 +1024,8 @@ export class ManagementService {
         }
         if (!['shop-read', 'shop-publish'].includes(task.kind) && instance.status !== 'running')
           continue;
+        if (task.payload.coinActivity && !host.features?.includes(QQ_COIN_ACTIVITY_FEATURE))
+          continue;
         if (
           task.payload.shopRewardMultiplier !== undefined &&
           !host.features?.includes(QQ_SHOP_CHECK_IN_FEATURE)
@@ -1151,6 +1179,7 @@ export class ManagementService {
         },
         connection,
       );
+    await this.finishCoinActivity(next, connection);
     if (
       result &&
       input.status === 'succeeded' &&
@@ -1204,6 +1233,57 @@ export class ManagementService {
     }
     return next;
   }
+
+  private async finishCoinActivity(task: ManagementTask, connection: Connection) {
+    const activity = coinActivitySchema.safeParse(task.payload.coinActivity).data;
+    if (!activity || !task.steamId || !['succeeded', 'failed', 'cancelled'].includes(task.status))
+      return;
+    const succeeded = task.status === 'succeeded';
+    if (succeeded && activity.kind === 'rob' && typeof task.result?.targetBalance === 'number') {
+      const target = await this.db.get(
+        'managed-players',
+        playerKey(task.scopeId, activity.target),
+        connection,
+      );
+      if (target && (!target.balanceUpdatedAt || target.balanceUpdatedAt <= task.completedAt!))
+        await this.db.put(
+          'managed-players',
+          { ...target, balance: task.result.targetBalance, balanceUpdatedAt: task.completedAt },
+          connection,
+        );
+    }
+    const claimId = task.payload.coinClaimId;
+    if (typeof claimId !== 'string') return;
+    if (activity.kind === 'lottery') {
+      const claim = await this.db.get('player-reward-claims', claimId, connection);
+      if (!claim || claim.taskId !== task.id) return;
+      if (!succeeded) await this.db.remove('player-reward-claims', claim.id, connection);
+      else if (claim.physicalPrize && !claim.grantId) {
+        const grantId = await this.grants.enqueueLotteryPrize(
+          task.scopeId,
+          task.steamId,
+          claim.physicalPrize,
+          connection,
+        );
+        await this.db.put('player-reward-claims', { ...claim, grantId }, connection);
+      }
+    } else if (activity.kind === 'red-packet' && !succeeded) {
+      const claim = await this.db.get('qq-red-packet-claims', claimId, connection);
+      if (!claim) return;
+      const packet = await this.db.get('qq-red-packets', claim.scopeId, connection);
+      if (packet?.packetId === claim.packetId)
+        await this.db.put(
+          'qq-red-packets',
+          {
+            ...packet,
+            coinsLeft: packet.coinsLeft + claim.amount,
+            sharesLeft: packet.sharesLeft + 1,
+          },
+          connection,
+        );
+      await this.db.remove('qq-red-packet-claims', claim.id, connection);
+    }
+  }
   async resolve(id: string, outcome: 'succeeded' | 'failed', evidence: string) {
     return this.db.transaction(async (connection) => {
       const task = await this.db.get('management-tasks', id, connection);
@@ -1234,6 +1314,7 @@ export class ManagementService {
         { ...task, status: 'cancelled', completedAt: nowIso() },
         connection,
       );
+      await this.finishCoinActivity({ ...task, status: 'cancelled' }, connection);
       const entry = await this.db.get('ledger', task.id, connection);
       if (entry)
         await this.db.put(

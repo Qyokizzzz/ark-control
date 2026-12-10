@@ -36,6 +36,7 @@ export async function removeInstanceResources(
   instanceId: string,
   connection: Connection,
 ) {
+  await db.remove('guard-building-zones', instanceId, connection);
   for (const task of await db.inStates('commands', ['waiting-agent'], connection))
     if (task.instanceId === instanceId)
       await db.put(

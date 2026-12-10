@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { playerEventSchema, steamIdSchema } from './player-events';
+import { playerEventSchema } from './player-events';
 import { dinoLevel, dinoStatsSchema, dinoStatKeys, getDinoGrantSpecies } from './dino-grants';
 import { getMaterialGrantItem, materialGrantInputSchema, previewDinoGrant } from './player-grants';
+import { coinDoubleSettingsSchema, coinRobSettingsSchema } from './qq-coin-activities';
 import type { ShopMode } from './independent-shop';
 
 export const QQ_COMMANDS_PLUGIN = 'ark-control-qq-commands';
@@ -19,9 +20,11 @@ export const gamePlayerCommandKinds = [
   'lottery',
   'profile',
   'logout',
+  'red-packet-claim',
+  'coin-double',
 ] as const;
-export const ordinaryPlayerCommandKinds = ['bind', ...gamePlayerCommandKinds] as const;
-export const adminPlayerCommandKinds = ['lookup', 'coins', 'vip', 'authorize', 'revoke'] as const;
+export const ordinaryPlayerCommandKinds = ['bind', ...gamePlayerCommandKinds, 'coin-rob'] as const;
+export const adminPlayerCommandKinds = ['lookup', 'coins', 'vip', 'red-packet-send'] as const;
 export const playerCommandKinds = [
   ...ordinaryPlayerCommandKinds,
   ...adminPlayerCommandKinds,
@@ -36,11 +39,13 @@ export const defaultPlayerCommandAliases: PlayerCommandAliases = {
   lottery: ['/抽奖'],
   profile: ['/我的信息'],
   logout: ['/下线'],
+  'red-packet-claim': ['/抢红包'],
+  'coin-rob': ['/抢钱'],
+  'coin-double': ['/金币翻倍'],
   lookup: ['/查询资料', '/资料'],
   coins: ['/加金币'],
   vip: ['/加VIP'],
-  authorize: ['/授权'],
-  revoke: ['/撤销权限', '/撤销授权'],
+  'red-packet-send': ['/发红包'],
 };
 
 export const normalizePlayerCommand = (command: string) =>
@@ -98,6 +103,8 @@ const aliasMapSchema = z
 export const playerCommandAliasesSchema = z.preprocess((value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const { nickname: obsoleteNickname, ...aliases } = value as Record<string, unknown>;
+  delete aliases.authorize;
+  delete aliases.revoke;
   const used = new Set(
     Object.values(aliases).flatMap((aliases: unknown) =>
       Array.isArray(aliases)
@@ -120,7 +127,14 @@ export const playerCommandAliasesSchema = z.preprocess((value) => {
     if (lookup.length < 8 && !used.has('/查询资料')) lookup.unshift(nextAlias('/查询资料'));
     aliases.lookup = lookup.length ? lookup : [nextAlias('/查询资料')];
   }
-  if (!('logout' in aliases)) aliases.logout = [nextAlias('/下线')];
+  for (const kind of [
+    'logout',
+    'red-packet-claim',
+    'red-packet-send',
+    'coin-rob',
+    'coin-double',
+  ] as const)
+    if (!(kind in aliases)) aliases[kind] = [nextAlias(defaultPlayerCommandAliases[kind][0]!)];
   return aliases;
 }, aliasMapSchema);
 
@@ -129,6 +143,7 @@ export const nativePlayerCommandSchema = playerEventSchema.extend({
   // Accept queued events from older map plugins so the server can reply with the new entry point.
   kind: z.enum([...gamePlayerCommandKinds, 'bind']),
   command: playerCommandAliasSchema.optional(),
+  argument: z.string().max(80).optional(),
 });
 export const playerPresenceEventSchema = playerEventSchema.extend({
   stream: z.literal('presence'),
@@ -205,6 +220,8 @@ export const playerLinkSettingsSchema = z
     checkInSource: z.enum(['shop', 'fixed']).optional(),
     checkInMultiplier: z.number().min(0).max(1000000).default(1),
     checkInIntervalMinutes: z.number().int().min(0).max(525600).default(0),
+    lotteryIntervalMinutes: z.number().int().min(1).max(525600).default(1440),
+    lotteryCostCoins: coins.default(0),
     lottery: z
       .array(
         z.union([
@@ -216,7 +233,8 @@ export const playerLinkSettingsSchema = z
         ]),
       )
       .max(30),
-    moderatorSteamIds: z.array(steamIdSchema).max(50),
+    coinRob: coinRobSettingsSchema,
+    coinDouble: coinDoubleSettingsSchema,
     aliases: playerCommandAliasesSchema.default(() => structuredClone(defaultPlayerCommandAliases)),
     suicide: playerSuicideSettingsSchema,
   })

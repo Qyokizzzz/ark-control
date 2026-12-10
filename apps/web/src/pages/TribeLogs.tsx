@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Chip,
@@ -12,11 +13,12 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TextField,
   Typography,
 } from '@mui/material';
 import { ArrowLeftIcon, PlusIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
-import { instanceTarget } from '@ark-control/common';
+import { instanceTarget, subscriptionTribeIds } from '@ark-control/common';
 import type { Subscription } from '@ark-control/common';
 import { useUiStore, useWorkspaceStore } from '@/store';
 import { useWorkspaceCan } from '@/store/workspace-selection';
@@ -54,24 +56,19 @@ function BotTribeLogs({ botId }: { botId: string }) {
     data?.instances.filter((map) => can('subscriptions.write', instanceTarget(map))) ?? [];
   const canCreate = groups.length > 0 && writableMaps.length > 0;
   const endpoint = `/bots/${encodeURIComponent(botId)}/tribe-logs`;
-  const values: FormValues =
-    edit && edit !== 'new'
-      ? {
-          ...edit,
-          expiresAt: edit.expiresAt
-            ? new Date(Date.parse(edit.expiresAt) + 8 * 3600000).toISOString().slice(0, 16)
-            : '',
-        }
-      : {
-          customer: '',
-          instanceId: writableMaps[0]?.id ?? '',
-          tribeId: '',
-          tribeName: '',
-          botMode: bot?.isDefault ? 'default' : 'custom',
-          groupId: '',
-          enabled: true,
-          expiresAt: '',
-        };
+  const existing = edit === 'new' ? null : edit;
+  const tribes = data?.tribes ?? [];
+  const values: FormValues = {
+    customer: existing?.customer ?? '',
+    instanceId: existing?.instanceId ?? writableMaps[0]?.id ?? '',
+    tribeName: existing?.tribeName ?? '',
+    botMode: existing?.botMode ?? (bot?.isDefault ? 'default' : 'custom'),
+    groupId: existing?.groupId ?? '',
+    enabled: existing?.enabled ?? true,
+    expiresAt: existing?.expiresAt
+      ? new Date(Date.parse(existing.expiresAt) + 8 * 3600000).toISOString().slice(0, 10)
+      : '',
+  };
   const fields: Field[] = [
     { key: 'customer', label: '客户名称', required: true },
     {
@@ -84,13 +81,8 @@ function BotTribeLogs({ botId }: { botId: string }) {
         label: `${item.name} · ${item.mapLabel}`,
       })),
     },
-    {
-      key: 'tribeId',
-      label: '部落 ID',
-      required: true,
-      helper: '以实际部落 ID 绑定，改名不会串群。可在日志中查看已采集的部落。',
-    },
     { key: 'tribeName', label: '部落名称', required: true },
+    { key: 'tribeId', label: '部落 ID' },
     {
       key: 'groupId',
       label: '目标 QQ 群',
@@ -100,24 +92,24 @@ function BotTribeLogs({ botId }: { botId: string }) {
     },
     {
       key: 'expiresAt',
-      label: '到期时间（北京时间，可留空）',
-      helper: '格式：2026-12-31T23:59；留空表示长期有效。',
+      label: '到期日期',
+      kind: 'date',
+      helper: '按北京时间在所选日期当天结束时到期，留空为长期有效。',
     },
     { key: 'enabled', label: '启用', kind: 'switch' },
   ];
   const save = async (current: FormValues) => {
     return mutate(() =>
-      request(
-        edit === 'new' ? endpoint : `${endpoint}/${(edit as Subscription).id}`,
-        edit === 'new' ? 'POST' : 'PATCH',
-        {
-          ...current,
-          botId,
-          expiresAt: current.expiresAt
-            ? new Date(`${current.expiresAt}:00+08:00`).toISOString()
-            : null,
-        },
-      ),
+      request(existing ? `${endpoint}/${existing.id}` : endpoint, existing ? 'PATCH' : 'POST', {
+        ...current,
+        botId,
+        expiresAt:
+          existing && current.expiresAt === values.expiresAt
+            ? existing.expiresAt
+            : current.expiresAt
+              ? new Date(String(current.expiresAt) + 'T23:59:59.999+08:00').toISOString()
+              : null,
+      }),
     );
   };
   const handleToggleClick = useCallback(
@@ -278,6 +270,54 @@ function BotTribeLogs({ botId }: { botId: string }) {
           title={t(edit === 'new' ? '添加订阅' : '编辑订阅')}
           initial={values}
           fields={fields}
+          renderField={(field, current, change, busy) => {
+            const instanceId = String(current.instanceId || '');
+            const tribeName = String(current.tribeName || '');
+            if (field.key === 'tribeName')
+              return (
+                <Autocomplete
+                  freeSolo
+                  disabled={busy || !instanceId}
+                  options={[
+                    ...new Set(
+                      tribes
+                        .filter((tribe) => tribe.instanceId === instanceId)
+                        .map((tribe) => tribe.name),
+                    ),
+                  ]}
+                  inputValue={tribeName}
+                  onInputChange={(_, value, reason) => {
+                    if (reason === 'input' || reason === 'clear') change({ tribeName: value });
+                  }}
+                  onChange={(_, value) => change({ tribeName: value ?? '' })}
+                  renderInput={(params) => (
+                    <TextField {...params} label={t(field.label)} required />
+                  )}
+                />
+              );
+            if (field.key === 'tribeId') {
+              const ids = subscriptionTribeIds(tribes, { instanceId, tribeName }, existing);
+              return (
+                <TextField
+                  fullWidth
+                  label={t(field.label)}
+                  value={ids.length === 1 ? ids[0] : ''}
+                  error={ids.length > 1}
+                  helperText={
+                    ids.length > 1
+                      ? '这张地图采集到了多个同名部落。'
+                      : ids.length === 1
+                        ? undefined
+                        : tribeName.trim() && instanceId
+                          ? '尚未采集到该部落，请核对名称或等待一条部落日志。'
+                          : '选择地图并填写部落名称后自动回填。'
+                  }
+                  slotProps={{ input: { readOnly: true }, inputLabel: { shrink: true } }}
+                />
+              );
+            }
+            return null;
+          }}
           onClose={() => setEdit(null)}
           onSubmit={save}
         />

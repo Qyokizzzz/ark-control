@@ -3,9 +3,12 @@
 namespace Guard::C4 {
 namespace {
 constexpr auto hook = "APrimalStructure.FinalStructurePlacement";
+constexpr auto timer = L"ArkControlPlayerGuard.BuildingZones";
 DECLARE_HOOK(GuardPlacement, bool, APrimalStructure*, APlayerController*, FVector, FRotator,
              FRotator, APawn*, FName, bool);
 bool installed{};
+bool timerRegistered{};
+bool attemptedBuildingHook{};
 
 APrimalDinoCharacter* AttachedDino(AActor* actor) {
   auto* type = APrimalDinoCharacter::GetPrivateStaticClass(L"/Script/ShooterGame");
@@ -33,7 +36,7 @@ bool HasAnotherCharge(APrimalDinoCharacter& dino, APrimalStructure* incoming) {
 bool Hook_GuardPlacement(APrimalStructure* structure, APlayerController* player, FVector location,
                          FRotator rotation, FRotator viewRotation, APawn* parent, FName bone,
                          bool flipped) {
-  if (CanInspect() && structure && player && parent && !structure->IsPendingKillPending() &&
+  if (Config().c4Limit && CanInspect() && structure && player && parent && !structure->IsPendingKillPending() &&
       IsAuthority(structure) && ClassName(structure) == "C4Charge_C") {
     auto* shooter = Controller(player);
     if (shooter) {
@@ -43,18 +46,39 @@ bool Hook_GuardPlacement(APrimalStructure* structure, APlayerController* player,
       }
     }
   }
-  return GuardPlacement_original(structure, player, location, rotation, viewRotation, parent, bone, flipped);
+  const auto placed = GuardPlacement_original(structure, player, location, rotation, viewRotation, parent, bone, flipped);
+  if (placed && CanInspect()) BuildingZones::Inspect(structure, Controller(player), location);
+  return placed;
+}
+
+void RefreshBuildingZones() {
+  const auto active = BuildingZones::Refresh();
+  if (!active) attemptedBuildingHook = false;
+  if (active && !installed && !attemptedBuildingHook) {
+    attemptedBuildingHook = true;
+    installed = ArkApi::GetHooks().SetHook(hook, &Hook_GuardPlacement, &GuardPlacement_original);
+    Status("building-zones-hook", installed);
+  }
 }
 }
 
 bool Start() {
-  if (!Config().c4Limit) return true;
-  installed = ArkApi::GetHooks().SetHook(hook, &Hook_GuardPlacement, &GuardPlacement_original);
-  return installed;
+  if (Config().c4Limit) {
+    installed = ArkApi::GetHooks().SetHook(hook, &Hook_GuardPlacement, &GuardPlacement_original);
+    if (!installed) return false;
+  }
+  RefreshBuildingZones();
+  ArkApi::GetCommands().AddOnTimerCallback(timer, &RefreshBuildingZones);
+  timerRegistered = true;
+  return true;
 }
 
 void Stop() {
+  if (timerRegistered) ArkApi::GetCommands().RemoveOnTimerCallback(timer);
+  timerRegistered = false;
   if (installed) ArkApi::GetHooks().DisableHook(hook, &Hook_GuardPlacement);
   installed = false;
+  attemptedBuildingHook = false;
+  BuildingZones::Clear();
 }
 }

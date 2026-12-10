@@ -15,6 +15,7 @@ import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Injectable } from '@nestjs/common';
 import {
   guardLogEventSchema,
+  guardBuildingZonesSchema,
   playerLinkSettingsSchema,
   playerScope,
   qqPlayerEventSchema,
@@ -25,7 +26,7 @@ import { AgentGuard } from '@/agents/agent.guard';
 import type { AgentRequest } from '@/agents/agent.guard';
 import { Public } from '@/auth';
 import { BusinessError, Database, parse } from '@/infrastructure';
-import { requireGameAccess } from '@/workspaces/access';
+import { requireGameAccess, requireMapAccess } from '@/workspaces/access';
 import { readablePlayerScopes } from '@/workspaces/player-scopes';
 import { inspectBallistics } from './guard-ballistics';
 import { PlayerLinksService } from '@/qq/player-links';
@@ -60,6 +61,27 @@ export class PlayerGuardService implements OnModuleInit, OnModuleDestroy {
 
   async scopes() {
     return readablePlayerScopes(this.db);
+  }
+
+  async buildingZones(instanceId: string) {
+    await requireMapAccess(this.db, 'maps.configure', instanceId);
+    return (await this.db.get('guard-building-zones', instanceId)) ?? { revision: 0, zones: [] };
+  }
+
+  async saveBuildingZones(instanceId: string, input: z.infer<typeof guardBuildingZonesSchema>) {
+    return this.db.transaction(async (connection) => {
+      await requireMapAccess(this.db, 'maps.configure', instanceId, connection);
+      const current = await this.db.get('guard-building-zones', instanceId, connection);
+      if ((current?.revision ?? 0) !== input.revision)
+        throw new BusinessError(
+          'GUARD_ZONES_CHANGED',
+          '此地图的禁建区域已更新，请刷新后再编辑。',
+          409,
+        );
+      const value = { id: instanceId, revision: input.revision + 1, zones: input.zones };
+      await this.db.put('guard-building-zones', value, connection);
+      return value;
+    });
   }
 
   async batch(hostId: string, input: GuardBatch) {
@@ -125,6 +147,15 @@ export class PlayerGuardController {
   }
   @Get('logs') logs(@Query() query: unknown) {
     return this.guard.events(parse(querySchema, query));
+  }
+  @Get('building-zones/:instanceId') buildingZones(@Param('instanceId') id: unknown) {
+    return this.guard.buildingZones(parse(z.uuid(), id));
+  }
+  @Put('building-zones/:instanceId') saveBuildingZones(
+    @Param('instanceId') id: unknown,
+    @Body() body: unknown,
+  ) {
+    return this.guard.saveBuildingZones(parse(z.uuid(), id), parse(guardBuildingZonesSchema, body));
   }
   // Settings endpoints remain available while older panels are in use.
   @Get('links') settings(@Query('scopeId') scope: unknown) {

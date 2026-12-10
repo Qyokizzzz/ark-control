@@ -21,6 +21,7 @@ const causes = {
   'loot-obstructed': '掉落包与玩家之间有遮挡',
   'armor-restrained': '受控状态尝试换甲',
   'armor-rate': '换甲过快',
+  'building-zone': '禁建区域内放置建筑',
 };
 const restrained: Record<string, string> = {
   handcuffed: '手铐',
@@ -56,19 +57,27 @@ function GuardRow({ row, signal, gap }: { row: GuardLogEntry; signal?: string; g
       <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
         游戏 {row.player.gameName || '—'} · Steam {row.player.steamName || '—'} ·{' '}
         {row.player.steamId ?? '玩家身份未知'}
-        {row.qqNumber && (
+        {(row.qqNumber || row.qqNickname) && (
           <>
             {' '}
-            · QQ {row.qqNumber}
-            {row.qqNickname ? ' · ' + row.qqNickname : ''}
+            · QQ {row.qqNumber || row.qqNickname}
+            {row.qqNumber && row.qqNickname ? ' · ' + row.qqNickname : ''}
           </>
         )}
       </Typography>
       {row.stream === 'anomalies' ? (
-        row.detail && (
+        row.building ? (
           <Typography variant="body2" color="text.secondary">
-            {restrained[row.detail] ?? row.detail}
+            {row.building.zone} · {row.building.structure} · XYZ {coords(row.building.position)}
+            {row.building.tribe &&
+              ' · 部落 ' + row.building.tribe.name + '（' + row.building.tribe.id + '）'}
           </Typography>
+        ) : (
+          row.detail && (
+            <Typography variant="body2" color="text.secondary">
+              {restrained[row.detail] ?? row.detail}
+            </Typography>
+          )
         )
       ) : (
         <Stack spacing={0.75} sx={{ mt: 0.5 }}>

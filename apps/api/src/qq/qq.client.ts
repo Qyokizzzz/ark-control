@@ -81,6 +81,23 @@ export class QqClient {
   async reply(bot: Bot, openId: string, messageId: string, content: string, sequence = 1) {
     return this.send(bot, openId, content, messageId, sequence);
   }
+  async groupMemberRole(bot: Bot, groupOpenId: string, memberOpenId: string) {
+    const token = await this.token(bot);
+    const response = await fetch(
+      config.QQ_API_BASE +
+        '/v2/groups/' +
+        encodeURIComponent(groupOpenId) +
+        '/members/' +
+        encodeURIComponent(memberOpenId),
+      {
+        headers: { Authorization: 'QQBot ' + token },
+        signal: AbortSignal.timeout(3500),
+      },
+    );
+    if (!response.ok) return undefined;
+    const { member_role: role } = (await response.json()) as { member_role?: unknown };
+    return role === 'owner' || role === 'admin' || role === 'member' ? role : undefined;
+  }
   async send(
     bot: Bot,
     openId: string,

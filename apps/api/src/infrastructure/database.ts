@@ -108,6 +108,11 @@ export interface Session {
   revoked: boolean;
 }
 export interface RecordMap {
+  'guard-building-zones': {
+    id: string;
+    revision: number;
+    zones: import('@ark-control/common').GuardBuildingZone[];
+  };
   'managed-players': ManagedPlayer;
   'player-links': PlayerLink;
   'player-link-settings': PlayerLinkSettings & { id: string };
@@ -116,6 +121,7 @@ export interface RecordMap {
     text: string;
     createdAt: string;
     privateUntil?: string;
+    taskId?: string;
   };
   'bot-businesses': { id: string; kinds: import('@ark-control/common').QqBusiness[] };
   'player-reward-claims': {
@@ -127,6 +133,20 @@ export interface RecordMap {
     taskId: string | null;
     grantId?: string;
     prize?: string;
+    physicalPrize?: import('@ark-control/common').PhysicalLotteryPrize;
+  };
+  'qq-red-packets': {
+    id: string;
+    packetId: string;
+    coinsLeft: number;
+    sharesLeft: number;
+    expiresAt: string;
+  };
+  'qq-red-packet-claims': {
+    id: string;
+    scopeId: string;
+    packetId: string;
+    amount: number;
   };
   'player-presence': PlayerPresence & { id: string };
   'dino-grants': PlayerGrantJob;

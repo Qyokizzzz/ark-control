@@ -6,6 +6,7 @@ import {
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   QQ_COMMAND_ALIASES_FEATURE,
+  PLAYER_GUARD_PLUGIN,
   defaultPlayerCommandAliases,
   defaultShopMode,
   gamePlayerCommandKinds,
@@ -57,6 +58,9 @@ export class AgentsService {
     const configured = new Set(
       (await this.db.list('cluster-admin-passwords', connection)).map(({ id }) => id),
     );
+    const buildingZones = new Map(
+      (await this.db.list('guard-building-zones', connection)).map(({ id, zones }) => [id, zones]),
+    );
     for (const instance of await this.db.list('instances', connection)) {
       if (instance.hostId !== hostId) continue;
       const scopeId = playerScope(instance);
@@ -90,6 +94,9 @@ export class AgentsService {
             ...instance,
             shopMode,
             qqCommands,
+            guardBuildingZones: instance.plugins?.installed.includes(PLAYER_GUARD_PLUGIN)
+              ? (buildingZones.get(instance.id) ?? [])
+              : undefined,
             useClusterAdminPassword: configured.has(instance.clusterId),
             clusterAdminRevision: credential?.clusterAdminRevision,
           },

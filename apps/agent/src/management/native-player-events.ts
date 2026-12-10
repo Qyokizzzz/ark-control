@@ -208,6 +208,22 @@ class NativePlayerEventsRuntime {
     );
     const inbox = inside(folder, 'inbox');
     if (!source.reply) {
+      if (source === guardSource && instance.guardBuildingZones) {
+        const path = inside(folder, 'building-zones.json');
+        try {
+          await ensureSafeParent(this.root, path);
+          const file = await lstat(path).catch((error: unknown) => {
+            if (!missing(error)) throw error;
+            return null;
+          });
+          if (file && !file.isFile()) throw new Error('禁建区域配置路径无效。');
+          const current = file && file.size <= 65536 ? await readFile(path, 'utf8') : '';
+          if (current !== JSON.stringify(instance.guardBuildingZones))
+            await atomicJson(path, instance.guardBuildingZones);
+        } catch {
+          console.warn('禁建区域尚未同步到地图。', instance.id);
+        }
+      }
       await this.upload(instance, folder, inbox, source.streams, source);
       return;
     }

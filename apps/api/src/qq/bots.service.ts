@@ -1,13 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { qqBusinessLabels } from '@ark-control/common';
+import { qqBusinessLabels, subscriptionTribeIds } from '@ark-control/common';
 import type {
   Bot,
   BotInput,
   QqBusiness,
   QqGroup,
   Subscription,
-  SubscriptionInput,
+  TribeLogSubscriptionInput,
 } from '@ark-control/common';
 import {
   BusinessError,
@@ -239,7 +239,7 @@ export class BotsService {
       throw new BusinessError('QQ_SEND_FAILED', message);
     }
   }
-  async subscription(input: SubscriptionInput, id?: string, businessBotId?: string) {
+  async subscription(input: TribeLogSubscriptionInput, id?: string, businessBotId?: string) {
     return this.db.transaction(async (connection) => {
       const current = id ? await this.db.get('subscriptions', id, connection) : null;
       if (id && !current) throw new BusinessError('NOT_FOUND', '订阅不存在。', 404);
@@ -264,16 +264,38 @@ export class BotsService {
           'DEFAULT_BOT_CHANGED',
           '默认机器人已变更，请重新选择并确认目标群。',
         );
+      let tribeId = input.tribeId;
+      if (tribeId === undefined) {
+        const ids = subscriptionTribeIds(
+          await this.db.listBy('tribes', 'instanceId', input.instanceId, connection),
+          input,
+          current,
+        );
+        if (ids.length > 1)
+          throw new BusinessError(
+            'TRIBE_NAME_AMBIGUOUS',
+            '这张地图采集到了多个同名部落，请核对部落名称。',
+            409,
+          );
+        [tribeId] = ids;
+        if (!tribeId)
+          throw new BusinessError(
+            'TRIBE_NOT_FOUND',
+            '这张地图尚未采集到该部落，请核对名称或等待一条部落日志。',
+            404,
+          );
+      }
       const duplicate = (await this.db.list('subscriptions', connection)).some(
         (item) =>
           item.id !== id &&
           item.instanceId === input.instanceId &&
-          item.tribeId === input.tribeId &&
+          item.tribeId === tribeId &&
           item.groupId === input.groupId,
       );
       if (duplicate) throw new BusinessError('SUBSCRIPTION_EXISTS', '这个地图、部落与群已经绑定。');
       const value: Subscription = {
         ...input,
+        tribeId,
         id: id ?? randomUUID(),
         createdAt: current?.createdAt ?? nowIso(),
       };

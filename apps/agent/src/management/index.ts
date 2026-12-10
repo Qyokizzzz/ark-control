@@ -5,10 +5,16 @@ import type {
   AgentManagementTask,
   GameCommerceEvent,
   Json,
+  ManagementTask,
   PlayerPresence,
 } from '@ark-control/common';
-import { arkShopUiKeySchema, QQ_PLAYER_LOGOUT_TTL_MS } from '@ark-control/common';
-import { atomicJson, filesBelow, inside, readJson } from '@/files';
+import {
+  arkShopUiKeySchema,
+  coinActivitySchema,
+  CoinActivityRejected,
+  QQ_PLAYER_LOGOUT_TTL_MS,
+} from '@ark-control/common';
+import { atomicJson, ensureSafeParent, filesBelow, inside, readJson } from '@/files';
 import type { AgentClient } from '@/client';
 import type { AgentConfig } from '@/config';
 import { rcon } from '@/rcon';
@@ -20,6 +26,7 @@ import {
   pluginReply,
 } from './arkshop-players';
 import { pluginDirectory, publishShop, readShop } from './shop';
+import { settleArkShopCoins } from './arkshop-coins';
 import { ManagedFirewall } from './firewall';
 
 export { IndependentShopBridge, checkIndependentShop } from './independent-shop';
@@ -168,6 +175,17 @@ export class ManagementRuntime {
         if (!players || parsePlayerList(players).some((player) => player.steamId === steam))
           throw new Error('无法确认玩家已断开，请查看游戏服状态。');
         result.disconnected = true;
+      } else if (task.kind === 'coins' && task.payload.coinActivity) {
+        const activity = coinActivitySchema.safeParse(task.payload.coinActivity);
+        if (!activity.success) throw new Rejected('金币活动参数无效。');
+        await checkpoint();
+        const settlement = await settleArkShopCoins(
+          this.config.root,
+          this.config.hostId,
+          task,
+          activity.data,
+        );
+        Object.assign(result, settlement, { balanceSampledAt: new Date().toISOString() });
       } else if (task.kind === 'coins') {
         let amount = Number(task.payload.amount);
         const multiplier = task.payload.shopRewardMultiplier;
@@ -280,7 +298,10 @@ export class ManagementRuntime {
       return outcome;
     } catch (error) {
       const outcome: Outcome = {
-        status: mutating && !(error instanceof Rejected) ? 'uncertain' : 'failed',
+        status:
+          mutating && !(error instanceof Rejected || error instanceof CoinActivityRejected)
+            ? 'uncertain'
+            : 'failed',
         result,
         error: error instanceof Error ? error.message.slice(0, 2000) : '用户管理操作失败。',
       };
@@ -309,7 +330,28 @@ export class ManagementRuntime {
       {},
     );
     for (const [id, result] of Object.entries(this.outcomes)) {
-      await this.client.request(`/management/tasks/${id}/ack`, result);
+      const task = await this.client.request<ManagementTask>(`/management/tasks/${id}/ack`, result);
+      if (task?.payload?.replyInGame === true && task.steamId) {
+        const text =
+          task.status === 'succeeded' && typeof task.result?.message === 'string'
+            ? task.result.message
+            : (task.error ?? '金币活动已结算，请查看经济流水。');
+        const reply = inside(
+          this.config.root,
+          'instances',
+          task.instanceId,
+          'ShooterGame',
+          'Saved',
+          'ArkControlQqCommands',
+          'inbox',
+          task.id + '.json',
+        );
+        await ensureSafeParent(this.config.root, reply)
+          .then(() =>
+            atomicJson(reply, { id: task.id, steamId: task.steamId, text: text.slice(0, 1000) }),
+          )
+          .catch(() => console.warn('金币结算已记账，游戏内回执写入失败。', task.id));
+      }
       delete this.outcomes[id];
       await atomicJson(inside(this.config.root, 'management-outcomes.json'), this.outcomes);
     }

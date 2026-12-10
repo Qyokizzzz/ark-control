@@ -15,6 +15,9 @@ export default defineConfig({
       '@/server-plugins': fileURLToPath(
         new URL('./apps/agent/src/server-plugins/index.ts', import.meta.url),
       ),
+      '@/management/management.service': fileURLToPath(
+        new URL('./apps/api/src/management/management.service.ts', import.meta.url),
+      ),
       '@/management': fileURLToPath(
         new URL('./apps/agent/src/management/index.ts', import.meta.url),
       ),

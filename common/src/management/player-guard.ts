@@ -6,6 +6,21 @@ export const PLAYER_GUARD_FEATURE = 'player-guard-v1';
 
 const shortText = z.string().max(120);
 const vector = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]);
+export const guardBuildingZoneSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    min: vector,
+    max: vector,
+  })
+  .refine(({ min, max }) => min.every((start, index) => start <= max[index]!), {
+    path: ['max'],
+    message: '每个轴的最小坐标都须小于或等于最大坐标。',
+  });
+export const guardBuildingZonesSchema = z.object({
+  revision: z.number().int().min(0),
+  zones: z.array(guardBuildingZoneSchema).max(100),
+});
+export type GuardBuildingZone = z.infer<typeof guardBuildingZoneSchema>;
 export const guardAnomalySchema = playerEventSchema.extend({
   stream: z.literal('anomalies'),
   player: playerIdentitySchema.extend({ steamId: steamIdSchema.nullable() }),
@@ -15,8 +30,17 @@ export const guardAnomalySchema = playerEventSchema.extend({
     'loot-obstructed',
     'armor-restrained',
     'armor-rate',
+    'building-zone',
   ]),
   detail: shortText.optional(),
+  building: z
+    .object({
+      zone: z.string().max(80),
+      position: vector,
+      structure: shortText,
+      tribe: z.object({ id: z.number().int().positive(), name: shortText }).optional(),
+    })
+    .optional(),
 });
 const shot = playerEventSchema.extend({
   stream: z.literal('ballistics'),

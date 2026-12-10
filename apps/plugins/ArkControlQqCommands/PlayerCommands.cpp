@@ -17,9 +17,10 @@ constexpr auto replyReady = "ARK_CONTROL_QQ_COMMANDS_V1";
 constexpr auto sender = L"[方舟控制台]";
 constexpr auto chatCallback = L"ArkControlQqCommands.Chat";
 constexpr auto reloadTimer = L"ArkControlQqCommands.Aliases";
-constexpr std::array<std::pair<const char*, const char*>, 5> defaults{{
+constexpr std::array<std::pair<const char*, const char*>, 7> defaults{{
   {"/新手礼包", "welcome"}, {"/打卡", "check-in"},
   {"/抽奖", "lottery"}, {"/我的信息", "profile"}, {"/下线", "logout"},
+  {"/抢红包", "red-packet-claim"}, {"/金币翻倍", "coin-double"},
 }};
 using Aliases = std::unordered_map<std::string, std::string>;
 Aliases aliases;
@@ -29,7 +30,12 @@ std::string loadedContents;
 bool chatRegistered{};
 bool timerRegistered{};
 bool rconRegistered{};
-std::unordered_map<uint64, Clock::time_point> lastCommand;
+struct RecentCommand {
+  std::string eventId;
+  Clock::time_point acceptedAt;
+  bool delivered{};
+};
+std::unordered_map<std::string, RecentCommand> recentCommands;
 
 void Tell(AShooterPlayerController* player, std::wstring_view message) {
   ArkApi::GetApiUtils().SendChatMessage(player, sender, L"{}", std::wstring(message));
@@ -73,7 +79,9 @@ void RefreshAliases() noexcept {
     Aliases next;
     for (const auto& [original, kind] : defaults) {
       const auto names = configured.find(kind);
-      if (names == configured.end() && std::string_view(kind) == "logout") {
+      if (names == configured.end() &&
+          (std::string_view(kind) == "logout" || std::string_view(kind) == "red-packet-claim" ||
+            std::string_view(kind) == "coin-double")) {
         next.emplace(original, kind);
         continue;
       }
@@ -95,18 +103,6 @@ void RefreshAliases() noexcept {
 
 void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
     const std::wstring& word, const Aliases::value_type& command) {
-  auto event = Entry("commands", player);
-  if (event.is_null()) return;
-  const auto steam = ArkApi::GetApiUtils().GetSteamIdFromController(player);
-  const auto at = Clock::now();
-  if (const auto recent = lastCommand.find(steam);
-      recent != lastCommand.end() && at - recent->second < std::chrono::seconds(3)) {
-    Tell(player, L"请稍候再发送指令。");
-    return;
-  }
-  if (lastCommand.size() >= 4096)
-    std::erase_if(lastCommand, [at](const auto& item) { return at - item.second > std::chrono::minutes(2); });
-  if (lastCommand.size() < 4096) lastCommand[steam] = at;
   if (command.second == "suicide") {
     std::wstring extra;
     if (input >> extra) {
@@ -116,17 +112,51 @@ void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
     Suicide::Execute(player, suicide);
     return;
   }
-  if (command.second == "logout") {
+  std::string argument;
+  if (command.second == "coin-double") {
+    std::wstring token;
+    std::wstring extra;
+    if (!(input >> token) || input >> extra || token.size() > 9 ||
+        !std::all_of(token.begin(), token.end(), [](wchar_t digit) {
+          return digit >= L'0' && digit <= L'9';
+        })) {
+      Tell(player, L"发送 " + word + L" 金额。");
+      return;
+    }
+    argument = std::to_string(std::stoul(token));
+  } else if (command.second == "logout" || command.second == "red-packet-claim") {
     std::wstring extra;
     if (input >> extra) {
-      Tell(player, L"发送 " + word + L" 即可下线自己的角色。");
+      Tell(player, L"发送 " + word + L" 即可，无需填写参数。");
       return;
     }
   }
+  const auto now = Clock::now();
+  const auto steam = ArkApi::GetApiUtils().GetSteamIdFromController(player);
+  const auto key = std::to_string(steam) + ':' + command.second + ':' + argument;
+  if (const auto recent = recentCommands.find(key); recent != recentCommands.end()) {
+    const auto window = recent->second.delivered ? std::chrono::seconds(3) : std::chrono::seconds(600);
+    if (now - recent->second.acceptedAt < window) {
+      Tell(player, L"相同指令已收到。");
+      return;
+    }
+  }
+  if (recentCommands.size() >= 4096)
+    std::erase_if(recentCommands, [now](const auto& item) {
+      const auto window = item.second.delivered ? std::chrono::seconds(3) : std::chrono::seconds(600);
+      return now - item.second.acceptedAt >= window;
+    });
+  auto event = Entry("commands", player);
+  if (event.is_null()) return;
+  const auto eventId = event.at("id").get<std::string>();
   event["kind"] = command.second;
   event["command"] = command.first;
+  if (!argument.empty()) event["argument"] = argument;
   if (!Spool::Publish(std::move(event), true)) Tell(player, L"主机助手暂忙，请稍后重试。");
-  else Tell(player, L"指令已收到，正在等待后台处理。");
+  else {
+    if (recentCommands.size() < 4096) recentCommands[key] = {eventId, now};
+    Tell(player, L"指令已排队，正在等待后台处理。");
+  }
 }
 
 bool Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Type,
@@ -198,6 +228,9 @@ void Reply(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
       if (ArkControl::ReadyPlayerState(player)) {
         Tell(player, wide);
         std::filesystem::remove(path);
+        const auto recent = std::find_if(recentCommands.begin(), recentCommands.end(),
+            [&id](const auto& item) { return item.second.eventId == id; });
+        if (recent != recentCommands.end()) recent->second.delivered = true;
       }
     }
     const auto answer = std::string(replyReady) + ' ' + id;
@@ -231,7 +264,7 @@ void Stop() {
   chatRegistered = timerRegistered = false;
   loadedContents.clear();
   aliases.clear();
+  recentCommands.clear();
   suicide = {};
-  lastCommand.clear();
 }
 }

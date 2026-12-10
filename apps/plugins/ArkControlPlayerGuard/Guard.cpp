@@ -66,7 +66,8 @@ void Status(std::string_view module, bool loaded) noexcept {
   ArkControl::LogStatus("ArkControlPlayerGuard", module, loaded);
 }
 
-void Anomaly(AShooterPlayerController* player, std::string_view reason, std::string_view detail) noexcept {
+void Anomaly(AShooterPlayerController* player, std::string_view reason, std::string_view detail,
+             json building) noexcept {
   try {
     auto event = Entry("anomalies", player);
     if (event.is_null()) {
@@ -75,6 +76,7 @@ void Anomaly(AShooterPlayerController* player, std::string_view reason, std::str
     }
     event["reason"] = reason;
     if (!detail.empty()) event["detail"] = detail;
+    if (!building.is_null()) event["building"] = std::move(building);
     Spool::Publish(std::move(event), true);
   } catch (...) {
     Status("anomaly-record", false);

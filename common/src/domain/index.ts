@@ -1,4 +1,4 @@
-import type { CapacityEstimate, Command, Host, Instance } from '@common/types';
+import type { CapacityEstimate, Command, Host, Instance, Subscription, Tribe } from '@common/types';
 
 export function isHostOnline(host: Host | null | undefined, now = Date.now()): boolean {
   return (
@@ -46,6 +46,24 @@ export function normalizeTribeLog(text: string): string {
     )
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function subscriptionTribeIds(
+  tribes: readonly Pick<Tribe, 'instanceId' | 'name' | 'tribeId'>[],
+  target: Pick<Subscription, 'instanceId' | 'tribeName'>,
+  existing?: Pick<Subscription, 'instanceId' | 'tribeName' | 'tribeId'> | null,
+): string[] {
+  const name = target.tribeName.trim();
+  if (!target.instanceId || !name) return [];
+  if (existing?.instanceId === target.instanceId && existing.tribeName.trim() === name)
+    return [existing.tribeId];
+  return [
+    ...new Set(
+      tribes
+        .filter((tribe) => tribe.instanceId === target.instanceId && tribe.name.trim() === name)
+        .map((tribe) => tribe.tribeId),
+    ),
+  ];
 }
 
 export function formatTribeMessage(

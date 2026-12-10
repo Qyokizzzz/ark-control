@@ -36,6 +36,7 @@ import { AgentPackageController } from '@/agents/agent-package.controller';
 import { AgentBackupsController, BackupsController } from '@/backups';
 import { MaintenanceService } from '@/maintenance.service';
 import { PlayerLinksService } from '@/qq/player-links';
+import { QqCoinCommands } from '@/qq/coin-commands';
 import {
   AgentQqPlayerCommandsController,
   ManagedPlayerQqBindingController,
@@ -125,6 +126,7 @@ class HealthController {
     DinoGrantsService,
     PlayerGuardService,
     PlayerLinksService,
+    QqCoinCommands,
     IndependentShopService,
     BranchUpdatesService,
     ServerFilesService,

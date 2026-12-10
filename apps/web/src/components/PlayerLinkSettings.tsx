@@ -17,9 +17,12 @@ import {
 import { Link } from 'react-router';
 import {
   adminPlayerCommandKinds,
+  coinDoubleSettingsSchema,
+  coinRobSettingsSchema,
   defaultPlayerCommandAliases,
   defaultPlayerSuicideSettings,
   gamePlayerCommandKinds,
+  maxCoinBalance,
   playerCommandAliasesSchema,
   ordinaryPlayerCommandKinds,
   playerLinkSettingsSchema,
@@ -35,6 +38,7 @@ import { request } from '@/api';
 import { useUiStore } from '@/store';
 import ConfirmDialog from './ConfirmDialog';
 import LotteryPrizeEditor from './LotteryPrizeEditor';
+import ProbabilityTiers from './ProbabilityTiers';
 import Surface from './Surface';
 import { formatDate } from './common';
 
@@ -48,11 +52,13 @@ const commandLabels: Record<PlayerCommandKind, string> = {
   lottery: '抽奖',
   profile: '我的信息',
   logout: '下线',
+  'red-packet-claim': '抢红包',
+  'coin-rob': '抢钱',
+  'coin-double': '金币翻倍',
   lookup: '查询资料',
   coins: '发放金币',
   vip: '发放 VIP',
-  authorize: '授权群管理员',
-  revoke: '撤销权限',
+  'red-packet-send': '发红包',
 };
 const gameKinds = new Set<PlayerCommandKind>(gamePlayerCommandKinds);
 const commandSections = [
@@ -71,9 +77,8 @@ function LinkEditor({
   onChange: (settings: LinkSettings) => void;
   onSave: (settings: LinkSettings) => Promise<void>;
 }) {
-  const { canConfigure, groups, links, settings } = value;
+  const { canConfigure, groups, settings } = value;
   const canEdit = canConfigure && !busy;
-  const options = links.filter((link) => link.groupId === settings.groupId && link.groupAuthorized);
   const result = playerLinkSettingsSchema.safeParse(settings);
   const settingsValid = result.success;
   const suicideIssue = result.error?.issues.find(
@@ -93,9 +98,7 @@ function LinkEditor({
             label="已接入 QQ 群"
             disabled={!canEdit}
             value={activeGroup ? settings.groupId : ''}
-            onChange={(event) =>
-              onChange({ ...settings, groupId: event.target.value, moderatorSteamIds: [] })
-            }
+            onChange={(event) => onChange({ ...settings, groupId: event.target.value })}
             error={groupMissing}
             helperText={
               groupMissing ? '原 QQ 群已移除，请重新选择。' : '每个 QQ 群对应一个互通组或独立服。'
@@ -194,12 +197,135 @@ function LinkEditor({
           />
         </Stack>
         <Divider />
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+          <TextField
+            fullWidth
+            type="number"
+            label="抽奖间隔（分钟）"
+            disabled={!canEdit}
+            value={settings.lotteryIntervalMinutes}
+            onChange={(event) =>
+              onChange({ ...settings, lotteryIntervalMinutes: Number(event.target.value) })
+            }
+            slotProps={{ htmlInput: { min: 1, max: 525600, step: 1 } }}
+            helperText="从上次完成抽奖时开始计算，游戏与 QQ 共用。"
+          />
+          <TextField
+            fullWidth
+            type="number"
+            label="每次抽奖消耗金币"
+            disabled={!canEdit}
+            value={settings.lotteryCostCoins}
+            onChange={(event) =>
+              onChange({ ...settings, lotteryCostCoins: Number(event.target.value) })
+            }
+            slotProps={{ htmlInput: coinInput }}
+            helperText="填 0 免费。"
+          />
+        </Stack>
         <LotteryPrizeEditor
           prizes={settings.lottery}
           canConfigure={canConfigure}
           disabled={!canEdit}
           onChange={(lottery) => onChange({ ...settings, lottery })}
         />
+        <Divider />
+        <Typography variant="subtitle1">金币活动</Typography>
+        <FormControlLabel
+          label="启用抢钱"
+          control={
+            <Switch
+              disabled={!canEdit}
+              checked={settings.coinRob.enabled}
+              onChange={(_, enabled) =>
+                onChange({ ...settings, coinRob: { ...settings.coinRob, enabled } })
+              }
+            />
+          }
+        />
+        {settings.coinRob.enabled && (
+          <>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField
+                fullWidth
+                type="number"
+                label="抢钱成功率（%）"
+                disabled={!canEdit}
+                value={settings.coinRob.successRate}
+                onChange={(event) =>
+                  onChange({
+                    ...settings,
+                    coinRob: { ...settings.coinRob, successRate: Number(event.target.value) },
+                  })
+                }
+                slotProps={{ htmlInput: { min: 0, max: 100, step: 0.01 } }}
+              />
+              <TextField
+                fullWidth
+                type="number"
+                label="失败赔付金币"
+                disabled={!canEdit}
+                value={settings.coinRob.failureCoins}
+                onChange={(event) =>
+                  onChange({
+                    ...settings,
+                    coinRob: { ...settings.coinRob, failureCoins: Number(event.target.value) },
+                  })
+                }
+                slotProps={{ htmlInput: coinInput }}
+              />
+            </Stack>
+            <ProbabilityTiers
+              items={settings.coinRob.tiers}
+              valueLabel="收益率（%）"
+              probabilityLabel="成功后的概率（%）"
+              unit="%"
+              minValue={0.01}
+              maxValue={100}
+              disabled={!canEdit}
+              error={
+                result.error?.issues.find(
+                  ({ path }) => path[0] === 'coinRob' && path[1] === 'tiers',
+                )?.message
+              }
+              onChange={(tiers) =>
+                onChange({ ...settings, coinRob: { ...settings.coinRob, tiers } })
+              }
+            />
+          </>
+        )}
+        <FormControlLabel
+          label="启用金币翻倍"
+          control={
+            <Switch
+              disabled={!canEdit}
+              checked={settings.coinDouble.enabled}
+              onChange={(_, enabled) =>
+                onChange({ ...settings, coinDouble: { ...settings.coinDouble, enabled } })
+              }
+            />
+          }
+        />
+        {settings.coinDouble.enabled && (
+          <ProbabilityTiers
+            items={settings.coinDouble.tiers}
+            valueLabel="翻倍倍率（倍）"
+            probabilityLabel="成功率（%）"
+            unit=" 倍"
+            minValue={1.01}
+            maxValue={maxCoinBalance}
+            disabled={!canEdit}
+            showFailure
+            error={
+              result.error?.issues.find(
+                ({ path }) => path[0] === 'coinDouble' && path[1] === 'tiers',
+              )?.message
+            }
+            onChange={(tiers) =>
+              onChange({ ...settings, coinDouble: { ...settings.coinDouble, tiers } })
+            }
+          />
+        )}
         <Divider />
         <Typography variant="subtitle1">指令设置</Typography>
         {canConfigure && (
@@ -343,27 +469,9 @@ function LinkEditor({
         {canConfigure && (
           <>
             <Divider />
-            <Autocomplete
-              multiple
-              options={options}
-              disabled={!canEdit}
-              isOptionEqualToValue={(option, selected) => option.steamId === selected.steamId}
-              value={options.filter((link) => settings.moderatorSteamIds.includes(link.steamId))}
-              getOptionLabel={title}
-              onChange={(_, players) =>
-                onChange({
-                  ...settings,
-                  moderatorSteamIds: players.map((player) => player.steamId),
-                })
-              }
-              renderInput={(params) => (
-                <TextField
-                  {...params}
-                  label="授权群管理员"
-                  helperText="已绑定的玩家可获查询资料、发放金币和 VIP、管理群指令权限。"
-                />
-              )}
-            />
+            <Typography variant="body2" color="text.secondary">
+              管理员指令由 QQ 群主或群管理员使用，无需绑定 SteamID。
+            </Typography>
             <Button
               variant="contained"
               disabled={!canEdit || !settingsValid || !activeGroup}
@@ -409,8 +517,11 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
                 checkInSource: 'shop',
                 checkInMultiplier: 1,
                 checkInIntervalMinutes: 0,
+                lotteryIntervalMinutes: 1440,
+                lotteryCostCoins: 0,
                 lottery: [],
-                moderatorSteamIds: [],
+                coinRob: coinRobSettingsSchema.parse(undefined),
+                coinDouble: coinDoubleSettingsSchema.parse(undefined),
                 aliases: defaultPlayerCommandAliases,
                 suicide: structuredClone(defaultPlayerSuicideSettings),
               },
@@ -453,7 +564,6 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
     const drop = (settings: LinkSettings) => ({
       ...settings,
       revision: settings.revision === result.previousRevision ? result.revision : settings.revision,
-      moderatorSteamIds: settings.moderatorSteamIds.filter((id) => id !== steamId),
     });
     setDraft((current) => current && drop(current));
     setView(
@@ -521,9 +631,6 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
                     variant="outlined"
                     label={player.groupAuthorized ? '群指令已开通' : '待验证'}
                   />
-                  {view.settings?.moderatorSteamIds.includes(player.steamId) && (
-                    <Chip size="small" label="群管理员" />
-                  )}
                   {view.canConfigure && (
                     <Button size="small" color="error" onClick={() => setUnlinking(player)}>
                       解除绑定
@@ -549,6 +656,21 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
             。游戏与 QQ 群共享领奖记录。
           </Typography>
           <Typography variant="body2">
+            管理员发送「{activeAliases['red-packet-send'][0]} 总金币 份数」发红包。 玩家可在游戏或
+            QQ 发送「{activeAliases['red-packet-claim'][0]}」领取。
+          </Typography>
+          {draft.coinRob.enabled && (
+            <Typography variant="body2">
+              在 QQ 发送「{activeAliases['coin-rob'][0]} @玩家」抢金币。
+            </Typography>
+          )}
+          {draft.coinDouble.enabled && (
+            <Typography variant="body2">
+              在游戏或 QQ 发送「{activeAliases['coin-double'][0]}{' '}
+              金额」。成功按倍率结算，失败扣除投入金币。
+            </Typography>
+          )}
+          <Typography variant="body2">
             玩家可在 QQ 内编辑自己的群名片，群管理员也可在 QQ
             内修改。用户管理提供群名片参考与解除绑定。
           </Typography>
@@ -559,15 +681,14 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
           <Typography variant="body2">
             管理员可在群内 @机器人 后发送「{activeAliases.lookup[0]} @玩家」或填写对方的 SteamID。
             发放奖励可用「{activeAliases.coins[0]} @玩家 金额」和「{activeAliases.vip[0]} @玩家 vip3
-            30」。 管理权限可用「{activeAliases.authorize[0]} @玩家」和「{activeAliases.revoke[0]}{' '}
-            @玩家」。
+            30」。
           </Typography>
         </Stack>
       </Surface>
       {unlinking && (
         <ConfirmDialog
           title="解除 QQ 绑定"
-          message={`确认解除 ${title(unlinking)} 的绑定并撤销群指令管理员权限？`}
+          message={`确认解除 ${title(unlinking)} 的 QQ 绑定？`}
           onClose={() => setUnlinking(null)}
           onConfirm={unlink}
           destructive

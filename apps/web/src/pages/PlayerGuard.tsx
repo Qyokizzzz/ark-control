@@ -4,9 +4,10 @@ import type { PlayerScope } from '@ark-control/common';
 import { request } from '@/api';
 import { Empty, PageHeading, PageLoading } from '@/components';
 import PlayerGuardLogs from '@/components/PlayerGuardLogs';
+import GuardBuildingZones from '@/components/GuardBuildingZones';
 import { useWorkspaceSelection } from '@/store/workspace-selection';
 
-type View = 'anomalies' | 'ballistics';
+type View = 'anomalies' | 'ballistics' | 'building-zones';
 
 function GuardContent() {
   const [scopes, setScopes] = useState<PlayerScope[] | null>(null);
@@ -62,8 +63,13 @@ function GuardContent() {
           >
             <Tab value="anomalies" label="异常日志" />
             <Tab value="ballistics" label="弹道分析" />
+            <Tab value="building-zones" label="禁建区域" />
           </Tabs>
-          <PlayerGuardLogs key={scope + tab} scopeId={scope} stream={tab} />
+          {tab === 'building-zones' ? (
+            <GuardBuildingZones key={scope} scopeId={scope} />
+          ) : (
+            <PlayerGuardLogs key={scope + tab} scopeId={scope} stream={tab} />
+          )}
         </>
       )}
     </>

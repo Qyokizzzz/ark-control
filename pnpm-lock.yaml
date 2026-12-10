@@ -232,6 +232,9 @@ importers:
       archiver:
         specifier: ^7.0.1
         version: 7.0.1
+      mysql2:
+        specifier: ^3.15.3
+        version: 3.24.6(@types/node@22.20.5)
       pidusage:
         specifier: ^4.0.1
         version: 4.1.0

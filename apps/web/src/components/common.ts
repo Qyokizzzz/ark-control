@@ -49,7 +49,7 @@ export type FormValues = Record<string, string | boolean>;
 export interface Field {
   key: string;
   label: string;
-  kind?: 'text' | 'number' | 'select' | 'switch' | 'password' | 'textarea';
+  kind?: 'text' | 'number' | 'select' | 'switch' | 'password' | 'textarea' | 'date';
   options?: { value: string; label: string }[];
   required?: boolean;
   helper?: string;
