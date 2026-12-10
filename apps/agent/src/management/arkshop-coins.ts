@@ -2,7 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createConnection } from 'mysql2/promise';
 import type { RowDataPacket } from 'mysql2/promise';
-import { CoinActivityRejected, settleCoinActivity } from '@ark-control/common';
+import { CoinActivityRejected, maxCoinBalance, settleCoinActivity } from '@ark-control/common';
 import type {
   AgentManagementTask,
   CoinActivity,
@@ -14,12 +14,34 @@ import { databaseSignature, pluginDirectory, readArkShopConfiguration } from './
 
 const receiptTable = 'ArkControlCoinReceipts';
 
-function playerBalance(rows: { Points?: unknown }[]) {
-  if (rows.length !== 1 || !Number.isSafeInteger(rows[0]?.Points) || Number(rows[0]?.Points) < 0)
-    throw new CoinActivityRejected(
-      'ArkShop 中的玩家账户缺失、重复或余额无效，请先核对游戏内金库。',
-    );
-  return Number(rows[0]?.Points);
+export class ArkShopAccountError extends CoinActivityRejected {
+  constructor(
+    readonly steamId: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function storedPoints(value: unknown): number | undefined {
+  if (typeof value === 'string' && !/^\d+(?:\.0+)?$/.test(value.trim())) return undefined;
+  if (typeof value !== 'number' && typeof value !== 'bigint' && typeof value !== 'string')
+    return undefined;
+  const points = Number(value);
+  if (Number.isSafeInteger(points) && points >= 0 && points <= maxCoinBalance) return points;
+  return undefined;
+}
+
+function playerBalance(rows: readonly Record<string, unknown>[], steamId: string): number {
+  if (!rows.length)
+    throw new ArkShopAccountError(steamId, 'ArkShop 账本里未找到该 SteamID 的账户记录');
+  const [balance, ...otherBalances] = rows.map((row) => storedPoints(row.balance));
+  if (balance === undefined || otherBalances.includes(undefined))
+    throw new ArkShopAccountError(steamId, 'ArkShop 账本的余额格式无效或超出支持范围');
+  // Some SQLite stores have several rows per SteamID. ArkShop changes points for all of them.
+  if (otherBalances.some((other) => other !== balance))
+    throw new ArkShopAccountError(steamId, 'ArkShop 账本中同一 SteamID 有多条余额不同的记录');
+  return balance;
 }
 
 async function settleSqlite(path: string, taskId: string, steam: string, activity: CoinActivity) {
@@ -42,16 +64,17 @@ async function settleSqlite(path: string, taskId: string, steam: string, activit
       db.exec('COMMIT');
       return JSON.parse(previous.Result) as CoinActivitySettlement;
     }
-    const read = db.prepare('SELECT Points FROM Players WHERE SteamId=? LIMIT 2');
+    const read = db.prepare('SELECT Points AS balance FROM Players WHERE SteamId IN (?, ?)');
+    const readBalance = (id: string) => playerBalance(read.all(BigInt(id), id), id);
     const result = settleCoinActivity(
       activity,
-      playerBalance(read.all(BigInt(steam))),
-      activity.kind === 'rob' ? playerBalance(read.all(BigInt(activity.target))) : undefined,
+      readBalance(steam),
+      activity.kind === 'rob' ? readBalance(activity.target) : undefined,
     );
-    const update = db.prepare('UPDATE Players SET Points=? WHERE SteamId=?');
-    update.run(result.balance, BigInt(steam));
+    const update = db.prepare('UPDATE Players SET Points=? WHERE SteamId IN (?, ?)');
+    update.run(result.balance, BigInt(steam), steam);
     if (activity.kind === 'rob' && result.targetBalance !== undefined)
-      update.run(result.targetBalance, BigInt(activity.target));
+      update.run(result.targetBalance, BigInt(activity.target), activity.target);
     db.prepare('INSERT INTO ArkControlCoinReceipts (Id, Result) VALUES (?,?)').run(
       taskId,
       JSON.stringify(result),
@@ -124,25 +147,25 @@ async function settleMysql(
     }
     const ids = activity.kind === 'rob' ? [steam, activity.target].sort() : [steam];
     const balances = new Map<string, number>();
+    const tableName = db.escapeId(table);
+    // The byte comparison keeps adjacent SteamIDs distinct even with a text column.
+    const sameSteamId = 'SteamId=CAST(? AS UNSIGNED) AND CAST(SteamId AS BINARY)=CAST(? AS BINARY)';
     for (const id of ids) {
-      const [rows] = await db.execute<Array<RowDataPacket & { Points: number }>>(
-        'SELECT Points FROM ' +
-          db.escapeId(table) +
-          ' WHERE SteamId=CAST(? AS UNSIGNED) LIMIT 2 FOR UPDATE',
-        [id],
+      const [rows] = await db.execute<Array<RowDataPacket & { balance: unknown }>>(
+        'SELECT Points AS balance FROM ' + tableName + ' WHERE ' + sameSteamId + ' FOR UPDATE',
+        [id, id],
       );
-      balances.set(id, playerBalance(rows));
+      balances.set(id, playerBalance(rows, id));
     }
     const result = settleCoinActivity(
       activity,
       balances.get(steam)!,
       activity.kind === 'rob' ? balances.get(activity.target) : undefined,
     );
-    const update =
-      'UPDATE ' + db.escapeId(table) + ' SET Points=? WHERE SteamId=CAST(? AS UNSIGNED)';
-    await db.execute(update, [result.balance, steam]);
+    const update = 'UPDATE ' + tableName + ' SET Points=? WHERE ' + sameSteamId;
+    await db.execute(update, [result.balance, steam, steam]);
     if (activity.kind === 'rob' && result.targetBalance !== undefined)
-      await db.execute(update, [result.targetBalance, activity.target]);
+      await db.execute(update, [result.targetBalance, activity.target, activity.target]);
     await db.execute('UPDATE ArkControlCoinReceipts SET Result=? WHERE Id=?', [
       JSON.stringify(result),
       taskId,

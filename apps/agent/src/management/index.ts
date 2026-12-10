@@ -26,7 +26,7 @@ import {
   pluginReply,
 } from './arkshop-players';
 import { pluginDirectory, publishShop, readShop } from './shop';
-import { settleArkShopCoins } from './arkshop-coins';
+import { ArkShopAccountError, settleArkShopCoins } from './arkshop-coins';
 import { ManagedFirewall } from './firewall';
 
 export { IndependentShopBridge, checkIndependentShop } from './independent-shop';
@@ -184,7 +184,19 @@ export class ManagementRuntime {
           this.config.hostId,
           task,
           activity.data,
-        );
+        ).catch(async (error: unknown) => {
+          if (!(error instanceof ArkShopAccountError)) throw error;
+          const balance =
+            error.steamId === steam
+              ? await this.send(instance, 'GetPlayerPoints ' + error.steamId, 2000)
+                  .then(parsePoints)
+                  .catch(() => null)
+              : null;
+          const rcon = balance === null ? '' : '当前地图 RCON 返回余额 ' + balance + ' 金币。';
+          throw new CoinActivityRejected(
+            '「' + instance.name + '」' + error.message + '。' + rcon + '本次未扣款。',
+          );
+        });
         Object.assign(result, settlement, { balanceSampledAt: new Date().toISOString() });
       } else if (task.kind === 'coins') {
         let amount = Number(task.payload.amount);
