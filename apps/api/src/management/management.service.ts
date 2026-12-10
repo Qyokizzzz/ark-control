@@ -81,6 +81,14 @@ const gameActions = workspacePermissions
   .filter(([, , area]) => area === 'game')
   .map(([action]) => action);
 const ledgerKinds = ['sync', 'coins', 'vip-grant', 'vip-revoke'] as const;
+const legacySqliteLoadError = '主机助手无法加载内置 SQLite，本次未扣款。请更新主机助手后重试。';
+function isLegacySqliteCoinLoadFailure(task: ManagementTask, error?: string | null): boolean {
+  return (
+    task.kind === 'coins' &&
+    !!error?.startsWith("Cannot find package 'sqlite' imported from ") &&
+    coinActivitySchema.safeParse(task.payload.coinActivity).success
+  );
+}
 const logoutExpired = (task: ManagementTask) =>
   Date.parse(task.createdAt) + QQ_PLAYER_LOGOUT_TTL_MS <= Date.now();
 const independentEconomy = (wallet?: IndependentWallet | null) => ({
@@ -953,6 +961,12 @@ export class ManagementService {
         (task) => task.hostId === hostId,
       );
       for (const task of all) {
+        // The earlier bundle failed at module import, before opening the wallet.
+        if (task.status === 'uncertain' && isLegacySqliteCoinLoadFailure(task, task.error)) {
+          await this.finish(task, { status: 'failed', error: legacySqliteLoadError }, connection);
+          task.status = 'failed';
+          continue;
+        }
         if (
           task.kind !== 'logout' ||
           !['queued', 'leased'].includes(task.status) ||
@@ -1106,6 +1120,8 @@ export class ManagementService {
     },
     connection: Connection,
   ) {
+    if (input.status === 'uncertain' && isLegacySqliteCoinLoadFailure(task, input.error))
+      input = { ...input, status: 'failed', error: legacySqliteLoadError };
     const result = input.result ?? null;
     const summary = result
       ? Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'config'))

@@ -62,6 +62,8 @@ await build({
   format: [rconFixture ? 'esm' : 'cjs'],
   outExtension: () => ({ js: rconFixture ? '.mjs' : '.js' }),
   target: 'node22',
+  // Prefix-only Node built-ins such as node:sqlite must keep their specifier.
+  removeNodeProtocol: false,
   sourcemap: true,
   clean: true,
   noExternal: ['@ark-control/common'],

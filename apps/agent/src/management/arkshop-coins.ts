@@ -23,7 +23,11 @@ function playerBalance(rows: { Points?: unknown }[]) {
 }
 
 async function settleSqlite(path: string, taskId: string, steam: string, activity: CoinActivity) {
-  const { DatabaseSync } = await import('node:sqlite');
+  const { DatabaseSync } = await import('node:sqlite').catch(() => {
+    throw new CoinActivityRejected(
+      '主机助手无法加载内置 SQLite，本次未扣款。请更新主机助手后重试。',
+    );
+  });
   if (!(await lstat(path).catch(() => null))?.isFile())
     throw new CoinActivityRejected('未找到 ArkShop 的 SQLite 数据库。');
   const db = new DatabaseSync(path);
