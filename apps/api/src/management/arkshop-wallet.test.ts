@@ -1,12 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import {
   ARKSHOP_GROUP_WALLET_FEATURE,
+  ARKSHOP_SHARED_WALLET_FEATURE,
   ARKSHOP_WALLET_FEATURE,
   emptyPlayer,
   playerKey,
 } from '@ark-control/common';
-import type { ArkShopWallet, Instance, ManagementTask } from '@ark-control/common';
+import type { ArkShopWallet, Instance, Json, ManagementTask } from '@ark-control/common';
 
 vi.mock('@/infrastructure', () => ({
   Database: class {},
@@ -19,6 +20,7 @@ vi.mock('@/infrastructure', () => ({
     }
   },
   decryptSecret: (value: string) => value,
+  encryptSecret: (value: string) => 'encrypted:' + value,
 }));
 vi.mock('@/control', () => ({
   ControlService: class {},
@@ -40,7 +42,12 @@ import { ManagementService } from './management.service';
 const scopeId = 'cluster:Test';
 const steam = '76561198000000001';
 const other = '76561198000000002';
-const sessionFeatures = [ARKSHOP_GROUP_WALLET_FEATURE, ARKSHOP_WALLET_FEATURE, 'management-v1'];
+const sessionFeatures = [
+  ARKSHOP_GROUP_WALLET_FEATURE,
+  ARKSHOP_SHARED_WALLET_FEATURE,
+  ARKSHOP_WALLET_FEATURE,
+  'management-v1',
+];
 const descriptor: ArkShopWallet = {
   table: 'ArkShopPlayers',
   database: 'arkshop_test',
@@ -74,11 +81,12 @@ async function setup() {
     transaction: <T>(run: (connection: unknown) => Promise<T>) => run({}),
   };
   const maps = ['Wallet source', 'Current map', 'Next map'].map(
-    (name) =>
+    (name, index) =>
       ({
         id: randomUUID(),
         hostId: randomUUID(),
         name,
+        createdAt: new Date(index * 1000).toISOString(),
         status: 'stopped',
         clusterId: 'Test',
         plugins: {
@@ -106,7 +114,7 @@ async function setup() {
     {} as never,
   );
   const source = maps[0]!;
-  const bind = async (wallet: ArkShopWallet) => {
+  const bind = async (wallet: ArkShopWallet, sharedMysql?: Record<string, Json>) => {
     await service.bindWallet(scopeId);
     expect(await service.poll(source.hostId)).toEqual([]);
     const [task] = await service.poll(source.hostId, sessionFeatures);
@@ -114,11 +122,11 @@ async function setup() {
       kind: 'wallet-bind',
       walletOnly: true,
       instanceId: '',
-      payload: { mapIds: [source.id] },
+      payload: { mapIds: expect.arrayContaining([source.id]) },
     });
     return service.acknowledge(source.hostId, task!.id, {
       status: 'succeeded',
-      result: { wallet },
+      result: { wallet, ...(sharedMysql ? { sharedMysql } : {}) },
     });
   };
   return { db, service, source, maps, bind };
@@ -240,4 +248,64 @@ it('acknowledges a transfer once and refreshes a recipient who changed maps afte
     { steamId: other, kind: 'wallet-notify', instanceId: next.id },
   ]);
   expect(await db.get('management-tasks', task!.id)).toMatchObject({ status: 'succeeded' });
+});
+
+it('accepts one SQLite player table for all maps on the same host', async () => {
+  const { db, service, source, maps, bind } = await setup();
+  for (const map of maps) await db.put('instances', { ...map, hostId: source.hostId });
+  expect(await bind({ ...descriptor, engine: 'sqlite', table: 'Players' })).toMatchObject({
+    status: 'succeeded',
+    result: { wallet: { engine: 'sqlite' } },
+  });
+  const [task] = await service.enqueue({
+    scopeId,
+    steamId: steam,
+    kind: 'coins',
+    amount: 10000,
+    reason: 'same-host balance',
+    idempotencyKey: randomUUID(),
+  });
+  expect(await service.poll(source.hostId, sessionFeatures)).toMatchObject([
+    { id: task!.id, instanceId: '', walletOnly: true },
+  ]);
+});
+
+it('stores inherited MySQL credentials encrypted and removes them from public task results', async () => {
+  const { db, bind } = await setup();
+  const mysql = {
+    UseMysql: true,
+    MysqlHost: 'mysql.internal',
+    MysqlPort: 3306,
+    MysqlDB: 'arkshop_test',
+    MysqlPlayersTable: 'ArkShopPlayers',
+    MysqlUser: 'group',
+    MysqlPass: 'private-secret',
+  };
+  const wallet = {
+    ...descriptor,
+    signature: createHash('sha256')
+      .update(
+        JSON.stringify([
+          'mysql',
+          mysql.MysqlHost,
+          mysql.MysqlPort,
+          mysql.MysqlDB,
+          mysql.MysqlPlayersTable,
+        ]),
+      )
+      .digest('hex'),
+  };
+  const completed = await bind(wallet, mysql);
+  expect(completed).toMatchObject({ status: 'succeeded', result: { wallet } });
+  expect(JSON.stringify(completed)).not.toContain('private-secret');
+  const saved = await db.get('arkshop-wallet-connections', scopeId);
+  expect(saved).toMatchObject({
+    signature: wallet.signature,
+    encryptedMysql: expect.stringMatching(/^encrypted:/),
+  });
+  expect(
+    (await db.list('management-tasks')).every(
+      (task) => !JSON.stringify(task).includes('private-secret'),
+    ),
+  ).toBe(true);
 });

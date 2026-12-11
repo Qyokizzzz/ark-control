@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readdir, rm } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
-import { CoinActivityRejected, playerScope } from '@ark-control/common';
+import {
+  arkShopMysqlConnectionSchema,
+  CoinActivityRejected,
+  playerScope,
+} from '@ark-control/common';
 import type { AgentInstance, Json, ManagementTask } from '@ark-control/common';
 import { atomicJson, ensureSafeParent, inside, readJson } from '@/files';
 import { inspectArkShopWallet, readArkShopWallet } from './arkshop-coins';
@@ -10,7 +14,7 @@ import { arkShopPermissionsConnection } from './arkshop-permissions';
 import { pluginDirectory } from './shop';
 import type { PermissionsConnection } from './arkshop-permissions';
 
-interface GroupWalletProfile {
+export interface GroupWalletProfile {
   scopeId: string;
   wallet: Wallet;
   permissions?: PermissionsConnection;
@@ -21,6 +25,8 @@ const directoryFor = (root: string, hostId: string) =>
   inside(root, 'arkshop-ledgers', digest(hostId));
 const profileFor = (root: string, hostId: string, scopeId: string) =>
   inside(directoryFor(root, hostId), digest(scopeId), 'connection.json');
+export const groupWalletDirectory = (root: string, hostId: string, scopeId: string) =>
+  inside(directoryFor(root, hostId), digest(scopeId));
 const queue = new Map<string, Promise<void>>();
 const missing = (error: NodeJS.ErrnoException) => error.code === 'ENOENT';
 
@@ -74,6 +80,32 @@ async function exists(path: string) {
   });
 }
 
+export async function readGroupWalletProfile(root: string, hostId: string, scopeId: string) {
+  const profile = await readProfile(profileFor(root, hostId, scopeId), root);
+  if (profile && profile.scopeId !== scopeId)
+    throw new CoinActivityRejected('互通组账本配置身份不一致。');
+  return profile;
+}
+
+export function saveGroupWalletProfile(root: string, hostId: string, profile: GroupWalletProfile) {
+  return atomicJson(profileFor(root, hostId, profile.scopeId), profile);
+}
+
+export async function groupMysqlConnection(root: string, hostId: string, scopeId: string) {
+  const profile = await readGroupWalletProfile(root, hostId, scopeId);
+  if (!profile || !('mysql' in profile.wallet)) return undefined;
+  const { mysql, descriptor } = profile.wallet;
+  return arkShopMysqlConnectionSchema.parse({
+    UseMysql: true,
+    MysqlHost: mysql.host,
+    MysqlPort: mysql.port,
+    MysqlUser: mysql.user,
+    MysqlPass: mysql.password,
+    MysqlDB: mysql.database,
+    MysqlPlayersTable: descriptor.table,
+  });
+}
+
 export async function groupWalletConnection(
   root: string,
   hostId: string,
@@ -91,7 +123,7 @@ export async function captureGroupWallet(root: string, hostId: string, task: Man
   const path = profileFor(root, hostId, task.scopeId);
   const saved = await readProfile(path, root);
   const expected = task.payload.expectedSignature;
-  if (saved && expected && saved.wallet.descriptor.signature === expected) {
+  if (saved && (!expected || saved.wallet.descriptor.signature === expected)) {
     await inspectArkShopWallet(saved.wallet);
     return saved.wallet.descriptor;
   }
@@ -104,8 +136,8 @@ export async function captureGroupWallet(root: string, hostId: string, task: Man
       const wallet = await readArkShopWallet(root, hostId, { instanceId: id, payload: {} });
       if (expected && wallet.descriptor.signature !== expected)
         throw new CoinActivityRejected('现有 ArkShop 配置与已使用的账本连接不同。');
-      if (wallet.descriptor.engine === 'sqlite' && task.payload.shared === true)
-        throw new CoinActivityRejected('多地图互通组需要使用同一张 MySQL 玩家表。');
+      if (wallet.descriptor.engine === 'sqlite' && task.payload.crossHost === true)
+        throw new CoinActivityRejected('跨主机互通组需要使用共享的 ArkShop MySQL 玩家表。');
       await inspectArkShopWallet(wallet);
       const permissions = await arkShopPermissionsConnection(root, id).catch(() => undefined);
       const general = wallet.config.General as Record<string, Json> | undefined;
@@ -131,7 +163,7 @@ function under(directory: string, path: string) {
   return !!rel && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
 }
 
-async function keepSQLite(root: string, source: string, owner: string, name: string) {
+export async function keepSQLite(root: string, source: string, owner: string, name: string) {
   await ensureSafeParent(root, source);
   if (!(await lstat(source)).isFile()) throw new Error('ArkShop SQLite 账本文件不可用。');
   const target = inside(owner, name + '-' + randomUUID().replaceAll('-', '').slice(0, 16) + '.db');

@@ -17,8 +17,7 @@ import type { FileLibrary } from '@/server-files';
 import { atomicJson, inside, readJson } from '@/files';
 import { rcon } from '@/rcon';
 import { redactText } from '@/privacy';
-import { checkIndependentShop } from '@/management';
-import { removeMapWithWallets } from '@/management/arkshop-ledgers';
+import { checkIndependentShop, prepareArkShopGroup, removeMapWithWallets } from '@/management';
 import { createBackup, restoreBackup } from '@/backups';
 import { delay, forceStop, pidInUse, processMatches, processMetrics } from '@/runtime/processes';
 import { exists, installServer, serverExecutable } from '@/runtime/install';
@@ -91,7 +90,7 @@ export class GameRuntime {
       release();
     }
   }
-  private async alive(instance: AgentInstance) {
+  private async alive(instance: Pick<AgentInstance, 'id'>) {
     const pid = this.state[instance.id]?.pid;
     return !!pid && (await processMatches(pid, serverExecutable(this.config.root, instance.id)));
   }
@@ -285,6 +284,18 @@ export class GameRuntime {
     if (this.files) await this.files.prepareLaunch(instance, report, signal);
     const executable = serverExecutable(this.config.root, instance.id);
     if (!(await exists(executable))) throw new Error('服务端程序不存在，请先安装。');
+    await prepareArkShopGroup(
+      this.config.root,
+      this.config.hostId,
+      instance,
+      async (id) => {
+        const pid =
+          this.state[id]?.pid ?? instance.arkShopGroup?.members.find((map) => map.id === id)?.pid;
+        return !!pid && pidInUse(pid);
+      },
+      report,
+    );
+    signal.throwIfAborted();
     const progress = this.state[instance.id]!.startup!;
     if (workshopMods(instance.config).length) {
       progress.message = '正在检查 Workshop 模组，缺失的模组将自动下载安装。';
@@ -323,6 +334,8 @@ export class GameRuntime {
       `已写入游戏配置：经验 ${applied.xp}×，采集 ${applied.harvest}×，驯服 ${applied.taming}×，${applied.pve ? 'PVE' : 'PVP'}。`,
     );
     const args = await launchArguments(this.config.root, this.config.clusterRoot, instance);
+    const clusterId = instance.runtimeClusterId ?? instance.clusterId;
+    if (clusterId) report('已应用游戏互通 ID ' + clusterId + '。');
     this.statuses.set(instance.id, 'starting');
     progress.stage = 'launching';
     progress.message = '正在创建游戏进程。';

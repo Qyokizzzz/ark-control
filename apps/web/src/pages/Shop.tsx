@@ -219,7 +219,7 @@ function ArkShopWalletSettings({ canEdit }: { canEdit: boolean }) {
   };
 
   return (
-    <Surface sx={{ mb: 3 }}>
+    <Surface sx={{ mb: 3, p: { xs: 2, sm: 3 } }}>
       <Stack
         direction={{ xs: 'column', sm: 'row' }}
         spacing={2}
@@ -228,7 +228,11 @@ function ArkShopWalletSettings({ canEdit }: { canEdit: boolean }) {
       >
         <Box sx={{ minWidth: 0 }}>
           <Typography variant="h6">{t('金币账本')}</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ mt: 0.5, overflowWrap: 'anywhere' }}
+          >
             {wallet
               ? [
                   wallet.engine === 'mysql' ? 'MySQL' : 'SQLite',

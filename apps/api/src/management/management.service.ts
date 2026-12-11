@@ -10,6 +10,7 @@ import {
   gameBranch,
   ARKSHOP_WALLET_NOTICE_TTL_MS,
   arkShopWalletSchema,
+  arkShopMysqlConnectionSchema,
   isArkShopDatabaseTask,
   QQ_COIN_ACTIVITY_FEATURE,
   QQ_COIN_TRANSFER_FEATURE,
@@ -52,7 +53,7 @@ import type {
   ShopPublishPreview,
   ShopSectionChange,
 } from '@ark-control/common';
-import { BusinessError, Database, decryptSecret } from '@/infrastructure';
+import { BusinessError, Database, decryptSecret, encryptSecret } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
 import { ControlService, activeCommand, nowIso } from '@/control';
 import { allowed, gameTarget, groupWalletTarget, requireGameAccess } from '@/workspaces/access';
@@ -1021,10 +1022,10 @@ export class ManagementService {
       const hosts = new Map(
         (await this.db.list('hosts', connection)).map((host) => [host.id, host]),
       );
-      const scopes = new Set(instances.map(playerScope));
+      const scopes = new Set([...instances.map(playerScope), ...bindings.keys()]);
       for (const scopeId of scopes) {
         const binding = bindings.get(scopeId);
-        if (modes.get(scopeId) === 'independent' || binding?.groupWallet) continue;
+        if (modes.get(scopeId) === 'independent') continue;
         await queueGroupWallet(this.db, scopeId, instances, hosts, binding ?? null, connection);
       }
     });
@@ -1395,8 +1396,8 @@ export class ManagementService {
       return '新读取的连接与互通组正在使用的账本不同。';
     if (!grouped && !maps.some((map) => map.id === task.instanceId && map.hostId === task.hostId))
       return '旧版账本验证任务已失效，互通组将重新保存连接。';
-    if (descriptor.engine === 'sqlite' && maps.length > 1)
-      return '多地图互通组请使用共享 ArkShop MySQL 玩家表。';
+    if (descriptor.engine === 'sqlite' && maps.some((map) => map.hostId !== task.hostId))
+      return 'SQLite 账本支持同机共用，跨主机互通组请使用共享的 MySQL 玩家表。';
     if ((await this.independent.mode(task.scopeId, connection)) !== 'arkshop')
       return '此互通组已切换到独立商店。';
     const others = await this.db.list('arkshop-wallets', connection);
@@ -1420,6 +1421,33 @@ export class ManagementService {
       hostId: task.hostId,
       checkedAt: nowIso(),
     };
+    const mysql =
+      descriptor.engine === 'mysql' && result?.sharedMysql !== undefined
+        ? arkShopMysqlConnectionSchema.safeParse(result.sharedMysql)
+        : undefined;
+    if (mysql) {
+      if (!mysql.success) return '主机助手返回的 MySQL 连接无效。';
+      const {
+        MysqlHost: host,
+        MysqlPort: port,
+        MysqlDB: database,
+        MysqlPlayersTable: table,
+      } = mysql.data;
+      const identity = /^(?:localhost\.?$|127\.|::1$)/.test(host) ? 'local:' + task.hostId : host;
+      if (
+        digest(JSON.stringify(['mysql', identity, port, database, table])) !== descriptor.signature
+      )
+        return '主机助手返回的 MySQL 连接与账本标识不一致。';
+      await this.db.put(
+        'arkshop-wallet-connections',
+        {
+          id: task.scopeId,
+          signature: descriptor.signature,
+          encryptedMysql: encryptSecret(JSON.stringify(mysql.data)),
+        },
+        connection,
+      );
+    }
     await this.db.put('arkshop-wallets', binding, connection);
     return null;
   }
@@ -1515,7 +1543,9 @@ export class ManagementService {
     }
     const result = input.result ?? null;
     const summary = result
-      ? Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'config'))
+      ? Object.fromEntries(
+          Object.entries(result).filter(([key]) => key !== 'config' && key !== 'sharedMysql'),
+        )
       : null;
     const next = {
       ...task,

@@ -182,7 +182,7 @@ export async function readArkShopCoinConfiguration(
   return config;
 }
 
-type MysqlOptions = Parameters<typeof createConnection>[0] & { database: string };
+type MysqlOptions = Extract<Parameters<typeof createConnection>[0], object> & { database: string };
 export type Wallet = {
   descriptor: ArkShopWallet;
   config: Record<string, Json>;
@@ -245,6 +245,20 @@ export async function readArkShopWallet(
   task: Pick<AgentManagementTask, 'instanceId' | 'payload'>,
 ): Promise<Wallet> {
   const config = await readArkShopCoinConfiguration(root, hostId, task);
+  const wallet = await arkShopWalletFromConfiguration(root, hostId, task.instanceId, config);
+  if (task.payload.walletSignature && task.payload.walletSignature !== wallet.descriptor.signature)
+    throw new CoinActivityRejected(
+      '此地图配置指向了其他 ArkShop 玩家表，请在商店管理检查账本连接。',
+    );
+  return wallet;
+}
+
+export async function arkShopWalletFromConfiguration(
+  root: string,
+  hostId: string,
+  instanceId: string,
+  config: Record<string, Json>,
+): Promise<Wallet> {
   const settings = config.Mysql as Record<string, Json> | undefined;
   let wallet: Wallet;
   if (settings?.UseMysql === true) {
@@ -278,7 +292,7 @@ export async function readArkShopWallet(
       descriptor: { engine: 'mysql', database: mysql.database, table, signature },
     };
   } else {
-    const path = await sqliteWalletPath(root, task.instanceId, config);
+    const path = await sqliteWalletPath(root, instanceId, config);
     const canonicalPath = process.platform === 'win32' ? path.toLowerCase() : path;
     const signature = createHash('sha256')
       .update(JSON.stringify(['sqlite', hostId, canonicalPath]))
@@ -291,10 +305,6 @@ export async function readArkShopWallet(
   }
   if (!arkShopWalletSchema.safeParse(wallet.descriptor).success)
     throw new CoinActivityRejected('ArkShop 数据库名称或玩家表名不受支持。');
-  if (task.payload.walletSignature && task.payload.walletSignature !== wallet.descriptor.signature)
-    throw new CoinActivityRejected(
-      '此地图配置指向了其他 ArkShop 玩家表，请在商店管理检查账本绑定。',
-    );
   return wallet;
 }
 

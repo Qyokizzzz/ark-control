@@ -324,6 +324,14 @@ export interface AgentInstance extends Instance {
   useClusterAdminPassword?: boolean;
   clusterAdminRevision?: string;
   runtimeClusterId?: string;
+  arkShopGroup?: {
+    members: Pick<Instance, 'id' | 'hostId' | 'name' | 'status' | 'pid'>[];
+    binding?: Pick<
+      import('@common/management').ArkShopWalletBinding,
+      'hostId' | 'signature' | 'engine'
+    >;
+    mysql?: import('@common/management').ArkShopMysqlConnection;
+  };
   credentialError?: string;
 }
 export interface AgentCommand extends Command {

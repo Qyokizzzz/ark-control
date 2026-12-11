@@ -164,6 +164,7 @@ export interface RecordMap {
   'shop-purchase-counts': { id: string; count: number };
   'economy-links': EconomyLink;
   'arkshop-wallets': ArkShopWalletBinding;
+  'arkshop-wallet-connections': { id: string; signature: string; encryptedMysql: string };
   'management-settings': ManagementSettings;
   'branch-rollouts': BranchRollout;
   'management-requests': { id: string; fingerprint: string; taskIds: string[] };

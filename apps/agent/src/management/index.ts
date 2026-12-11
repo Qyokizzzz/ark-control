@@ -45,6 +45,7 @@ import type { Wallet } from './arkshop-coins';
 import { readArkShopPermissions, readWalletPermissions } from './arkshop-permissions';
 import {
   captureGroupWallet,
+  groupMysqlConnection,
   groupWalletConnection,
   walletSignatureForMap,
   withWalletConnection,
@@ -118,6 +119,12 @@ export class ManagementRuntime {
         await withWalletConnection(this.config.root, async () => {
           if (task.kind === 'wallet-bind') {
             result.wallet = await captureGroupWallet(this.config.root, this.config.hostId, task);
+            const mysql = await groupMysqlConnection(
+              this.config.root,
+              this.config.hostId,
+              task.scopeId,
+            );
+            if (mysql) result.sharedMysql = mysql;
             return;
           }
           const profile = await groupWalletConnection(
@@ -757,3 +764,6 @@ export function parseCommerceLine(
     },
   };
 }
+
+export { prepareArkShopGroup } from './arkshop-group';
+export { removeMapWithWallets } from './arkshop-ledgers';

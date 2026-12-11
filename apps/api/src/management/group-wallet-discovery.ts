@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   activeManagement,
-  ARKSHOP_GROUP_WALLET_FEATURE,
+  ARKSHOP_SHARED_WALLET_FEATURE,
   gameBranch,
   isHostOnline,
   playerScope,
@@ -18,12 +18,19 @@ export async function queueGroupWallet(
   connection: Connection,
   retry = false,
 ) {
-  if (previous?.groupWallet) return null;
+  if (previous?.groupWallet) {
+    if (
+      previous.engine === 'sqlite' ||
+      (await db.get('arkshop-wallet-connections', scopeId, connection))?.signature ===
+        previous.signature
+    )
+      return null;
+  }
   const members = maps.filter((map) => playerScope(map) === scopeId);
-  const candidates = retry
-    ? members
-    : members.filter((map) => map.plugins?.installed.includes('arkshop'));
-  if (!candidates.length && !previous?.instanceId) return null;
+  const candidates = (
+    retry ? members : members.filter((map) => map.plugins?.installed.includes('arkshop'))
+  ).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  if (!candidates.length && !previous?.instanceId && !previous?.groupWallet) return null;
 
   const tasks = await db.listBy('management-tasks', 'scopeId', scopeId, connection);
   const unfinished = tasks.find((task) => task.kind === 'wallet-bind' && activeManagement(task));
@@ -37,14 +44,12 @@ export async function queueGroupWallet(
   )
     return null;
 
-  const hostIds = [
-    ...new Set([...(previous ? [previous.hostId] : []), ...candidates.map((map) => map.hostId)]),
-  ];
+  const hostIds = [...new Set(previous ? [previous.hostId] : candidates.map((map) => map.hostId))];
   const hostId = hostIds.find((id) => {
     const host = hosts.get(id);
     return (
       isHostOnline(host) &&
-      host?.features?.includes(ARKSHOP_GROUP_WALLET_FEATURE) &&
+      host?.features?.includes(ARKSHOP_SHARED_WALLET_FEATURE) &&
       (retry ||
         !tasks.some(
           (task) =>
@@ -59,7 +64,7 @@ export async function queueGroupWallet(
   const source = candidates.find((map) => map.id === previous?.instanceId) ?? candidates[0];
   const mapIds = candidates.filter((map) => map.hostId === hostId).map((map) => map.id);
   if (previous?.instanceId && previous.hostId === hostId) mapIds.unshift(previous.instanceId);
-  if (!mapIds.length) return null;
+  if (!mapIds.length && !previous?.groupWallet) return null;
   const id = randomUUID();
   const task: ManagementTask = {
     id,
@@ -72,6 +77,7 @@ export async function queueGroupWallet(
       groupWallet: true,
       mapIds: [...new Set(mapIds)],
       shared: members.length > 1,
+      crossHost: members.some((map) => map.hostId !== hostId),
       ...(previous ? { expectedSignature: previous.signature } : {}),
       scopeName: source
         ? source.clusterId || `独立服 · ${source.name}`

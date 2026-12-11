@@ -1,6 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   CONFIG_SYNC_FEATURE,
+  ARKSHOP_SHARED_WALLET_FEATURE,
+  arkShopMysqlConnectionSchema,
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
@@ -63,11 +65,50 @@ export class AgentsService {
     const buildingZones = new Map(
       (await this.db.list('guard-building-zones', connection)).map(({ id, zones }) => [id, zones]),
     );
-    for (const instance of await this.db.list('instances', connection)) {
+    const instances = (await this.db.list('instances', connection)).sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
+    const bindings = new Map(
+      (await this.db.list('arkshop-wallets', connection)).map((item) => [item.id, item]),
+    );
+    const mysqlConnections = new Map(
+      (await this.db.list('arkshop-wallet-connections', connection)).map((item) => [item.id, item]),
+    );
+    for (const instance of instances) {
       if (instance.hostId !== hostId) continue;
       const scopeId = playerScope(instance);
       const credential = await this.db.get('instance-credentials', instance.id, connection);
       const shopMode = (await this.db.get('shop-modes', scopeId, connection))?.mode;
+      let arkShopGroup: AgentInstance['arkShopGroup'];
+      if (instance.clusterId && shopMode !== 'independent') {
+        const binding = bindings.get(scopeId);
+        const mysql = mysqlConnections.get(scopeId);
+        let sharedMysql;
+        if (binding?.engine === 'mysql' && mysql?.signature === binding.signature) {
+          try {
+            sharedMysql = arkShopMysqlConnectionSchema.parse(
+              JSON.parse(decryptSecret(mysql.encryptedMysql)),
+            );
+          } catch {
+            // The original host still holds the group connection and can re-export it.
+          }
+        }
+        arkShopGroup = {
+          members: instances
+            .filter((map) => playerScope(map) === scopeId)
+            .map(({ id, hostId, name, pid, status }) => ({ id, hostId, name, pid, status })),
+          ...(binding?.groupWallet
+            ? {
+                binding: {
+                  hostId: binding.hostId,
+                  signature: binding.signature,
+                  engine: binding.engine,
+                },
+              }
+            : {}),
+          ...(sharedMysql ? { mysql: sharedMysql } : {}),
+        };
+      }
       let qqCommands: AgentInstance['qqCommands'];
       if (withQqAliases) {
         let settings = commandSettings.get(scopeId);
@@ -92,6 +133,7 @@ export class AgentsService {
           {
             ...instance,
             shopMode,
+            arkShopGroup,
             qqCommands,
             guardBuildingZones: instance.plugins?.installed.includes(PLAYER_GUARD_PLUGIN)
               ? (buildingZones.get(instance.id) ?? [])
@@ -299,6 +341,27 @@ export class AgentsService {
       }
       if (candidate) {
         let instance = instances.find((item) => item.id === candidate.instanceId);
+        if (
+          instance?.arkShopGroup &&
+          instance.plugins?.installed.includes('arkshop') &&
+          (['start', 'restart'].includes(candidate.kind) ||
+            candidate.payload.maintenance === true) &&
+          !features.includes(ARKSHOP_SHARED_WALLET_FEATURE)
+        ) {
+          await this.db.put(
+            'commands',
+            {
+              ...candidate,
+              status: 'failed',
+              error: '请更新并重启主机助手后启动地图，以自动沿用互通组的 ArkShop 账本。',
+              progress: '主机助手尚不支持自动共用账本。',
+              completedAt: nowIso(),
+              leaseUntil: null,
+            },
+            connection,
+          );
+          instance = undefined;
+        }
         if (
           instance?.shopMode === 'independent' &&
           (['start', 'restart'].includes(candidate.kind) ||

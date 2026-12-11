@@ -149,10 +149,11 @@ export async function publishShop(
     typeof general === 'object' &&
     !Array.isArray(general) &&
     typeof oldGeneral === 'object' &&
-    !Array.isArray(oldGeneral) &&
-    oldGeneral.Discord !== undefined
+    !Array.isArray(oldGeneral)
   ) {
-    general.Discord = oldGeneral.Discord;
+    if (oldGeneral.Discord !== undefined) general.Discord = oldGeneral.Discord;
+    if (oldGeneral.DbPathOverride !== undefined) general.DbPathOverride = oldGeneral.DbPathOverride;
+    else delete general.DbPathOverride;
     merged.General = general;
   }
   const backup = inside(root, 'shop-backups', id, `${operationId}.json`);
