@@ -7,7 +7,12 @@ import { expect, it, vi } from 'vitest';
 import type { AgentManagementTask, ArkShopWallet, CoinActivity } from '@ark-control/common';
 import { AgentClient } from '@/client';
 import { recycleSharedInstance } from '@/runtime/cleanup';
-import { settleArkShopCoinTransfer } from './arkshop-coins';
+import {
+  ArkShopAccountError,
+  readArkShopBalance,
+  readArkShopWallet,
+  settleArkShopCoinTransfer,
+} from './arkshop-coins';
 import { ManagementRuntime } from './index';
 import { pluginDirectory } from './shop';
 import { removeMapWithWallets } from './arkshop-ledgers';
@@ -101,46 +106,52 @@ it('transfers between exact SteamIDs with text balances and rolls back if the re
     ).rejects.toThrow('结算未完成');
     expect(
       sqlite.prepare('SELECT CAST(points AS INTEGER) AS balance FROM Players ORDER BY rowid').all(),
-    ).toEqual([
-      { balance: 87101992 },
-      { balance: 87101992 },
-      { balance: 60000 },
-      { balance: 60000 },
-    ]);
+    ).toEqual([{ balance: 87101992 }, { balance: 60000 }, { balance: 60000 }]);
+    expect(
+      sqlite
+        .prepare(
+          'SELECT Points AS balance FROM ArkControlPlayerRowBackups ORDER BY _ArkControlOriginalRowId',
+        )
+        .all(),
+    ).toEqual([{ balance: '87111992.00' }, { balance: '87111992' }]);
   });
 });
 
-it('compares a conflicting wallet with live RCON and leaves both balances untouched', async () => {
+it('preserves the original SQLite account even when a shadow account has a higher positive balance', async () => {
   await withArkShop(
     'CREATE TABLE Players (SteamId INTEGER, Points INTEGER)',
     async (root, sqlite, task) => {
       const insert = sqlite.prepare('INSERT INTO Players VALUES (?, ?)');
-      insert.run(BigInt(steamId), 87111992);
       insert.run(BigInt(steamId), 70000);
+      insert.run(BigInt(steamId), 87111992);
+      insert.run(BigInt(target), 50000);
       task.kind = 'coins';
       task.instance = { id: task.instanceId, name: '孤岛' } as AgentManagementTask['instance'];
       task.payload = {
         coinActivity: { kind: 'transfer', amount: 10_000, target, targetName: '目标' },
       };
       const config = { root, apiUrl: 'http://127.0.0.1:3000', hostId: 'host', token: 'test' };
-      const send = vi.fn(async () => 'Player has 87111992 points');
+      const send = vi.fn(async () => {
+        throw new Error('Unexpected RCON');
+      });
       const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
 
       expect(await runtime.runTask(task)).toMatchObject({
-        status: 'failed',
-        error: expect.stringContaining(
-          '同一 SteamID 有多条余额不同的记录。当前地图 RCON 返回余额 87111992 金币。本次未扣款',
-        ),
+        status: 'succeeded',
+        result: { before: 70000, balance: 60000, targetBalance: 60000 },
       });
-      expect(send).toHaveBeenCalledExactlyOnceWith(
-        task.instance,
-        'GetPlayerPoints ' + steamId,
-        2000,
-      );
+      expect(send).not.toHaveBeenCalled();
       expect(sqlite.prepare('SELECT Points FROM Players ORDER BY rowid').all()).toEqual([
-        { Points: 87111992 },
-        { Points: 70000 },
+        { Points: 60000 },
+        { Points: 60000 },
       ]);
+      expect(
+        sqlite
+          .prepare(
+            'SELECT Points FROM ArkControlPlayerRowBackups ORDER BY _ArkControlOriginalRowId',
+          )
+          .all(),
+      ).toEqual([{ Points: 70000 }, { Points: 87111992 }]);
     },
   );
 });
@@ -158,6 +169,211 @@ it('distinguishes missing accounts from invalid balances', async () => {
         '余额格式无效',
       );
       expect(sqlite.prepare('SELECT Points FROM Players').get()).toEqual({ Points: 'not-points' });
+    },
+  );
+});
+
+it.each([
+  { label: 'null', value: null, reason: 'Points 为空', detail: '原值 NULL' },
+  { label: 'text', value: 'not-points', reason: 'Points 无法解析', detail: 'text "not-points"' },
+  { label: 'negative', value: -1n, reason: 'Points 为负数', detail: 'bigint -1' },
+  {
+    label: 'above the ArkShop limit',
+    value: 2147483648n,
+    reason: 'Points 超过金币上限',
+    detail: 'bigint 2147483648',
+  },
+  {
+    label: 'above the JavaScript integer limit',
+    value: 9007199254740993n,
+    reason: 'Points 超过金币上限',
+    detail: 'bigint 9007199254740993',
+  },
+  {
+    label: 'binary',
+    value: Buffer.from('87111992'),
+    reason: 'Points 无法解析',
+    detail: 'BLOB 0x3837313131393932',
+  },
+])('identifies $label balances without changing either transfer account', async (scenario) => {
+  await withArkShop('CREATE TABLE Players (SteamId TEXT, Points)', async (root, sqlite, task) => {
+    const insert = sqlite.prepare('INSERT INTO Players VALUES (?, ?)');
+    insert.run(steamId, 90_000n);
+    insert.run(target, scenario.value);
+    const snapshot = sqlite.prepare('SELECT SteamId, Points FROM Players ORDER BY rowid');
+    snapshot.setReadBigInts(true);
+    const before = snapshot.all();
+    const wallet = await readArkShopWallet(root, 'host', task);
+
+    await expect(readArkShopBalance(wallet, target)).rejects.toMatchObject({
+      steamId: target,
+      message: expect.stringContaining(scenario.reason),
+    });
+    await expect(
+      settleArkShopCoinTransfer(root, 'host', task, {
+        kind: 'transfer',
+        amount: 10_000,
+        target,
+        targetName: '目标',
+      }),
+    ).rejects.toMatchObject({
+      steamId: target,
+      message: expect.stringContaining(scenario.detail),
+    });
+    await expect(readArkShopBalance(wallet, target)).rejects.toBeInstanceOf(ArkShopAccountError);
+    expect(snapshot.all()).toEqual(before);
+    expect(
+      sqlite.prepare("SELECT name FROM sqlite_master WHERE name='ArkControlCoinReceipts'").get(),
+    ).toBeUndefined();
+  });
+});
+
+it('repairs the reported five-row wallet and settles double success and failure exactly once', async () => {
+  await withArkShop(
+    `CREATE TABLE Players (Id INTEGER PRIMARY KEY AUTOINCREMENT, SteamId INTEGER,
+      Kits TEXT DEFAULT '{}', Points INTEGER, TotalSpent INTEGER DEFAULT 0)`,
+    async (root, sqlite, mapTask) => {
+      const rawBalances = [87112042, -12887908, -7887428, -1023928, -499750];
+      const kits = '{"starter":{"Amount":0}}';
+      const insert = sqlite.prepare(
+        'INSERT INTO Players (SteamId, Kits, Points, TotalSpent) VALUES (?,?,?,?)',
+      );
+      rawBalances.forEach((balance) => insert.run(BigInt(steamId), kits, balance, 54321));
+      const config = { root, apiUrl: 'http://127.0.0.1:3000', hostId: 'host', token: 'test' };
+      const send = vi.fn(async () => {
+        throw new Error('Unexpected RCON');
+      });
+      const newRuntime = () =>
+        new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+      const runtime = newRuntime();
+      const base = {
+        ...mapTask,
+        instance: undefined,
+        instanceId: '',
+        scopeId: 'cluster:test',
+        walletOnly: true as const,
+      };
+      const binding = await runtime.runTask({
+        ...base,
+        kind: 'wallet-bind',
+        steamId: null,
+        payload: { groupWallet: true, mapIds: [mapTask.instanceId] },
+      });
+      expect(binding.status).toBe('succeeded');
+      const walletSignature = (binding.result.wallet as ArkShopWallet).signature;
+      const success = {
+        ...base,
+        id: randomUUID(),
+        kind: 'coins' as const,
+        payload: {
+          groupWallet: true,
+          walletSignature,
+          coinActivity: { kind: 'double' as const, stake: 10_000, multiplier: 2 },
+        },
+      };
+      const credited = await runtime.runTask(success);
+      expect(credited).toMatchObject({
+        status: 'succeeded',
+        result: { before: 87112042, amount: 10_000, balance: 87122042 },
+      });
+      expect(await newRuntime().runTask(success)).toEqual(credited);
+
+      const failure = {
+        ...success,
+        id: randomUUID(),
+        payload: {
+          ...success.payload,
+          coinActivity: { kind: 'double' as const, stake: 10_000, multiplier: null },
+        },
+      };
+      const debited = await runtime.runTask(failure);
+      expect(debited).toMatchObject({
+        status: 'succeeded',
+        result: { before: 87122042, amount: -10_000, balance: 87112042 },
+      });
+      expect(await newRuntime().runTask(failure)).toEqual(debited);
+      expect(
+        await newRuntime().runTask({
+          ...base,
+          id: randomUUID(),
+          kind: 'sync',
+          payload: { groupWallet: true, walletSignature },
+        }),
+      ).toMatchObject({ status: 'succeeded', result: { balance: 87112042 } });
+      expect(sqlite.prepare('SELECT Id, Points, Kits, TotalSpent FROM Players').all()).toEqual([
+        { Id: 1, Points: 87112042, Kits: kits, TotalSpent: 54321 },
+      ]);
+      expect(
+        sqlite
+          .prepare(
+            'SELECT Points, Kits, TotalSpent FROM ArkControlPlayerRowBackups ORDER BY _ArkControlOriginalRowId',
+          )
+          .all(),
+      ).toEqual(rawBalances.map((Points) => ({ Points, Kits: kits, TotalSpent: 54321 })));
+      const archived = sqlite
+        .prepare('SELECT _ArkControlRepairId, _ArkControlSavedAt FROM ArkControlPlayerRowBackups')
+        .all();
+      expect(new Set(archived.map((row) => row._ArkControlRepairId)).size).toBe(1);
+      expect(
+        archived.every((row) => Number.isFinite(Date.parse(String(row._ArkControlSavedAt)))),
+      ).toBe(true);
+      expect(insert.run(BigInt(steamId), '{}', 0, 0).changes).toBe(0);
+      expect(insert.run(steamId, '{}', 0, 0).changes).toBe(0);
+      expect(insert.run(BigInt(target), '{}', 50, 0).changes).toBe(1);
+      expect(sqlite.prepare('SELECT COUNT(*) AS count FROM ArkControlCoinReceipts').get()).toEqual({
+        count: 2,
+      });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+});
+
+it('repairs legacy duplicates when syncing balance without requiring a running map', async () => {
+  await withArkShop('CREATE TABLE Players (SteamId, Points)', async (root, sqlite, task) => {
+    const insert = sqlite.prepare('INSERT INTO Players VALUES (?, ?)');
+    insert.run(BigInt(steamId), 87112042n);
+    insert.run(steamId, -12887908n);
+    const wallet = await readArkShopWallet(root, 'host', task);
+    expect(await readArkShopBalance(wallet, steamId)).toBe(87112042);
+    expect(await readArkShopBalance(wallet, steamId)).toBe(87112042);
+    expect(sqlite.prepare('SELECT Points FROM Players').all()).toEqual([{ Points: 87112042 }]);
+    expect(
+      sqlite.prepare('SELECT COUNT(*) AS count FROM ArkControlPlayerRowBackups').get(),
+    ).toEqual({ count: 2 });
+    expect(insert.run(steamId, 0).changes).toBe(0);
+    expect(insert.run(BigInt(steamId), 0).changes).toBe(0);
+  });
+});
+
+it('rolls back duplicate repair and its backup if the recipient cannot be credited', async () => {
+  await withArkShop(
+    'CREATE TABLE Players (SteamId TEXT, Points INTEGER)',
+    async (root, sqlite, task) => {
+      const insert = sqlite.prepare('INSERT INTO Players VALUES (?, ?)');
+      insert.run(steamId, 87112042n);
+      insert.run(steamId, -12887908n);
+      insert.run(target, 50);
+      const before = sqlite.prepare('SELECT SteamId, Points FROM Players ORDER BY rowid').all();
+      sqlite.exec(`CREATE TRIGGER reject_credit BEFORE UPDATE ON Players
+      WHEN OLD.SteamId = '${target}' BEGIN SELECT RAISE(ABORT, 'Credit failed'); END;`);
+      await expect(
+        settleArkShopCoinTransfer(root, 'host', task, {
+          kind: 'transfer',
+          amount: 10000,
+          target,
+          targetName: '目标',
+        }),
+      ).rejects.toThrow('结算未完成');
+      expect(sqlite.prepare('SELECT SteamId, Points FROM Players ORDER BY rowid').all()).toEqual(
+        before,
+      );
+      expect(
+        sqlite
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE name IN ('ArkControlCoinReceipts', 'ArkControlPlayerRowBackups', 'ArkControlPlayersPreventDuplicateSteamId')",
+          )
+          .all(),
+      ).toEqual([]);
     },
   );
 });

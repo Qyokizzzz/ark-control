@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { createConnection } from 'mysql2/promise';
 import type { RowDataPacket } from 'mysql2/promise';
 import {
@@ -18,6 +19,7 @@ import type {
   Json,
 } from '@ark-control/common';
 import { ensureSafeParent } from '@/files';
+import { guardSQLitePlayerInserts, retainSQLitePlayer, sqlitePlayerRows } from './arkshop-sqlite';
 import { databaseSignature, pluginDirectory, readArkShopConfiguration } from './shop';
 
 const receiptTable = 'ArkControlCoinReceipts';
@@ -32,28 +34,68 @@ export class ArkShopAccountError extends CoinActivityRejected {
   }
 }
 
-function storedPoints(value: unknown): number | undefined {
+function describePoints(value: unknown) {
+  if (value === null) return 'NULL';
+  if (value === undefined) return 'undefined';
+  if (value instanceof Uint8Array)
+    return 'BLOB 0x' + Buffer.from(value.subarray(0, 32)).toString('hex');
+  if (typeof value === 'string')
+    return 'text ' + JSON.stringify(value.slice(0, 80)) + (value.length > 80 ? '…' : '');
+  if (typeof value === 'number' || typeof value === 'bigint') return typeof value + ' ' + value;
+  return typeof value;
+}
+
+function numericPoints(value: unknown) {
   // ArkShop exposes whole points. Older SQLite wallets can have decimal values in Points.
-  const numeric =
-    typeof value === 'string'
-      ? Number(value.trim().match(/^(\d+)(?:\.\d+)?$/)?.[1])
-      : typeof value === 'number' || typeof value === 'bigint'
-        ? Number(value)
-        : NaN;
-  if (!Number.isFinite(numeric) || numeric < 0) return undefined;
+  return typeof value === 'string'
+    ? Number(value.trim().match(/^(-?\d+)(?:\.\d+)?$/)?.[1])
+    : typeof value === 'number' || typeof value === 'bigint'
+      ? Number(value)
+      : NaN;
+}
+
+function storedPoints(value: unknown, steamId: string): number {
+  const numeric = numericPoints(value);
   const points = Math.trunc(numeric);
-  return points <= maxCoinBalance ? points : undefined;
+  if (Number.isFinite(numeric) && numeric >= 0 && points <= maxCoinBalance) return points;
+  const reason =
+    value === null || value === undefined
+      ? 'Points 为空'
+      : Number.isFinite(numeric) && numeric < 0
+        ? 'Points 为负数'
+        : points > maxCoinBalance
+          ? 'Points 超过金币上限'
+          : 'Points 无法解析为金币数';
+  throw new ArkShopAccountError(
+    steamId,
+    'ArkShop 账本的余额格式无效或超出支持范围（' +
+      reason +
+      '，SteamID ' +
+      steamId +
+      '，原值 ' +
+      describePoints(value) +
+      '，允许范围 0～' +
+      maxCoinBalance +
+      '）',
+  );
 }
 
 function playerBalance(rows: readonly Record<string, unknown>[], steamId: string): number {
   if (!rows.length)
     throw new ArkShopAccountError(steamId, 'ArkShop 账本里未找到该 SteamID 的账户记录');
-  const [balance, ...otherBalances] = rows.map((row) => storedPoints(row.balance));
-  if (balance === undefined || otherBalances.includes(undefined))
-    throw new ArkShopAccountError(steamId, 'ArkShop 账本的余额格式无效或超出支持范围');
+  const [balance, ...otherBalances] = rows.map((row) => storedPoints(row.balance, steamId));
   // Some SQLite stores have several rows per SteamID. ArkShop changes points for all of them.
   if (otherBalances.some((other) => other !== balance))
     throw new ArkShopAccountError(steamId, 'ArkShop 账本中同一 SteamID 有多条余额不同的记录');
+  return balance!;
+}
+
+function sqlitePlayerBalance(db: DatabaseSync, steamId: string) {
+  const rows = sqlitePlayerRows(db, steamId);
+  // ArkShop assigns the first row to GetPoints/GetPlayerKits before its SQLite
+  // wrapper reports "not all rows extracted". Keep that same account intact.
+  const balance = playerBalance(rows.slice(0, 1), steamId);
+  if (rows.length > 1) retainSQLitePlayer(db, steamId, rows[0]!);
   return balance;
 }
 
@@ -71,12 +113,11 @@ async function settleSqlite(path: string, taskId: string, steam: string, activit
       db.exec('COMMIT');
       return JSON.parse(previous.Result) as CoinSettlement;
     }
-    const read = db.prepare('SELECT Points AS balance FROM Players WHERE SteamId IN (?, ?)');
-    const readBalance = (id: string) => playerBalance(read.all(BigInt(id), id), id);
+    guardSQLitePlayerInserts(db);
     const result = settleCoinChange(
       activity,
-      readBalance(steam),
-      target ? readBalance(target) : undefined,
+      sqlitePlayerBalance(db, steam),
+      target ? sqlitePlayerBalance(db, target) : undefined,
     );
     if (result.amount) {
       const writePoints = db.prepare('UPDATE Players SET Points=? WHERE SteamId IN (?, ?)');
@@ -357,15 +398,20 @@ export async function readArkShopBalance(wallet: Wallet, steam: string) {
       await db.end().catch(() => {});
     }
   }
-  const db = await openSQLite(wallet.path, true);
+  const db = await openSQLite(wallet.path);
   try {
-    return playerBalance(
-      db
-        .prepare('SELECT Points AS balance FROM Players WHERE SteamId IN (?, ?)')
-        .all(BigInt(steam), steam),
-      steam,
-    );
+    db.exec('PRAGMA busy_timeout=2500');
+    db.exec('BEGIN IMMEDIATE');
+    guardSQLitePlayerInserts(db);
+    const balance = sqlitePlayerBalance(db, steam);
+    db.exec('COMMIT');
+    return balance;
   } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // SQLite can close the transaction itself.
+    }
     if (error instanceof CoinActivityRejected) throw error;
     throw new CoinActivityRejected('无法读取 ArkShop SQLite 余额。');
   } finally {
