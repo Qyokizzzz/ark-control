@@ -192,6 +192,9 @@ export interface MapStartJob {
   id: string;
   hostId: string;
   clusterId: string;
+  kind?: 'restart';
+  countdownSeconds?: number;
+  batchId?: string;
   prepareMissing: boolean;
   status: 'queued' | 'preparing' | 'starting' | 'succeeded' | 'failed' | 'cancelled';
   commandId: string | null;
@@ -199,6 +202,11 @@ export interface MapStartJob {
   createdAt: string;
   order: number;
 }
+
+export type MapStopBatchResult =
+  | { id: string; status: 'submitted'; command: Command }
+  | { id: string; status: 'skipped' }
+  | { id: string; status: 'failed'; error: string };
 
 export interface Command {
   id: string;

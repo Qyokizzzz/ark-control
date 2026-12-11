@@ -19,6 +19,7 @@ import {
   PlayIcon,
   PlugIcon,
   PlusIcon,
+  StopIcon,
 } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import { activeMapStart, effectiveGameConfig, instanceTarget } from '@ark-control/common';
@@ -35,7 +36,7 @@ import {
 } from '@/components';
 import { NewInstanceDialog } from '@/components';
 import ChangeClusterDialog from '@/components/ChangeClusterDialog';
-import BulkStartDialog from '@/components/BulkStartDialog';
+import BulkMapActionsDialog from '@/components/BulkMapActionsDialog';
 
 function publicEndpoint(address: string, queryPort: number) {
   const raw = address
@@ -72,8 +73,11 @@ export default function Instances() {
     can('maps.create', { kind: 'host', hostId: host.id }),
   );
   const [create, setCreate] = useState(false);
-  const [bulkStart, setBulkStart] = useState(false);
-  const canStart = data?.instances.some((map) => can('maps.start', instanceTarget(map)));
+  const [bulkMode, setBulkMode] = useState<'start' | 'stop' | null>(null);
+  const canStart = data?.instances.some(
+    (map) => can('maps.start', instanceTarget(map)) || can('maps.restart', instanceTarget(map)),
+  );
+  const canStop = data?.instances.some((map) => can('maps.stop', instanceTarget(map)));
   const startJobs = new Map(data?.mapStarts?.filter(activeMapStart).map((job) => [job.id, job]));
   const [changingCluster, setChangingCluster] = useState<string | null>(null);
   const [addressesOpen, setAddressesOpen] = useState(false);
@@ -126,9 +130,19 @@ export default function Instances() {
               <Button
                 variant="outlined"
                 startIcon={<PlayIcon size={18} />}
-                onClick={() => setBulkStart(true)}
+                onClick={() => setBulkMode('start')}
               >
-                {t('一键启动')}
+                {t('一键启动/重启')}
+              </Button>
+            )}
+            {canStop && (
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<StopIcon size={18} />}
+                onClick={() => setBulkMode('stop')}
+              >
+                {t('一键关闭')}
               </Button>
             )}
             {canCreate && (
@@ -255,7 +269,7 @@ export default function Instances() {
         </Surface>
       )}
       {create && <NewInstanceDialog onClose={() => setCreate(false)} />}
-      {bulkStart && <BulkStartDialog onClose={() => setBulkStart(false)} />}
+      {bulkMode && <BulkMapActionsDialog mode={bulkMode} onClose={() => setBulkMode(null)} />}
       {clusterMap && (
         <ChangeClusterDialog instance={clusterMap} onClose={() => setChangingCluster(null)} />
       )}

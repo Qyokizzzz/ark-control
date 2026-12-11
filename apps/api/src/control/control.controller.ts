@@ -19,6 +19,7 @@ import {
   createInstanceBatchSchema,
   instanceBatchPreviewSchema,
   startMapBatchSchema,
+  stopMapBatchSchema,
   gameAdminPasswordSchema,
   saveClusterPresetSchema,
   scheduleSchema,
@@ -27,7 +28,7 @@ import {
 import { z } from 'zod';
 import type { AdminRequest } from '@/auth';
 import { ControlService } from '@/control/control.service';
-import { queueMapStarts } from './map-starts';
+import { queueMapStarts, queueMapStops } from './map-starts';
 import { parse } from '@/infrastructure';
 import { requireAccess, requireHostAccess } from '@/workspaces/access';
 
@@ -82,6 +83,9 @@ export class ControlController {
   }
   @Post('instances/batch/start') startBatch(@Body() body: unknown) {
     return queueMapStarts(this.control.db, parse(startMapBatchSchema, body));
+  }
+  @Post('instances/batch/stop') stopBatch(@Body() body: unknown) {
+    return queueMapStops(this.control.db, this.control, parse(stopMapBatchSchema, body));
   }
   @Get('clusters/admin-passwords') clusterAdminSettings() {
     return this.control.clusterAdminSettings();

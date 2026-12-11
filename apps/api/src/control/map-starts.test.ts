@@ -6,6 +6,7 @@ import {
   createInstanceBatchSchema,
   createInstanceSchema,
   startMapBatchSchema,
+  stopMapBatchSchema,
 } from '@ark-control/common';
 import type { Command, Host, Instance, MapStartJob } from '@ark-control/common';
 
@@ -37,7 +38,8 @@ vi.mock('@/qq/platform-bot', () => ({ withPlatformBot: vi.fn() }));
 vi.mock('@/qq/businesses', () => ({ attachBotBusinesses: vi.fn() }));
 
 import { ControlService } from './control.service';
-import { advanceMapStarts, queueMapStarts } from './map-starts';
+import { advanceMapStarts, queueMapStarts, queueMapStops } from './map-starts';
+import { requireAccess } from '@/workspaces/access';
 
 function fixture() {
   type Row = { id: string; status?: string };
@@ -209,4 +211,116 @@ it('prepares and starts maps sequentially per host, with independent progress an
     status: 'starting',
   });
   expect(await db.get<MapStartJob>('map-start-jobs', running.id)).toBeNull();
+});
+
+it('queues an explicit restart before starting the next map on the same host', async () => {
+  const { control, db, addHost, tick } = fixture();
+  const host = await addHost();
+  const island = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  const center = await control.createInstance(
+    createInstanceSchema.parse({
+      hostId: host.id,
+      map: 'TheCenter',
+      gamePort: 7779,
+      queryPort: 27016,
+      rconPort: 27021,
+    }),
+  );
+  await db.put('instances', { ...island, installed: true, status: 'running', pid: 1234 });
+  await db.put('instances', { ...center, installed: true });
+  const input = startMapBatchSchema.parse({
+    instanceIds: [island.id, center.id],
+    restartIds: [island.id],
+    countdownSeconds: 45,
+    batchId: randomUUID(),
+  });
+  await queueMapStarts(db as never, input);
+  expect(requireAccess).toHaveBeenCalledWith(
+    'maps.restart',
+    expect.objectContaining({ instanceId: island.id }),
+  );
+  expect(requireAccess).toHaveBeenCalledWith(
+    'maps.start',
+    expect.objectContaining({ instanceId: center.id }),
+  );
+
+  await tick();
+  const [restart] = await db.list<Command>('commands');
+  expect(await db.list('commands')).toHaveLength(1);
+  expect(restart).toMatchObject({
+    instanceId: island.id,
+    kind: 'restart',
+    payload: { countdownSeconds: 45 },
+  });
+  await db.put('commands', {
+    ...restart!,
+    status: 'succeeded',
+    completedAt: new Date().toISOString(),
+  });
+  await tick();
+  expect(await db.list<Command>('commands')).toContainEqual(
+    expect.objectContaining({
+      instanceId: center.id,
+      kind: 'start',
+      payload: expect.objectContaining({ countdownSeconds: 0 }),
+    }),
+  );
+  await queueMapStarts(db as never, input);
+  expect(await db.get<MapStartJob>('map-start-jobs', island.id)).toMatchObject({
+    kind: 'restart',
+    status: 'succeeded',
+    commandId: restart!.id,
+  });
+});
+
+it('queues graceful shutdowns independently, skips stopped maps and cancels a waiting startup', async () => {
+  const { control, db, addHost } = fixture();
+  const host = await addHost();
+  const other = await addHost();
+  const add = (hostId: string, map: 'TheIsland' | 'TheCenter' | 'Gen2', port: number) =>
+    control.createInstance(
+      createInstanceSchema.parse({
+        hostId,
+        map,
+        gamePort: port,
+        queryPort: port + 10,
+        rconPort: port + 20,
+      }),
+    );
+  const running = await add(host.id, 'TheIsland', 7777);
+  const idle = await add(host.id, 'TheCenter', 7781);
+  const waiting = await add(host.id, 'Gen2', 7785);
+  const unavailable = await add(other.id, 'TheIsland', 7777);
+  await db.put('instances', { ...running, installed: true, status: 'running', pid: 100 });
+  await db.put('instances', { ...unavailable, installed: true, status: 'running', pid: 200 });
+  await db.put('hosts', { ...other, status: 'offline', lastSeenAt: '2020-01-01T00:00:00Z' });
+  await queueMapStarts(db as never, startMapBatchSchema.parse({ instanceIds: [waiting.id] }));
+  const payload = stopMapBatchSchema.parse({
+    countdownSeconds: 15,
+    targets: [unavailable, running, idle, waiting].map(({ id }) => ({
+      instanceId: id,
+      idempotencyKey: randomUUID(),
+    })),
+  });
+  const results = await queueMapStops(db as never, control, payload);
+  expect(results.map(({ id, status }) => [id, status])).toEqual([
+    [unavailable.id, 'failed'],
+    [running.id, 'submitted'],
+    [idle.id, 'skipped'],
+    [waiting.id, 'submitted'],
+  ]);
+  expect(requireAccess).toHaveBeenCalledWith(
+    'maps.stop',
+    expect.objectContaining({ instanceId: running.id }),
+  );
+  expect(results[1]).toMatchObject({
+    command: { kind: 'stop', payload: { countdownSeconds: 15 } },
+  });
+  expect(await db.get<MapStartJob>('map-start-jobs', waiting.id)).toMatchObject({
+    status: 'cancelled',
+  });
+  expect(await queueMapStops(db as never, control, payload)).toEqual(results);
+  expect(await db.list('commands')).toHaveLength(2);
 });

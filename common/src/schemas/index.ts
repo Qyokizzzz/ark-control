@@ -116,15 +116,40 @@ export const createInstanceBatchSchema = createInstanceSchema
       .refine((rows) => uniqueMaps(rows.map(({ map }) => map)), '请勿重复选择地图。'),
   });
 
-export const startMapBatchSchema = z.object({
-  instanceIds: z.array(z.uuid()).min(1).max(2000).refine(uniqueMaps, '请勿重复选择地图。'),
-  prepareMissing: z.boolean().default(true),
+export const startMapBatchSchema = z
+  .object({
+    instanceIds: z.array(z.uuid()).min(1).max(2000).refine(uniqueMaps, '请勿重复选择地图。'),
+    restartIds: z.array(z.uuid()).max(2000).refine(uniqueMaps, '请勿重复选择地图。').default([]),
+    prepareMissing: z.boolean().default(true),
+    countdownSeconds: z.number().int().min(0).max(3600).default(30),
+    batchId: z.uuid().optional(),
+  })
+  .refine(({ instanceIds, restartIds }) => {
+    const selected = new Set(instanceIds);
+    return restartIds.every((id) => selected.has(id));
+  }, '重启地图必须包含在本次选择中。');
+
+export const stopMapBatchSchema = z.object({
+  targets: z
+    .array(z.object({ instanceId: z.uuid(), idempotencyKey: z.uuid() }))
+    .min(1)
+    .max(2000)
+    .refine(
+      (targets) => uniqueMaps(targets.map(({ instanceId }) => instanceId)),
+      '请勿重复选择地图。',
+    )
+    .refine(
+      (targets) => uniqueMaps(targets.map(({ idempotencyKey }) => idempotencyKey)),
+      '请勿重复使用操作标识。',
+    ),
+  countdownSeconds: z.number().int().min(0).max(3600).default(30),
 });
 
 export type InstanceBatchPreview = z.infer<typeof instanceBatchPreviewSchema>;
 export type InstanceBatchRow = z.infer<typeof instanceBatchRowSchema>;
 export type CreateInstanceBatchInput = z.infer<typeof createInstanceBatchSchema>;
 export type StartMapBatchInput = z.infer<typeof startMapBatchSchema>;
+export type StopMapBatchInput = z.infer<typeof stopMapBatchSchema>;
 
 export const fileTaskSchema = z.object({
   branch: z.enum(['public', 'preaquatica']).optional(),

@@ -142,7 +142,9 @@ export function workspaceDashboard(
     ),
     events: dashboard.events.filter((item) => allows(item.instanceId, 'logs.read')),
     console: dashboard.console.filter((item) => allows(item.instanceId, 'logs.read')),
-    mapStarts: dashboard.mapStarts?.filter((item) => allows(item.id, 'maps.start')),
+    mapStarts: dashboard.mapStarts?.filter((item) =>
+      allows(item.id, item.kind === 'restart' ? 'maps.restart' : 'maps.start'),
+    ),
     commands: dashboard.commands.filter((item) =>
       allows(item.instanceId, commandPermission[item.kind]),
     ),

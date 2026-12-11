@@ -6,7 +6,15 @@ import {
   isHostOnline,
   validatePortAllocation,
 } from '@ark-control/common';
-import type { Command, Host, Instance, MapStartJob, StartMapBatchInput } from '@ark-control/common';
+import type {
+  Command,
+  Host,
+  Instance,
+  MapStartJob,
+  MapStopBatchResult,
+  StartMapBatchInput,
+  StopMapBatchInput,
+} from '@ark-control/common';
 import { BusinessError, Database } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
 import { allowed, requireAccess } from '@/workspaces/access';
@@ -31,31 +39,43 @@ export async function queueMapStarts(
     );
     const queued: MapStartJob[] = [];
     const createdAt = nowIso();
+    const restartIds = new Set(input.restartIds);
     for (const [order, id] of input.instanceIds.entries()) {
       const instance = instances.get(id);
       if (!instance) throw new BusinessError('NOT_FOUND', '所选地图已删除，请刷新地图列表。', 404);
       const target = instanceTarget(instance);
-      requireAccess(commandPermission.start, target);
+      const restart = restartIds.has(id);
+      requireAccess(commandPermission[restart ? 'restart' : 'start'], target);
       const current = await db.get('map-start-jobs', id, connection);
-      if (current && activeMapStart(current)) {
-        queued.push(current);
+      if (
+        current &&
+        (activeMapStart(current) || (input.batchId && current.batchId === input.batchId))
+      ) {
+        if ((current.kind === 'restart') === restart) queued.push(current);
         continue;
       }
       if (
-        ['running', 'starting'].includes(instance.status) ||
+        instance.status === 'starting' ||
+        (!restart && instance.status === 'running') ||
         commands.some((command) => command.instanceId === id && startKinds.includes(command.kind))
       )
         continue;
       let error: string | null = null;
-      const prepareMissing = input.prepareMissing && allowed(commandPermission.install, target);
-      if (!instance.installed && !prepareMissing)
-        error = input.prepareMissing
-          ? '你没有准备此地图服务端的权限。'
-          : '请先准备此地图的服务端文件。';
+      const prepareMissing =
+        !restart && input.prepareMissing && allowed(commandPermission.install, target);
+      if (restart && !instance.pid && instance.status !== 'running')
+        error = '地图运行状态已变化，请重新选择操作。';
+      else if (!instance.installed && !prepareMissing)
+        error =
+          input.prepareMissing && !restart
+            ? '你没有准备此地图服务端的权限。'
+            : '请先准备此地图的服务端文件。';
       const job: MapStartJob = {
         id,
         hostId: instance.hostId,
         clusterId: instance.clusterId,
+        ...(restart ? { kind: 'restart', countdownSeconds: input.countdownSeconds } : {}),
+        ...(input.batchId ? { batchId: input.batchId } : {}),
         prepareMissing,
         createdAt,
         order,
@@ -68,6 +88,44 @@ export async function queueMapStarts(
     }
     return queued;
   });
+}
+
+export async function queueMapStops(
+  db: Database,
+  control: Pick<ControlService, 'enqueue'>,
+  { targets, countdownSeconds }: StopMapBatchInput,
+): Promise<MapStopBatchResult[]> {
+  const results: MapStopBatchResult[] = [];
+  for (const { instanceId: id, idempotencyKey } of targets) {
+    try {
+      const result = await db.transaction(async (connection): Promise<MapStopBatchResult> => {
+        const instance = await db.get('instances', id, connection);
+        if (!instance)
+          throw new BusinessError('NOT_FOUND', '所选地图已删除，请刷新地图列表。', 404);
+        requireAccess(commandPermission.stop, instanceTarget(instance));
+        const previous = await db.findIdempotentCommand(idempotencyKey, connection);
+        if (!previous && !instance.pid && ['stopped', 'error'].includes(instance.status)) {
+          const job = await db.get('map-start-jobs', id, connection);
+          if (
+            !(job && activeMapStart(job)) &&
+            !(instance.autoRestart && instance.desiredState === 'running')
+          )
+            return { id, status: 'skipped' };
+        }
+        const command = await control.enqueue(
+          id,
+          { kind: 'stop', countdownSeconds, idempotencyKey, maintenance: false },
+          connection,
+        );
+        return { id, status: 'submitted', command };
+      });
+      results.push(result);
+    } catch (error) {
+      if (!(error instanceof BusinessError)) throw error;
+      results.push({ id, status: 'failed', error: error.message });
+    }
+  }
+  return results;
 }
 
 export async function advanceMapStarts(
@@ -142,7 +200,7 @@ export async function advanceMapStarts(
         continue;
       }
     }
-    if (instance.status === 'running') {
+    if (instance.status === 'running' && job.kind !== 'restart') {
       await finish(job, 'succeeded');
       continue;
     }
@@ -151,7 +209,7 @@ export async function advanceMapStarts(
       continue;
     }
     if (blockedHosts.has(job.hostId) || activeMaps.has(job.id)) continue;
-    if (instance.pid) {
+    if (instance.pid && job.kind !== 'restart') {
       await finish(job, 'failed', '地图进程仍在运行，请先查看启动日志或终止旧进程。');
       continue;
     }
@@ -164,13 +222,13 @@ export async function advanceMapStarts(
       await finish(job, 'failed', conflict);
       continue;
     }
-    const kind = instance.installed ? 'start' : 'install';
+    const kind = job.kind ?? (instance.installed ? 'start' : 'install');
     try {
       const task = await control.enqueue(
         job.id,
         {
           kind,
-          countdownSeconds: 0,
+          countdownSeconds: kind === 'restart' ? (job.countdownSeconds ?? 30) : 0,
           idempotencyKey: randomUUID(),
           maintenance: false,
         },
