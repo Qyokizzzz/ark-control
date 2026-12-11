@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import type { GameBranch } from '@common/types';
 
 export const ARKSHOP_WALLET_FEATURE = 'arkshop-wallet-v1';
+export const ARKSHOP_GROUP_WALLET_FEATURE = 'arkshop-group-wallet-v2';
 export const ARKSHOP_WALLET_NOTICE_TTL_MS = 120_000;
 
 export const arkShopWalletSchema = z.object({
@@ -14,9 +16,15 @@ export type ArkShopWallet = z.infer<typeof arkShopWalletSchema>;
 export interface ArkShopWalletBinding extends ArkShopWallet {
   id: string;
   hostId: string;
-  instanceId: string;
+  instanceId?: string; // Retained for upgrading bindings made by earlier agents.
+  groupWallet?: true;
+  scopeName?: string;
+  branch?: GameBranch;
   checkedAt: string;
 }
+
+export const isGroupWalletTask = (task: { kind: string; payload: Record<string, unknown> }) =>
+  ['wallet-bind', 'coins', 'sync'].includes(task.kind) && task.payload.groupWallet === true;
 
 export const isArkShopDatabaseTask = (task: { kind: string; payload: Record<string, unknown> }) =>
   task.kind === 'wallet-bind' ||

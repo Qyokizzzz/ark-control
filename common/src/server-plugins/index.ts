@@ -16,6 +16,7 @@ export const PLUGIN_ARCHIVE_LIMIT = 64 * 1024 ** 2;
 export const PLUGIN_EXPANDED_LIMIT = 256 * 1024 ** 2;
 export const PLUGIN_ARCHIVE_ENTRIES = 2500;
 export const PLUGIN_REPORT_LIMIT = 256;
+export const PLUGIN_MAP_LIMIT = 200;
 export const pluginIdSchema = z.enum([
   'arkapi',
   'permissions',
@@ -271,7 +272,7 @@ const pluginPackageTargetSchema = z.object({
 });
 const installTargetSchema = z.object({
   scopeId: z.string().min(1).max(112),
-  mapIds: z.array(z.uuid()).min(1).max(200),
+  mapIds: z.array(z.uuid()).min(1).max(PLUGIN_MAP_LIMIT),
   idempotencyKey: z.uuid(),
 });
 export const pluginInstallSchema = z.union([
@@ -293,6 +294,68 @@ export const pluginUninstallSchema = z.object({
   idempotencyKey: z.uuid(),
 });
 export type PluginUninstallRequest = z.infer<typeof pluginUninstallSchema>;
+export const pluginUninstallIdsSchema = z.array(pluginKeySchema).min(1).max(PLUGIN_REPORT_LIMIT);
+
+export const pluginBatchUninstallSchema = z.object({
+  scopeId: installTargetSchema.shape.scopeId.optional(),
+  idempotencyKey: z.uuid(),
+  stopFirst: z.boolean().default(false),
+  targets: z
+    .array(
+      z.object({
+        mapId: z.uuid(),
+        pluginIds: pluginUninstallIdsSchema,
+      }),
+    )
+    .min(1)
+    .max(PLUGIN_MAP_LIMIT)
+    .refine(
+      (targets) => new Set(targets.map(({ mapId }) => mapId)).size === targets.length,
+      '每张目标地图只能提交一次。',
+    ),
+});
+export type PluginBatchUninstallRequest = z.infer<typeof pluginBatchUninstallSchema>;
+export type PluginUninstallTarget = PluginBatchUninstallRequest['targets'][number];
+
+export interface PluginUninstallAvailability {
+  installed: PluginKey[] | null;
+  blocked: string | null;
+  needsStop: boolean;
+  canStop: boolean;
+}
+
+export function planPluginUninstall(
+  availability: PluginUninstallAvailability,
+  pluginIds: PluginKey[],
+  stopFirst: boolean,
+) {
+  const remaining = pluginIds.filter((id) => availability.installed?.includes(id) ?? true);
+  const blocked = !remaining.length
+    ? null
+    : (availability.blocked ??
+      (!availability.installed
+        ? '等待主机助手检测插件状态'
+        : availability.needsStop && !stopFirst
+          ? '请先停止地图'
+          : availability.needsStop && !availability.canStop
+            ? '没有此地图的停服权限'
+            : null));
+  return { remaining, blocked, stop: remaining.length > 0 && !blocked && availability.needsStop };
+}
+
+export type PluginUninstallItemStatus =
+  'queued' | 'running' | 'removed' | 'skipped' | 'blocked' | 'failed';
+
+export interface PluginBatchUninstallResult {
+  id: string;
+  scopeId?: string;
+  maps: {
+    id: string;
+    name: string;
+    stop: Pick<Command, 'status' | 'progress' | 'error'> | null;
+    plugins: { pluginId: PluginKey; status: PluginUninstallItemStatus; message?: string }[];
+  }[];
+}
 
 type PackageWithDependencies = Pick<PluginPackage, 'pluginId' | 'dependencies'>;
 export function orderPluginPackages<T extends PackageWithDependencies>(
@@ -364,6 +427,7 @@ export interface PluginMap {
   improvedCommandsSupported?: boolean;
   pluginLibrarySupported?: boolean;
   pluginManagementSupported?: boolean;
+  uninstall?: PluginUninstallAvailability;
   report: PluginReport | null;
   task:
     | (Pick<Command, 'id' | 'status' | 'progress' | 'error' | 'createdAt'> & {

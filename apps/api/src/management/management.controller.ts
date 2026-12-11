@@ -111,9 +111,7 @@ export class ManagementController {
     return this.management.enqueue(parse(actionSchema, body));
   }
   @Post('shop/wallet') bindWallet(@Body() body: unknown) {
-    return this.management.bindWallet(
-      parse(z.object({ scopeId, instanceId: z.uuid(), idempotencyKey: z.uuid() }), body),
-    );
+    return this.management.bindWallet(parse(z.object({ scopeId }), body).scopeId);
   }
   @Post('shop/preflight') prepareShop(@Body() body: unknown) {
     const input = parse(

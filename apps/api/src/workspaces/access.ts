@@ -7,6 +7,7 @@ import {
   permissionsFromMask,
 } from '@ark-control/common';
 import type {
+  ArkShopWalletBinding,
   Instance,
   PermissionTarget,
   WorkspaceInfo,
@@ -102,15 +103,30 @@ export async function requireGameAccess(
 ) {
   if (scope.startsWith('cluster:')) {
     const clusterId = scope.slice('cluster:'.length);
-    if (!clusterId || !(await db.listBy('instances', 'clusterId', clusterId, connection)).length)
+    if (!clusterId) throw new BusinessError('NOT_FOUND', '当前工作空间没有这个互通组。', 404);
+    const maps = await db.listBy('instances', 'clusterId', clusterId, connection);
+    if (!maps.length && !(await db.get('arkshop-wallets', scope, connection))?.groupWallet)
       throw new BusinessError('NOT_FOUND', '当前工作空间没有这个互通组。', 404);
     requireAccess(action, { kind: 'cluster', clusterId });
     return;
   }
   if (!scope.startsWith('instance:')) throw new BusinessError('NOT_FOUND', '游戏范围不存在。', 404);
-  const instance = await resource(db, 'instances', scope.slice('instance:'.length), connection);
-  if (instance.clusterId) throw new BusinessError('NOT_FOUND', '地图已加入互通组。', 404);
-  requireAccess(action, instanceTarget(instance));
+  const instance = await db.get('instances', scope.slice('instance:'.length), connection);
+  if (instance) {
+    if (instance.clusterId) throw new BusinessError('NOT_FOUND', '地图已加入互通组。', 404);
+    requireAccess(action, instanceTarget(instance));
+    return;
+  }
+  const wallet = await db.get('arkshop-wallets', scope, connection);
+  if (!wallet?.groupWallet)
+    throw new BusinessError('NOT_FOUND', '当前工作空间没有这个独立服。', 404);
+  requireAccess(action, groupWalletTarget(wallet));
+}
+
+export function groupWalletTarget(wallet: ArkShopWalletBinding): Target {
+  return wallet.id.startsWith('cluster:')
+    ? { kind: 'cluster', clusterId: wallet.id.slice(8) }
+    : { kind: 'map', instanceId: wallet.id.slice(9), hostId: wallet.hostId };
 }
 
 export function gameTarget(instance: Instance) {

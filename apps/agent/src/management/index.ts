@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { stat, open } from 'node:fs/promises';
 import type {
   AgentInstance,
+  AgentManagementJob,
   AgentManagementTask,
   GameCommerceEvent,
   Json,
@@ -40,7 +41,14 @@ import {
   settleArkShopCoinTransfer,
 } from './arkshop-coins';
 import { ManagedFirewall } from './firewall';
-import { readArkShopPermissions } from './arkshop-permissions';
+import type { Wallet } from './arkshop-coins';
+import { readArkShopPermissions, readWalletPermissions } from './arkshop-permissions';
+import {
+  captureGroupWallet,
+  groupWalletConnection,
+  walletSignatureForMap,
+  withWalletConnection,
+} from './arkshop-ledgers';
 
 export { IndependentShopBridge, checkIndependentShop } from './independent-shop';
 
@@ -88,7 +96,7 @@ export class ManagementRuntime {
     private readonly activeMaps: Set<string>,
     private readonly send: Sender = sendDefault,
   ) {}
-  async runTask(task: AgentManagementTask): Promise<Outcome> {
+  async runTask(task: AgentManagementJob): Promise<Outcome> {
     const path = inside(this.config.root, 'management-journal', `${task.id}.json`);
     const previous = await readJson<Journal | null>(path, null);
     if (previous?.status === 'finished' && previous.outcome) return previous.outcome;
@@ -106,277 +114,27 @@ export class ManagementRuntime {
     };
     try {
       await atomicJson(path, { status: 'prepared' });
-      const instance = task.instance;
-      const ask = (command: string) => this.send(instance, command);
-      const steam = task.steamId;
-      const recordBalance = async () => {
-        const balance = parsePoints(await ask(`GetPlayerPoints ${steam}`));
-        result.balance = balance;
-        result.balanceSampledAt = new Date().toISOString();
-        return balance;
-      };
-      const changePoints = async (before: number, amount: number) => {
-        await checkpoint();
-        result.reply = pluginReply(await ask(`ChangePoints ${steam} ${amount}`));
-        expectSuccess(String(result.reply), /^Successfully set points[.!]?$/i);
-        result.amount = amount;
-        const balance = await recordBalance();
-        if (balance === before)
-          throw new Error(`ArkShop 回执为成功，读回余额仍为 ${before} 金币，请核实游戏内余额。`);
-        return balance;
-      };
-      const recordGroups = async () => {
-        const reply = await ask(`Permissions.PlayerGroups ${steam}`);
-        result.groupsReply = pluginReply(reply).slice(0, 2000);
-        const groups = parsePlayerPermissions(reply);
-        result.groups = activePermissionGroups(groups);
-        return groups;
-      };
-      if (
-        ['sync', 'coins', 'vip-grant', 'vip-revoke', 'logout', 'wallet-notify'].includes(
-          task.kind,
-        ) &&
-        (!steam || !steamId64.test(steam))
-      )
-        throw new Rejected('玩家 SteamID64 无效。');
-      if (task.kind === 'wallet-bind') {
-        result.wallet = await inspectArkShopWallet(
-          await readArkShopWallet(this.config.root, this.config.hostId, task),
-        );
-      } else if (task.kind === 'wallet-notify') {
-        await this.notifyWallet(task, result);
-      } else if (isArkShopDatabaseTask(task)) {
-        const wallet = await readArkShopWallet(this.config.root, this.config.hostId, task);
-        if (task.kind === 'sync') {
-          result.balance = await readArkShopBalance(wallet, steam!);
-          result.balanceSampledAt = new Date().toISOString();
-          const groups = await readArkShopPermissions(this.config.root, instance.id, steam!).catch(
-            () => undefined,
-          );
-          if (groups) result.groups = groups;
-        } else {
-          const activity =
-            task.payload.coinActivity === undefined
-              ? undefined
-              : coinActivitySchema.safeParse(task.payload.coinActivity);
-          if (activity && !activity.success) throw new Rejected('金币活动参数无效。');
-          let amount = Number(task.payload.amount);
-          if (!activity && task.payload.shopRewardMultiplier !== undefined) {
-            const multiplier = task.payload.shopRewardMultiplier;
-            if (typeof multiplier !== 'number' || multiplier <= 0 || multiplier > 1_000_000)
-              throw new Rejected('打卡金币倍率无效。');
-            const groups = await readArkShopPermissions(this.config.root, instance.id, steam!);
-            result.shopRewardPoints = arkShopTimedPoints(wallet.config, groups);
-            amount = Math.min(maxCoinChange, Math.floor(result.shopRewardPoints * multiplier));
-            if (!amount) throw new Rejected('当前权限组的打卡奖励为 0 金币。');
+      if ('walletOnly' in task) {
+        await withWalletConnection(this.config.root, async () => {
+          if (task.kind === 'wallet-bind') {
+            result.wallet = await captureGroupWallet(this.config.root, this.config.hostId, task);
+            return;
           }
-          await checkpoint();
-          Object.assign(
-            result,
-            await settleArkShopCoins(
-              wallet,
-              task.id,
-              steam!,
-              activity?.data ?? { kind: 'adjust', amount },
-            ),
+          const profile = await groupWalletConnection(
+            this.config.root,
+            this.config.hostId,
+            task.scopeId,
+            task.payload.walletSignature,
           );
-          result.balanceSampledAt = new Date().toISOString();
-        }
-      } else if (task.kind === 'shop-read')
-        Object.assign(result, await readShop(this.config.root, instance.id, this.config.hostId));
-      else if (task.kind === 'shop-publish') {
-        // Hash validation happens before any write. A crash after the checkpoint is uncertain.
-        const current = await readShop(this.config.root, instance.id, this.config.hostId);
-        if (current.shopHash !== task.payload.expectedHash)
-          throw new Rejected('主机商店配置已改变，请先重新读取。');
-        const uiKey = arkShopUiKeySchema.safeParse(task.payload.uiKey);
-        const expectedUiHash = task.payload.expectedUiHash;
-        if (
-          task.payload.uiKey !== undefined &&
-          (!uiKey.success ||
-            !current.shopUi.installed ||
-            current.shopUi.error ||
-            current.shopUi.hash !== expectedUiHash)
-        )
-          throw new Rejected('ArkShopUI 配置已改变或不可用，请重新预检热键。');
-        const hotkey =
-          uiKey.success && (typeof expectedUiHash === 'string' || expectedUiHash === null)
-            ? { key: uiKey.data, expectedHash: expectedUiHash }
-            : undefined;
-        await checkpoint();
-        Object.assign(
-          result,
-          await publishShop(
-            this.config.root,
-            instance.id,
-            task.id,
-            task.payload.config as Record<string, Json>,
-            String(task.payload.expectedHash),
-            this.config.hostId,
-            hotkey,
-          ),
-        );
-        result.filePublished = true;
-        if (instance.status === 'running') {
-          result.reloadReply = await ask('ArkShop.Reload');
-          expectSuccess(String(result.reloadReply), /success|reload(ed)?/i);
-          result.reloaded = true;
-        } else result.reloaded = false;
-      } else if (task.kind === 'sync') {
-        const reads = await Promise.allSettled([recordBalance(), recordGroups()]);
-        const errors = reads.flatMap((read) =>
-          read.status === 'rejected'
-            ? [String(read.reason instanceof Error ? read.reason.message : read.reason)]
-            : [],
-        );
-        if (errors.length) throw new Error(errors.join('；'));
-      } else if (task.kind === 'logout') {
-        const deadline = Date.parse(task.createdAt) + QQ_PLAYER_LOGOUT_TTL_MS;
-        if (!Number.isFinite(deadline) || Date.now() >= deadline)
-          throw new Rejected('下线请求已过期。');
-        if (instance.status !== 'running' || instance.startedAt !== task.payload.serverStartedAt)
-          throw new Rejected('地图已重启或停止，下线请求已结束。');
-        await checkpoint();
-        if (Date.now() >= deadline) throw new Rejected('下线请求已过期。');
-        await ask(`KickPlayer ${steam}`);
-        const players = pluginReply(await ask('ListPlayers'));
-        if (!players || parsePlayerList(players).some((player) => player.steamId === steam))
-          throw new Error('无法确认玩家已断开，请查看游戏服状态。');
-        result.disconnected = true;
-      } else if (task.kind === 'coins') {
-        const parsed = task.payload.coinActivity
-          ? coinActivitySchema.safeParse(task.payload.coinActivity)
-          : undefined;
-        if (parsed && !parsed.success) throw new Rejected('金币活动参数无效。');
-        const activity = parsed?.data;
-        if (activity && 'target' in activity) {
-          await checkpoint();
-          const settlement = await settleArkShopCoinTransfer(
-            this.config.root,
-            this.config.hostId,
+          await this.settleWalletTask(
             task,
-            activity,
-          ).catch(async (error: unknown) => {
-            if (!(error instanceof ArkShopAccountError)) throw error;
-            const balance =
-              error.steamId === steam
-                ? await this.send(instance, 'GetPlayerPoints ' + error.steamId, 2000)
-                    .then(parsePoints)
-                    .catch(() => null)
-                : null;
-            const rcon = balance === null ? '' : '当前地图 RCON 返回余额 ' + balance + ' 金币。';
-            throw new CoinActivityRejected(
-              '「' + instance.name + '」' + error.message + '。' + rcon + '本次未扣款。',
-            );
-          });
-          Object.assign(result, settlement, { balanceSampledAt: new Date().toISOString() });
-        } else {
-          if (task.payload.coinDatabase)
-            await readArkShopCoinConfiguration(this.config.root, this.config.hostId, task);
-          let amount = Number(task.payload.amount);
-          const multiplier = task.payload.shopRewardMultiplier;
-          if (!activity && multiplier !== undefined) {
-            if (
-              typeof multiplier !== 'number' ||
-              !Number.isFinite(multiplier) ||
-              multiplier <= 0 ||
-              multiplier > 1_000_000
-            )
-              throw new Rejected('打卡金币倍率无效。');
-            const current = await readShop(this.config.root, instance.id, this.config.hostId);
-            const groups = activePermissionGroups(await recordGroups());
-            result.shopRewardPoints = arkShopTimedPoints(current.config, groups);
-            amount = Math.min(maxCoinChange, Math.floor(result.shopRewardPoints * multiplier));
-            if (!amount) throw new Rejected('当前权限组的打卡奖励为 0 金币。');
-          }
-          const before = parsePoints(await ask(`GetPlayerPoints ${steam}`));
-          result.before = before;
-          const settlement = settleCoinChange(activity ?? { kind: 'adjust', amount }, before);
-          const balance = settlement.amount
-            ? await changePoints(before, settlement.amount)
-            : before;
-          if (activity && balance !== settlement.balance)
-            throw new Error(
-              `预期余额为 ${settlement.balance} 金币，读回 ${balance} 金币，请核实游戏内余额。`,
-            );
-          Object.assign(result, settlement, {
-            balance,
-            balanceSampledAt: result.balanceSampledAt ?? new Date().toISOString(),
-          });
-        }
-      } else if (task.kind === 'vip-grant' || task.kind === 'vip-revoke') {
-        const group = String(task.payload.group);
-        if (!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(group) || /admin|default|everyone/i.test(group))
-          throw new Rejected('VIP 权限组无效。');
-        const grant = task.kind === 'vip-grant';
-        const hours = Number(task.payload.hours);
-        if (grant) {
-          if (!Number.isSafeInteger(hours) || hours < 1 || hours * 3600 > 2147483647)
-            throw new Rejected('VIP 有效时长无效。');
-          // The shop lists group names. Permissions must also have an actual group.
-          // Creating an empty group is idempotent; extending a membership is not.
-          const reply = pluginReply(await ask(`Permissions.AddGroup ${group}`));
-          if (!/^Group already exists[.!]?$/i.test(reply)) {
-            expectSuccess(reply, /^Successfully added group[.!]?$/i);
-            result.groupCreated = true;
-          }
-        }
-        await checkpoint();
-        result.reply = pluginReply(
-          await ask(
-            grant
-              ? `Permissions.AddTimed ${steam} ${group} ${hours} 0`
-              : `Permissions.RemoveTimed ${steam} ${group}`,
-          ),
-        );
-        expectSuccess(
-          String(result.reply),
-          grant
-            ? /^Successfully added player to timed group[.!]?$/i
-            : /^Successfully a?removed player from timed group[.!]?$/i,
-        );
-        result.group = group;
-        const groups = await recordGroups();
-        const membership = groups.get(group);
-        if (grant && (!groups.has(group) || membership?.active === false))
-          throw new Error(`Permissions 读回结果中未确认 ${group} 已生效。`);
-        if (!grant && groups.has(group))
-          throw new Error(`Permissions 读回结果中仍有 ${group}，请检查永久组和限时组。`);
-        result.expiresAt = grant
-          ? new Date(
-              Date.now() + (membership?.remainingSeconds ?? hours * 3600) * 1000,
-            ).toISOString()
-          : null;
-      } else if (task.kind === 'ban' || task.kind === 'unban') {
-        const targets: Record<string, Json> = {
-          devices: { status: 'succeeded', message: '后台设备规则已更新，仅覆盖绑定的联机客户端' },
-        };
-        result.targets = targets;
-        const ips = Array.isArray(task.payload.ips)
-          ? task.payload.ips.filter((ip): ip is string => typeof ip === 'string')
-          : [];
-        let errors = false;
-        for (const ip of ips) {
-          try {
-            await checkpoint();
-            await this.firewall(task, ip);
-            targets[ip] = { status: 'succeeded' };
-          } catch (error) {
-            targets[ip] = {
-              status: 'failed',
-              message: error instanceof Error ? error.message : '防火墙操作失败',
-            };
-            errors = true;
-          }
-        }
-        await checkpoint();
-        const reply = await ask(`${task.kind === 'ban' ? 'BanPlayer' : 'UnBanPlayer'} ${steam}`);
-        result.reply = reply.slice(0, 2000);
-        expectSuccess(reply, /success|banned|unbanned|ban.*removed|already.*ban/i);
-        targets.steam = { status: 'succeeded' };
-        if (task.kind === 'ban') await ask(`KickPlayer ${steam}`).catch(() => undefined);
-        if (errors) throw new Error('部分 IP 规则未应用，请查看逐项结果并核实。');
-      }
+            profile.wallet,
+            (id) => readWalletPermissions(this.config.root, profile.permissions, id),
+            result,
+            checkpoint,
+          );
+        });
+      } else await this.runMapTask(task, result, checkpoint);
       const outcome: Outcome = { status: 'succeeded', result, error: null };
       await this.remember(task.id, outcome);
       await atomicJson(path, { status: 'finished', outcome });
@@ -394,6 +152,297 @@ export class ManagementRuntime {
       await this.remember(task.id, outcome);
       await atomicJson(path, { status: 'finished', outcome });
       return outcome;
+    }
+  }
+  private async settleWalletTask(
+    task: ManagementTask,
+    wallet: Wallet,
+    groupsFor: (steamId: string) => Promise<string[]>,
+    result: Record<string, Json>,
+    checkpoint: () => Promise<void>,
+  ) {
+    const steam = task.steamId;
+    if (!steam || !steamId64.test(steam)) throw new Rejected('玩家 SteamID64 无效。');
+    if (task.kind === 'sync') {
+      result.balance = await readArkShopBalance(wallet, steam);
+      result.balanceSampledAt = new Date().toISOString();
+      const groups = await groupsFor(steam).catch(() => undefined);
+      if (groups) result.groups = groups;
+      return;
+    }
+    const activity =
+      task.payload.coinActivity === undefined
+        ? undefined
+        : coinActivitySchema.safeParse(task.payload.coinActivity);
+    if (activity && !activity.success) throw new Rejected('金币活动参数无效。');
+    let amount = Number(task.payload.amount);
+    if (!activity && task.payload.shopRewardMultiplier !== undefined) {
+      const multiplier = task.payload.shopRewardMultiplier;
+      if (typeof multiplier !== 'number' || multiplier <= 0 || multiplier > 1_000_000)
+        throw new Rejected('打卡金币倍率无效。');
+      const config = task.payload.timedPointsReward
+        ? { General: { TimedPointsReward: task.payload.timedPointsReward } }
+        : wallet.config;
+      result.shopRewardPoints = arkShopTimedPoints(config, await groupsFor(steam));
+      amount = Math.min(maxCoinChange, Math.floor(result.shopRewardPoints * multiplier));
+      if (!amount) throw new Rejected('当前权限组的打卡奖励为 0 金币。');
+    }
+    await checkpoint();
+    Object.assign(
+      result,
+      await settleArkShopCoins(
+        wallet,
+        task.id,
+        steam,
+        activity?.data ?? { kind: 'adjust', amount },
+      ),
+    );
+    result.balanceSampledAt = new Date().toISOString();
+  }
+
+  private async runMapTask(
+    task: AgentManagementTask,
+    result: Record<string, Json>,
+    checkpoint: () => Promise<void>,
+  ) {
+    const instance = task.instance;
+    const ask = (command: string) => this.send(instance, command);
+    const steam = task.steamId;
+    const recordBalance = async () => {
+      const balance = parsePoints(await ask(`GetPlayerPoints ${steam}`));
+      result.balance = balance;
+      result.balanceSampledAt = new Date().toISOString();
+      return balance;
+    };
+    const changePoints = async (before: number, amount: number) => {
+      await checkpoint();
+      result.reply = pluginReply(await ask(`ChangePoints ${steam} ${amount}`));
+      expectSuccess(String(result.reply), /^Successfully set points[.!]?$/i);
+      result.amount = amount;
+      const balance = await recordBalance();
+      if (balance === before)
+        throw new Error(`ArkShop 回执为成功，读回余额仍为 ${before} 金币，请核实游戏内余额。`);
+      return balance;
+    };
+    const recordGroups = async () => {
+      const reply = await ask(`Permissions.PlayerGroups ${steam}`);
+      result.groupsReply = pluginReply(reply).slice(0, 2000);
+      const groups = parsePlayerPermissions(reply);
+      result.groups = activePermissionGroups(groups);
+      return groups;
+    };
+    if (
+      ['sync', 'coins', 'vip-grant', 'vip-revoke', 'logout', 'wallet-notify'].includes(task.kind) &&
+      (!steam || !steamId64.test(steam))
+    )
+      throw new Rejected('玩家 SteamID64 无效。');
+    if (task.kind === 'wallet-bind') {
+      result.wallet = await inspectArkShopWallet(
+        await readArkShopWallet(this.config.root, this.config.hostId, task),
+      );
+    } else if (task.kind === 'wallet-notify') {
+      await this.notifyWallet(task, result);
+    } else if (isArkShopDatabaseTask(task)) {
+      await withWalletConnection(this.config.root, async () => {
+        const wallet = await readArkShopWallet(this.config.root, this.config.hostId, task);
+        await this.settleWalletTask(
+          task,
+          wallet,
+          (id) => readArkShopPermissions(this.config.root, instance.id, id),
+          result,
+          checkpoint,
+        );
+      });
+    } else if (task.kind === 'shop-read')
+      Object.assign(result, await readShop(this.config.root, instance.id, this.config.hostId));
+    else if (task.kind === 'shop-publish') {
+      // Hash validation happens before any write. A crash after the checkpoint is uncertain.
+      const current = await readShop(this.config.root, instance.id, this.config.hostId);
+      if (current.shopHash !== task.payload.expectedHash)
+        throw new Rejected('主机商店配置已改变，请先重新读取。');
+      const uiKey = arkShopUiKeySchema.safeParse(task.payload.uiKey);
+      const expectedUiHash = task.payload.expectedUiHash;
+      if (
+        task.payload.uiKey !== undefined &&
+        (!uiKey.success ||
+          !current.shopUi.installed ||
+          current.shopUi.error ||
+          current.shopUi.hash !== expectedUiHash)
+      )
+        throw new Rejected('ArkShopUI 配置已改变或不可用，请重新预检热键。');
+      const hotkey =
+        uiKey.success && (typeof expectedUiHash === 'string' || expectedUiHash === null)
+          ? { key: uiKey.data, expectedHash: expectedUiHash }
+          : undefined;
+      await checkpoint();
+      Object.assign(
+        result,
+        await publishShop(
+          this.config.root,
+          instance.id,
+          task.id,
+          task.payload.config as Record<string, Json>,
+          String(task.payload.expectedHash),
+          this.config.hostId,
+          hotkey,
+        ),
+      );
+      result.filePublished = true;
+      if (instance.status === 'running') {
+        result.reloadReply = await ask('ArkShop.Reload');
+        expectSuccess(String(result.reloadReply), /success|reload(ed)?/i);
+        result.reloaded = true;
+      } else result.reloaded = false;
+    } else if (task.kind === 'sync') {
+      const reads = await Promise.allSettled([recordBalance(), recordGroups()]);
+      const errors = reads.flatMap((read) =>
+        read.status === 'rejected'
+          ? [String(read.reason instanceof Error ? read.reason.message : read.reason)]
+          : [],
+      );
+      if (errors.length) throw new Error(errors.join('；'));
+    } else if (task.kind === 'logout') {
+      const deadline = Date.parse(task.createdAt) + QQ_PLAYER_LOGOUT_TTL_MS;
+      if (!Number.isFinite(deadline) || Date.now() >= deadline)
+        throw new Rejected('下线请求已过期。');
+      if (instance.status !== 'running' || instance.startedAt !== task.payload.serverStartedAt)
+        throw new Rejected('地图已重启或停止，下线请求已结束。');
+      await checkpoint();
+      if (Date.now() >= deadline) throw new Rejected('下线请求已过期。');
+      await ask(`KickPlayer ${steam}`);
+      const players = pluginReply(await ask('ListPlayers'));
+      if (!players || parsePlayerList(players).some((player) => player.steamId === steam))
+        throw new Error('无法确认玩家已断开，请查看游戏服状态。');
+      result.disconnected = true;
+    } else if (task.kind === 'coins') {
+      const parsed = task.payload.coinActivity
+        ? coinActivitySchema.safeParse(task.payload.coinActivity)
+        : undefined;
+      if (parsed && !parsed.success) throw new Rejected('金币活动参数无效。');
+      const activity = parsed?.data;
+      if (activity && 'target' in activity) {
+        await checkpoint();
+        const settlement = await settleArkShopCoinTransfer(
+          this.config.root,
+          this.config.hostId,
+          task,
+          activity,
+        ).catch(async (error: unknown) => {
+          if (!(error instanceof ArkShopAccountError)) throw error;
+          const balance =
+            error.steamId === steam
+              ? await this.send(instance, 'GetPlayerPoints ' + error.steamId, 2000)
+                  .then(parsePoints)
+                  .catch(() => null)
+              : null;
+          const rcon = balance === null ? '' : '当前地图 RCON 返回余额 ' + balance + ' 金币。';
+          throw new CoinActivityRejected(
+            '「' + instance.name + '」' + error.message + '。' + rcon + '本次未扣款。',
+          );
+        });
+        Object.assign(result, settlement, { balanceSampledAt: new Date().toISOString() });
+      } else {
+        if (task.payload.coinDatabase)
+          await readArkShopCoinConfiguration(this.config.root, this.config.hostId, task);
+        let amount = Number(task.payload.amount);
+        const multiplier = task.payload.shopRewardMultiplier;
+        if (!activity && multiplier !== undefined) {
+          if (
+            typeof multiplier !== 'number' ||
+            !Number.isFinite(multiplier) ||
+            multiplier <= 0 ||
+            multiplier > 1_000_000
+          )
+            throw new Rejected('打卡金币倍率无效。');
+          const current = await readShop(this.config.root, instance.id, this.config.hostId);
+          const groups = activePermissionGroups(await recordGroups());
+          result.shopRewardPoints = arkShopTimedPoints(current.config, groups);
+          amount = Math.min(maxCoinChange, Math.floor(result.shopRewardPoints * multiplier));
+          if (!amount) throw new Rejected('当前权限组的打卡奖励为 0 金币。');
+        }
+        const before = parsePoints(await ask(`GetPlayerPoints ${steam}`));
+        result.before = before;
+        const settlement = settleCoinChange(activity ?? { kind: 'adjust', amount }, before);
+        const balance = settlement.amount ? await changePoints(before, settlement.amount) : before;
+        if (activity && balance !== settlement.balance)
+          throw new Error(
+            `预期余额为 ${settlement.balance} 金币，读回 ${balance} 金币，请核实游戏内余额。`,
+          );
+        Object.assign(result, settlement, {
+          balance,
+          balanceSampledAt: result.balanceSampledAt ?? new Date().toISOString(),
+        });
+      }
+    } else if (task.kind === 'vip-grant' || task.kind === 'vip-revoke') {
+      const group = String(task.payload.group);
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(group) || /admin|default|everyone/i.test(group))
+        throw new Rejected('VIP 权限组无效。');
+      const grant = task.kind === 'vip-grant';
+      const hours = Number(task.payload.hours);
+      if (grant) {
+        if (!Number.isSafeInteger(hours) || hours < 1 || hours * 3600 > 2147483647)
+          throw new Rejected('VIP 有效时长无效。');
+        // The shop lists group names. Permissions must also have an actual group.
+        // Creating an empty group is idempotent; extending a membership is not.
+        const reply = pluginReply(await ask(`Permissions.AddGroup ${group}`));
+        if (!/^Group already exists[.!]?$/i.test(reply)) {
+          expectSuccess(reply, /^Successfully added group[.!]?$/i);
+          result.groupCreated = true;
+        }
+      }
+      await checkpoint();
+      result.reply = pluginReply(
+        await ask(
+          grant
+            ? `Permissions.AddTimed ${steam} ${group} ${hours} 0`
+            : `Permissions.RemoveTimed ${steam} ${group}`,
+        ),
+      );
+      expectSuccess(
+        String(result.reply),
+        grant
+          ? /^Successfully added player to timed group[.!]?$/i
+          : /^Successfully a?removed player from timed group[.!]?$/i,
+      );
+      result.group = group;
+      const groups = await recordGroups();
+      const membership = groups.get(group);
+      if (grant && (!groups.has(group) || membership?.active === false))
+        throw new Error(`Permissions 读回结果中未确认 ${group} 已生效。`);
+      if (!grant && groups.has(group))
+        throw new Error(`Permissions 读回结果中仍有 ${group}，请检查永久组和限时组。`);
+      result.expiresAt = grant
+        ? new Date(Date.now() + (membership?.remainingSeconds ?? hours * 3600) * 1000).toISOString()
+        : null;
+    } else if (task.kind === 'ban' || task.kind === 'unban') {
+      const targets: Record<string, Json> = {
+        devices: { status: 'succeeded', message: '后台设备规则已更新，仅覆盖绑定的联机客户端' },
+      };
+      result.targets = targets;
+      const ips = Array.isArray(task.payload.ips)
+        ? task.payload.ips.filter((ip): ip is string => typeof ip === 'string')
+        : [];
+      let errors = false;
+      for (const ip of ips) {
+        try {
+          await checkpoint();
+          await this.firewall(task, ip);
+          targets[ip] = { status: 'succeeded' };
+        } catch (error) {
+          targets[ip] = {
+            status: 'failed',
+            message: error instanceof Error ? error.message : '防火墙操作失败',
+          };
+          errors = true;
+        }
+      }
+      await checkpoint();
+      const reply = await ask(`${task.kind === 'ban' ? 'BanPlayer' : 'UnBanPlayer'} ${steam}`);
+      result.reply = reply.slice(0, 2000);
+      expectSuccess(reply, /success|banned|unbanned|ban.*removed|already.*ban/i);
+      targets.steam = { status: 'succeeded' };
+      if (task.kind === 'ban') await ask(`KickPlayer ${steam}`).catch(() => undefined);
+      if (errors) throw new Error('部分 IP 规则未应用，请查看逐项结果并核实。');
     }
   }
   private async firewall(task: AgentManagementTask, address: string) {
@@ -433,7 +482,13 @@ export class ManagementRuntime {
       result.textQueued = true;
     }
     if (!task.payload.refresh) return;
-    await readArkShopWallet(this.config.root, this.config.hostId, task);
+    const signature = await walletSignatureForMap(
+      this.config.root,
+      this.config.hostId,
+      task.instance,
+    );
+    if (signature !== task.payload.walletSignature)
+      throw new Rejected('此地图的 ArkShop 配置指向了其他账本。');
     const response = await this.send(
       task.instance,
       'ArkControl.RefreshWallet ' + task.steamId,
@@ -473,7 +528,7 @@ export class ManagementRuntime {
     this.busy = true;
     try {
       await this.flushOutcomes();
-      for (const task of await this.client.request<AgentManagementTask[]>('/management/poll')) {
+      for (const task of await this.client.request<AgentManagementJob[]>('/management/poll')) {
         const databaseTask = isArkShopDatabaseTask(task);
         if (!databaseTask && this.activeMaps.has(task.instanceId)) continue;
         if (!databaseTask) this.activeMaps.add(task.instanceId);
@@ -552,11 +607,12 @@ export class ManagementRuntime {
     const selected = [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, 24);
     this.balanceCursor = start + selected.length;
     for (const sample of new Set(selected.map((entry) => entry.sample))) {
-      const wallet = await readArkShopWallet(this.config.root, this.config.hostId, {
-        instanceId: sample.instanceId,
-        payload: {},
-      }).catch(() => undefined);
-      sample.walletSignature = wallet?.descriptor.signature;
+      const instance = maps.get(sample.instanceId)!;
+      sample.walletSignature = await walletSignatureForMap(
+        this.config.root,
+        this.config.hostId,
+        instance,
+      ).catch(() => undefined);
     }
     for (let offset = 0; offset < selected.length; offset += 4) {
       await Promise.allSettled(

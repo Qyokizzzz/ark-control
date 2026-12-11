@@ -18,6 +18,7 @@ import { atomicJson, inside, readJson } from '@/files';
 import { rcon } from '@/rcon';
 import { redactText } from '@/privacy';
 import { checkIndependentShop } from '@/management';
+import { removeMapWithWallets } from '@/management/arkshop-ledgers';
 import { createBackup, restoreBackup } from '@/backups';
 import { delay, forceStop, pidInUse, processMatches, processMetrics } from '@/runtime/processes';
 import { exists, installServer, serverExecutable } from '@/runtime/install';
@@ -622,11 +623,13 @@ export class GameRuntime {
             command.id,
           );
           signal.throwIfAborted();
-          this.statuses.set(instance.id, 'deleting');
-          output('地图已关闭，正在回收存档，已下载的服务端文件将保留在文件库。');
-          const result = this.files
-            ? await this.files.removeMap(instance, command.id)
-            : await removeManagedInstance(root, instance.id, command.id);
+          const result = await removeMapWithWallets(root, this.config.hostId, instance.id, () => {
+            this.statuses.set(instance.id, 'deleting');
+            output('地图已关闭，正在回收存档，已下载的服务端文件将保留在文件库。');
+            return this.files
+              ? this.files.removeMap(instance, command.id)
+              : removeManagedInstance(root, instance.id, command.id);
+          });
           output('已下载文件已保留，正在更新文件索引。');
           delete this.state[instance.id];
           this.statuses.delete(instance.id);

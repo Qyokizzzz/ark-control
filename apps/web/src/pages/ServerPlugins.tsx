@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
   Alert,
@@ -7,12 +7,9 @@ import {
   Checkbox,
   Chip,
   Divider,
-  FormControl,
   FormControlLabel,
-  InputLabel,
   LinearProgress,
   MenuItem,
-  Select,
   Stack,
   TextField,
   Typography,
@@ -51,6 +48,7 @@ import {
   formatDate,
 } from '@/components';
 import { useWorkspaceSelection } from '@/store/workspace-selection';
+import { PluginBatchUninstallDialog, PluginUninstallDialog } from './ServerPluginUninstall';
 
 const branches: Record<GameBranch, string> = {
   public: '公开分支 · 361',
@@ -333,105 +331,6 @@ function PluginUploadDialog({
   );
 }
 
-function PluginUninstallDialog({
-  map,
-  name,
-  onClose,
-  onSubmitted,
-}: {
-  map: PluginMap;
-  name: (id: PluginKey) => string;
-  onClose: () => void;
-  onSubmitted: () => Promise<void>;
-}) {
-  const { t } = useTranslation();
-  const labelId = useId();
-  const [selection, setSelection] = useState<PluginKey[]>([]);
-  const attempt = useRef({ key: '', fingerprint: '' });
-  const installed = [...new Set(map.report?.installed)];
-  const selected = installed.filter((id) => selection.includes(id));
-  const dependencies = map.report?.dependencies;
-  const affected = new Set(selected.flatMap((id) => pluginDependents(id, installed, dependencies)));
-  const remaining = installed.filter((id) => !selected.includes(id));
-  const warned = remaining.filter((id) => affected.has(id));
-  const unknown =
-    selected.length > 0 && remaining.some((id) => id !== 'arkapi' && !dependencies?.[id]);
-
-  return (
-    <FormDialog
-      title="卸载地图插件"
-      description={t('只卸载「{{map}}」上的插件，原文件和配置会备份在游戏主机。', {
-        map: map.name,
-      })}
-      initial={{}}
-      fields={[{ key: 'plugins', label: '插件' }]}
-      renderField={(_field, _values, _change, sending) => (
-        <Stack spacing={1.5}>
-          <FormControl fullWidth disabled={sending}>
-            <InputLabel id={labelId}>{t('插件')}</InputLabel>
-            <Select
-              multiple
-              labelId={labelId}
-              label={t('插件')}
-              value={selected}
-              onChange={(event) => {
-                const value = event.target.value;
-                setSelection(
-                  typeof value === 'string'
-                    ? installed.filter((id) => value.split(',').includes(id))
-                    : value,
-                );
-              }}
-              renderValue={(values) => values.map(name).join('、')}
-              MenuProps={{ slotProps: { paper: { sx: { maxHeight: 320 } } } }}
-            >
-              {installed.map((id) => (
-                <MenuItem key={id} value={id}>
-                  <Checkbox
-                    size="small"
-                    checked={selected.includes(id)}
-                    tabIndex={-1}
-                    aria-hidden
-                  />
-                  {name(id)}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          {warned.length > 0 && (
-            <Alert severity="warning">
-              {t('卸载后，以下插件可能无法加载或使用：{{plugins}}', {
-                plugins: warned.map(name).join('、'),
-              })}
-            </Alert>
-          )}
-          {unknown && (
-            <Alert severity="warning">
-              {t('部分插件的依赖清单不可用，请在卸载后核对加载状态。')}
-            </Alert>
-          )}
-        </Stack>
-      )}
-      submitLabel="卸载插件"
-      submitDisabled={!!map.blocked || !map.pluginManagementSupported || !selected.length}
-      onClose={onClose}
-      onSubmit={async () => {
-        const pluginIds = [...selected].sort();
-        const fingerprint = JSON.stringify(pluginIds);
-        if (attempt.current.fingerprint !== fingerprint)
-          attempt.current = { fingerprint, key: createOperationId() };
-        await request('/server-plugins/uninstall', 'POST', {
-          scopeId: map.scopeId,
-          mapId: map.id,
-          pluginIds,
-          idempotencyKey: attempt.current.key,
-        });
-        await onSubmitted();
-      }}
-    />
-  );
-}
-
 function PluginInstallation({
   data,
   scope,
@@ -447,6 +346,9 @@ function PluginInstallation({
   const [showUpload, setShowUpload] = useState(false);
   const [deleting, setDeleting] = useState<PackageEntry>();
   const [uninstalling, setUninstalling] = useState<string>();
+  const [batchDialog, setBatchDialog] = useState<{ id?: string }>();
+  const [params, setParams] = useSearchParams();
+  const lastBatch = params.get('uninstallBatch');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -595,6 +497,26 @@ function PluginInstallation({
           }}
         />
       )}
+      {batchDialog && (
+        <PluginBatchUninstallDialog
+          maps={data.maps}
+          scope={scope}
+          initialId={batchDialog.id}
+          name={nameInBranch}
+          onClose={() => setBatchDialog(undefined)}
+          onSubmitted={async (id) => {
+            setParams(
+              (current) => {
+                const next = new URLSearchParams(current);
+                next.set('uninstallBatch', id);
+                return next;
+              },
+              { replace: true },
+            );
+            await refresh();
+          }}
+        />
+      )}
       {uninstallMap && (
         <PluginUninstallDialog
           key={uninstallMap.id}
@@ -729,6 +651,24 @@ function PluginInstallation({
             gap={1}
           >
             <Typography variant="h4">{t('目标地图')}</Typography>
+            <Stack direction="row" gap={1} flexWrap="wrap">
+              {lastBatch && (
+                <Button size="small" onClick={() => setBatchDialog({ id: lastBatch })}>
+                  {t('卸载结果')}
+                </Button>
+              )}
+              {data.maps.some((map) => !!map.uninstall?.installed?.length) && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="error"
+                  disabled={busy}
+                  onClick={() => setBatchDialog({})}
+                >
+                  {t('批量卸载')}
+                </Button>
+              )}
+            </Stack>
             {maps.length > 0 && (
               <FormControlLabel
                 sx={{ m: 0 }}

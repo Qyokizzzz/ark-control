@@ -6,9 +6,11 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import type { AgentManagementTask, ArkShopWallet, CoinActivity } from '@ark-control/common';
 import { AgentClient } from '@/client';
+import { recycleSharedInstance } from '@/runtime/cleanup';
 import { settleArkShopCoinTransfer } from './arkshop-coins';
 import { ManagementRuntime } from './index';
 import { pluginDirectory } from './shop';
+import { removeMapWithWallets } from './arkshop-ledgers';
 
 const steamId = '76561198000000001';
 const target = '76561198000000002';
@@ -33,7 +35,7 @@ async function withArkShop(
     const task = { id: randomUUID(), instanceId, steamId, payload: {} } as AgentManagementTask;
     await run(root, sqlite, task);
   } finally {
-    sqlite?.close();
+    if (sqlite?.isOpen) sqlite.close();
     await rm(resolved, { recursive: true, force: true });
   }
 }
@@ -241,6 +243,76 @@ it('binds a stopped map and settles adjustments and VIP check-in from its databa
         { Points: '50000' },
       ]);
       expect(send).not.toHaveBeenCalled();
+    },
+  );
+});
+
+it('keeps the same SQLite balance through removal of the map configuration and files', async () => {
+  await withArkShop(
+    'CREATE TABLE Players (SteamId INTEGER PRIMARY KEY, Points INTEGER)',
+    async (root, sql, mapTask) => {
+      const insert = sql.prepare('INSERT INTO Players VALUES (?, ?)');
+      insert.setReadBigInts(true);
+      insert.run(BigInt(steamId), 90_000);
+      const config = { root, apiUrl: 'http://127.0.0.1:3000', hostId: 'host', token: 'test' };
+      const rcon = vi.fn(async () => {
+        throw new Error('Unexpected RCON');
+      });
+      const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), rcon);
+      const base = {
+        ...mapTask,
+        instance: undefined,
+        instanceId: '',
+        scopeId: 'cluster:test',
+        walletOnly: true as const,
+      };
+      const imported = await runtime.runTask({
+        ...base,
+        kind: 'wallet-bind',
+        steamId: null,
+        payload: { groupWallet: true, mapIds: [mapTask.instanceId] },
+      });
+      expect(imported).toMatchObject({ status: 'succeeded' });
+      const signature = (imported.result.wallet as ArkShopWallet).signature;
+      const adjust = (amount: number, id = randomUUID()) =>
+        runtime.runTask({
+          ...base,
+          id,
+          kind: 'coins',
+          payload: { groupWallet: true, walletSignature: signature, amount },
+        });
+      const committed = randomUUID();
+      expect(await adjust(200, committed)).toMatchObject({
+        status: 'succeeded',
+        result: { balance: 90_200 },
+      });
+
+      await expect(
+        removeMapWithWallets(root, config.hostId, mapTask.instanceId, async () => {
+          throw new Error('Map files are in use.');
+        }),
+      ).rejects.toThrow('Map files are in use.');
+      expect(await adjust(100)).toMatchObject({ status: 'succeeded', result: { balance: 90_300 } });
+      expect(sql.prepare('SELECT Points FROM Players').get()).toEqual({ Points: 90_300 });
+      sql.close();
+      await removeMapWithWallets(root, config.hostId, mapTask.instanceId, () =>
+        recycleSharedInstance(root, mapTask.instanceId, randomUUID()),
+      );
+
+      expect(await adjust(200, committed)).toMatchObject({
+        status: 'succeeded',
+        result: { balance: 90_200 },
+      });
+      expect(await adjust(700)).toMatchObject({ status: 'succeeded', result: { balance: 91_000 } });
+      expect(
+        await runtime.runTask({
+          ...base,
+          id: randomUUID(),
+          kind: 'sync',
+          payload: { groupWallet: true, walletSignature: signature },
+        }),
+      ).toMatchObject({ status: 'succeeded', result: { balance: 91_000 } });
+      expect(rcon).not.toHaveBeenCalled();
     },
   );
 });

@@ -655,6 +655,9 @@ export interface EconomyLink {
 export interface AgentManagementTask extends ManagementTask {
   instance: AgentInstance;
 }
+export type AgentManagementJob =
+  AgentManagementTask | (ManagementTask & { walletOnly: true; instance?: never });
+
 export interface BranchRollout {
   id: string;
   scopeId: string;

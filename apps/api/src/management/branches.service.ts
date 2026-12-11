@@ -158,6 +158,7 @@ export class BranchUpdatesService implements OnModuleInit, OnModuleDestroy {
   private async tickWorkspace() {
     // Expiry queues unban tasks. Ordinary clients are released immediately; offline maps stay pending.
     await this.management.recoverLeases();
+    await this.management.initializeGroupWallets();
     await this.management.expireBans().catch(() => undefined);
     await this.db.transaction(async (connection) => {
       const instances = await this.db.list('instances', connection);

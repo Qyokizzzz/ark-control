@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import { ARKSHOP_WALLET_FEATURE, emptyPlayer, playerKey } from '@ark-control/common';
+import {
+  ARKSHOP_GROUP_WALLET_FEATURE,
+  ARKSHOP_WALLET_FEATURE,
+  emptyPlayer,
+  playerKey,
+} from '@ark-control/common';
 import type { ArkShopWallet, Instance, ManagementTask } from '@ark-control/common';
 
 vi.mock('@/infrastructure', () => ({
@@ -25,6 +30,7 @@ vi.mock('./dino-grants', () => ({ DinoGrantsService: class {} }));
 vi.mock('@/workspaces/access', () => ({
   allowed: () => true,
   gameTarget: () => ({}),
+  groupWalletTarget: () => ({}),
   requireGameAccess: vi.fn(),
 }));
 vi.mock('@/workspaces/context', () => ({ workspaceContext: { getStore: () => undefined } }));
@@ -34,7 +40,7 @@ import { ManagementService } from './management.service';
 const scopeId = 'cluster:Test';
 const steam = '76561198000000001';
 const other = '76561198000000002';
-const sessionFeatures = [ARKSHOP_WALLET_FEATURE, 'management-v1'];
+const sessionFeatures = [ARKSHOP_GROUP_WALLET_FEATURE, ARKSHOP_WALLET_FEATURE, 'management-v1'];
 const descriptor: ArkShopWallet = {
   table: 'ArkShopPlayers',
   database: 'arkshop_test',
@@ -60,6 +66,9 @@ async function setup() {
     },
     listBy: async (kind: string, field: keyof ManagementTask, value: string) =>
       ((await list(kind)) as ManagementTask[]).filter((row) => row[field] === value),
+    remove: async (kind: string, id: string) => {
+      kinds.get(kind)?.delete(id);
+    },
     inStates: async (kind: string, states: string[]) =>
       ((await list(kind)) as ManagementTask[]).filter((task) => states.includes(task.status)),
     transaction: <T>(run: (connection: unknown) => Promise<T>) => run({}),
@@ -72,6 +81,12 @@ async function setup() {
         name,
         status: 'stopped',
         clusterId: 'Test',
+        plugins: {
+          checkedAt: new Date().toISOString(),
+          installed: ['arkshop'],
+          loaded: null,
+          pid: null,
+        },
       }) as Instance,
   );
   for (const map of maps) {
@@ -92,15 +107,15 @@ async function setup() {
   );
   const source = maps[0]!;
   const bind = async (wallet: ArkShopWallet) => {
-    const [task] = await service.bindWallet({
-      scopeId,
-      instanceId: source.id,
-      idempotencyKey: randomUUID(),
-    });
+    await service.bindWallet(scopeId);
     expect(await service.poll(source.hostId)).toEqual([]);
-    expect(await service.poll(source.hostId, sessionFeatures)).toMatchObject([
-      { id: task!.id, instance: { id: source.id, status: 'stopped', rconPassword: '' } },
-    ]);
+    const [task] = await service.poll(source.hostId, sessionFeatures);
+    expect(task).toMatchObject({
+      kind: 'wallet-bind',
+      walletOnly: true,
+      instanceId: '',
+      payload: { mapIds: [source.id] },
+    });
     return service.acknowledge(source.hostId, task!.id, {
       status: 'succeeded',
       result: { wallet },
@@ -117,7 +132,8 @@ it('leases coin work on the shared table when all maps are stopped and there are
   expect(await bind(descriptor)).toMatchObject({ status: 'succeeded' });
   expect(await db.get('arkshop-wallets', scopeId)).toMatchObject({
     ...descriptor,
-    instanceId: source.id,
+    hostId: source.hostId,
+    groupWallet: true,
   });
   const [task] = await service.enqueue({
     scopeId,
@@ -132,6 +148,41 @@ it('leases coin work on the shared table when all maps are stopped and there are
   ]);
   expect(db.get.mock.calls.some(([kind]) => kind === 'economy-links')).toBe(false);
   expect(db.list.mock.calls.some(([kind]) => kind === 'economy-links')).toBe(false);
+});
+
+it('continues to lease and settle by SteamID after every map in the group is removed', async () => {
+  const { db, service, source, maps } = await setup();
+  await service.initializeGroupWallets();
+  const [migration] = await service.poll(source.hostId, sessionFeatures);
+  expect(migration).toMatchObject({ walletOnly: true, kind: 'wallet-bind', instanceId: '' });
+  await service.acknowledge(source.hostId, migration!.id, {
+    status: 'succeeded',
+    result: { wallet: descriptor },
+  });
+  for (const { id } of maps) await db.remove('instances', id);
+  const [queued] = await service.enqueue({
+    scopeId,
+    steamId: steam,
+    kind: 'coins',
+    amount: 100,
+    idempotencyKey: randomUUID(),
+    reason: '试结算',
+  });
+  const [task] = await service.poll(source.hostId, sessionFeatures);
+  expect(task).toMatchObject({ id: queued!.id, walletOnly: true, instanceId: '' });
+  expect(task?.instance).toBeUndefined();
+  await service.acknowledge(source.hostId, task!.id, {
+    status: 'succeeded',
+    result: { amount: 100, balance: 1000 },
+  });
+  expect(await db.get('managed-players', playerKey(scopeId, steam))).toMatchObject({
+    balance: 1000,
+  });
+  expect(
+    ((await db.list('management-tasks')) as ManagementTask[]).some(
+      ({ kind }) => kind === 'wallet-notify',
+    ),
+  ).toBe(false);
 });
 
 it('acknowledges a transfer once and refreshes a recipient who changed maps after settlement', async () => {
@@ -161,7 +212,7 @@ it('acknowledges a transfer once and refreshes a recipient who changed maps afte
     idempotencyKey: randomUUID(),
     reason: '转账',
   });
-  expect(task).toMatchObject({ instanceId: source.id, payload: { replyInstanceId: current.id } });
+  expect(task).toMatchObject({ instanceId: '', payload: { replyInstanceId: current.id } });
   await service.poll(source.hostId, sessionFeatures);
   const receipt = {
     status: 'succeeded' as const,

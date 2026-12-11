@@ -48,6 +48,7 @@ import type {
   GuardLogEntry,
 } from '@ark-control/common';
 import { config } from '@/infrastructure/config';
+import type { UninstallBatchRecord } from '@/server-plugins/uninstall';
 import { BusinessError } from '@/infrastructure/errors';
 import { ensureResourceSchema } from '@/infrastructure/schema';
 import { runInWorkspace, workspaceContext } from '@/workspaces/context';
@@ -167,7 +168,12 @@ export interface RecordMap {
   'branch-rollouts': BranchRollout;
   'management-requests': { id: string; fingerprint: string; taskIds: string[] };
   'plugin-packages': PluginPackage;
-  'plugin-requests': { id: string; fingerprint: string; commandIds: string[] };
+  'plugin-requests': {
+    id: string;
+    fingerprint: string;
+    commandIds: string[];
+    uninstall?: UninstallBatchRecord;
+  };
   'server-files': ServerFiles;
   'file-tasks': FileTask;
   'map-start-jobs': import('@ark-control/common').MapStartJob;

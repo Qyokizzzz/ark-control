@@ -17,7 +17,6 @@ import { useTranslation } from 'react-i18next';
 import {
   activeManagement,
   arkShopUiKeys,
-  createOperationId,
   arkShopUiKeySchema,
   instanceTarget,
   publicShopConfig,
@@ -55,7 +54,7 @@ export default function Shop() {
     ? { kind: 'cluster' as const, clusterId: scopeId.slice(8) }
     : instance
       ? instanceTarget(instance)
-      : { kind: 'map' as const, instanceId: scopeId.slice(9) };
+      : { kind: 'map' as const, instanceId: scopeId.slice(9), hostId: data?.arkShopWallet?.hostId };
   const canEdit = !!scopeId && can('shop.write', target);
   const canReadOrders =
     !!scopeId && (can('commerce.read', target) || can('commerce.write', target));
@@ -199,24 +198,24 @@ type Edit = { category: string; id: string; value: Record<string, Json> } | 'new
 function ArkShopWalletSettings({ canEdit }: { canEdit: boolean }) {
   const { t } = useTranslation();
   const { data, scopeId, load } = useManagementStore();
-  const instances = useWorkspaceStore((state) => state.data?.instances);
-  const [dialogId, setDialogId] = useState<string | null>(null);
-  const wallet = data?.arkShopWallet;
-  const mapIds = data?.scopes.find(({ id }) => id === scopeId)?.instanceIds;
-  const options = (instances ?? [])
-    .filter((map) => mapIds?.includes(map.id))
-    .map((map) => ({ value: map.id, label: map.name }));
-  const source = options.find(({ value }) => value === wallet?.instanceId);
+  const hosts = useWorkspaceStore((state) => state.data?.hosts);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const saved = data?.arkShopWallet;
+  const wallet = saved?.groupWallet ? saved : null;
   const latest = data?.tasks.find((task) => task.kind === 'wallet-bind');
-  const binding = !!latest && activeManagement(latest);
-  const close = useCallback(() => setDialogId(null), []);
-  const submit = async ({ instanceId }: FormValues) => {
-    await request('/management/shop/wallet', 'POST', {
-      scopeId,
-      instanceId,
-      idempotencyKey: dialogId,
-    });
-    await load();
+  const pending = !!latest && activeManagement(latest);
+  const connect = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await request('/management/shop/wallet', 'POST', { scopeId });
+      await load();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t('无法保存账本连接。'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -234,39 +233,28 @@ function ArkShopWalletSettings({ canEdit }: { canEdit: boolean }) {
               ? [
                   wallet.engine === 'mysql' ? 'MySQL' : 'SQLite',
                   wallet.database + '.' + wallet.table,
-                  source?.label ?? t('来源地图已变更'),
+                  hosts?.find(({ id }) => id === wallet.hostId)?.name,
                   formatDate(wallet.checkedAt),
-                ].join(' · ')
-              : t('绑定 ArkShop 玩家表后，地图停服期间也可以结算金币。')}
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : t(
+                  pending
+                    ? '正在保存互通组账本连接…'
+                    : '主机助手会自动沿用互通组已有的 ArkShop 账本。',
+                )}
           </Typography>
         </Box>
-        {canEdit && (
-          <Button
-            variant="outlined"
-            disabled={!options.length || binding}
-            onClick={() => setDialogId(createOperationId())}
-          >
-            {t(binding ? '验证账本中…' : wallet ? '更换账本来源' : '绑定金币账本')}
+        {canEdit && !wallet && (
+          <Button variant="outlined" disabled={busy || pending} onClick={() => void connect()}>
+            {t(busy || pending ? '正在保存…' : '重新读取连接')}
           </Button>
         )}
       </Stack>
-      {latest?.error && !binding && (
+      {!pending && !wallet && (error || latest?.error) && (
         <Alert severity="error" sx={{ mt: 2 }}>
-          {latest.error}
+          {error ?? latest?.error}
         </Alert>
-      )}
-      {dialogId && (
-        <FormDialog
-          title="绑定金币账本"
-          description="主机助手会验证所选地图的 ArkShop 玩家表。多地图组使用同一张 MySQL 玩家表。验证时可以停止地图。"
-          fields={[
-            { key: 'instanceId', label: '账本来源地图', kind: 'select', required: true, options },
-          ]}
-          initial={{ instanceId: source?.value ?? (options.length === 1 ? options[0]!.value : '') }}
-          submitLabel="验证并绑定"
-          onSubmit={submit}
-          onClose={close}
-        />
       )}
     </Surface>
   );

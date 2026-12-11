@@ -5,6 +5,9 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   DINO_GRANT_PLUGIN,
   ARKSHOP_WALLET_FEATURE,
+  ARKSHOP_GROUP_WALLET_FEATURE,
+  isGroupWalletTask,
+  gameBranch,
   ARKSHOP_WALLET_NOTICE_TTL_MS,
   arkShopWalletSchema,
   isArkShopDatabaseTask,
@@ -32,7 +35,7 @@ import {
   CONNECT_GAME_IP,
 } from '@ark-control/common';
 import type {
-  AgentManagementTask,
+  AgentManagementJob,
   ArkShopWalletBinding,
   ArkShopUiKey,
   CoinActivity,
@@ -52,12 +55,13 @@ import type {
 import { BusinessError, Database, decryptSecret } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
 import { ControlService, activeCommand, nowIso } from '@/control';
-import { allowed, gameTarget, requireGameAccess } from '@/workspaces/access';
+import { allowed, gameTarget, groupWalletTarget, requireGameAccess } from '@/workspaces/access';
 import { workspaceContext } from '@/workspaces/context';
 import { IndependentShopService } from './independent-shop.service';
 import { DinoGrantsService, dinoGrantView, materialGrantView } from './dino-grants';
 import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './arkshop-players';
 import { mergePlayerMapProfile } from './player-profiles';
+import { queueGroupWallet } from './group-wallet-discovery';
 
 export interface ManagementAction {
   scopeId: string;
@@ -161,7 +165,10 @@ export class ManagementService {
     const instances = (await this.db.list('instances', connection)).filter(
       (item) => playerScope(item) === scopeId,
     );
-    if (!instances.length)
+    if (
+      !instances.length &&
+      !(await this.db.get('arkshop-wallets', scopeId, connection))?.groupWallet
+    )
       throw new BusinessError('SCOPE_NOT_FOUND', '请选择有效的互通组或独立服。', 404);
     return instances;
   }
@@ -176,10 +183,22 @@ export class ManagementService {
   }
   async state(scopeId = '', query = '', page = 1, filter = 'all'): Promise<ManagementState> {
     const instances = await this.db.list('instances');
-    const targets = new Map(
+    const targets = new Map<string, ReturnType<typeof groupWalletTarget>>(
       instances.map((instance) => [playerScope(instance), gameTarget(instance)]),
     );
-    const scopes = playerScopes(instances).filter(({ id }) =>
+    const allScopes = playerScopes(instances);
+    const savedWallets = await this.db.list('arkshop-wallets');
+    for (const wallet of savedWallets) {
+      if (!wallet.groupWallet || targets.has(wallet.id)) continue;
+      targets.set(wallet.id, groupWalletTarget(wallet));
+      allScopes.push({
+        id: wallet.id,
+        name: wallet.scopeName ?? wallet.id.slice(wallet.id.indexOf(':') + 1),
+        branch: wallet.branch ?? 'public',
+        instanceIds: [],
+      });
+    }
+    const scopes = allScopes.filter(({ id }) =>
       gameActions.some((action) => allowed(action, targets.get(id))),
     );
     const scope = scopes.find(({ id }) => id === scopeId) ?? scopes[0];
@@ -196,7 +215,9 @@ export class ManagementService {
     const shopRead = !!target && (allowed('shop.read', target) || allowed('shop.write', target));
     const shopMode = commerce || shopRead ? await this.independent.mode(selected) : null;
     const arkShopWallet =
-      shopMode === 'arkshop' ? await this.db.get('arkshop-wallets', selected) : null;
+      shopMode === 'arkshop'
+        ? (savedWallets.find((wallet) => wallet.id === selected) ?? null)
+        : null;
     const shop = shopMode === 'arkshop' ? await this.db.get('shop-drafts', selected) : null;
     const links = (commerce || shopRead ? await this.db.list('economy-links') : []).filter((link) =>
       scope?.instanceIds.includes(link.id),
@@ -409,8 +430,10 @@ export class ManagementService {
     };
   }
   async ledger(scopeId: string, page: number, steamId: string, source: string, before: string) {
-    const instance = (await this.scope(scopeId))[0]!;
-    const target = gameTarget(instance);
+    const instance = (await this.scope(scopeId))[0];
+    const wallet = !instance ? await this.db.get('arkshop-wallets', scopeId) : null;
+    const target = instance ? gameTarget(instance) : wallet ? groupWalletTarget(wallet) : undefined;
+    if (!target) throw new BusinessError('SCOPE_NOT_FOUND', '此互通组的账本不可用。', 404);
     if (!allowed('commerce.write', target))
       await requireGameAccess(this.db, 'commerce.read', scopeId);
     return this.db.ledgerPage(
@@ -545,6 +568,8 @@ export class ManagementService {
           throw new BusinessError('COIN_TARGET_INVALID', '目标玩家尚未同步到此互通组。', 409);
       }
       if (independentMode && ledgerKinds.some((kind) => kind === input.kind)) {
+        if (!instances.length)
+          throw new BusinessError('SCOPE_NOT_FOUND', '请为独立商店添加一张地图。', 409);
         const task = await this.independent.playerAction(
           { ...input, coinActivity: activity },
           instances[0]!,
@@ -597,43 +622,24 @@ export class ManagementService {
       const payload: Record<string, Json> = { reason: input.reason };
       if (input.preflightRevision !== undefined)
         payload.preflightRevision = input.preflightRevision;
-      const existingBinding =
+      const savedBinding =
         input.kind === 'coins' || input.kind === 'sync'
           ? await this.db.get('arkshop-wallets', input.scopeId, connection)
           : null;
-      const bindingTask = input.kind === 'wallet-bind';
-      const databaseTask = bindingTask || !!existingBinding;
-      if (
-        bindingTask &&
-        tasks.some(
-          (task) =>
-            ['coins', 'sync', 'wallet-bind'].includes(task.kind) &&
-            (activeManagement(task) || (task.kind === 'coins' && task.status === 'uncertain')),
-        )
-      )
+      const existingBinding = savedBinding?.groupWallet ? savedBinding : null;
+      const databaseTask = !!existingBinding;
+      if (input.kind === 'coins' && !existingBinding) {
+        const queued = tasks.some((task) => task.kind === 'wallet-bind' && activeManagement(task));
         throw new BusinessError(
-          'ARKSHOP_WALLET_BUSY',
-          '请先处理待结算或结果未知的金币任务，再绑定账本。',
+          'ARKSHOP_WALLET_SETUP',
+          queued
+            ? '正在保存互通组的 ArkShop 账本连接，请稍后重试。'
+            : '暂未取得互通组的 ArkShop 账本连接。请更新并连接主机助手，在商店管理查看连接状态。',
           409,
         );
-      if (
-        (input.kind === 'coins' || (input.kind === 'sync' && existingBinding)) &&
-        tasks.some((task) => task.kind === 'wallet-bind' && activeManagement(task))
-      )
-        throw new BusinessError('ARKSHOP_WALLET_BUSY', 'ArkShop 账本正在验证，请稍后重试。', 409);
-      if (input.kind === 'coins' && !existingBinding)
-        throw new BusinessError(
-          'ARKSHOP_WALLET_REQUIRED',
-          '请先在商店管理绑定此互通组的 ArkShop 金币账本。',
-          409,
-        );
+      }
       if (existingBinding) {
-        if (existingBinding.engine === 'sqlite' && instances.length > 1)
-          throw new BusinessError(
-            'ARKSHOP_WALLET_SHARED_REQUIRED',
-            '多地图互通组请绑定共享的 ArkShop MySQL 玩家表。',
-            409,
-          );
+        payload.groupWallet = true;
         payload.walletSignature = existingBinding.signature;
       }
       if (input.kind === 'coins') {
@@ -646,6 +652,18 @@ export class ManagementService {
           if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 1000000)
             throw new BusinessError('AMOUNT_INVALID', '打卡金币倍率无效。');
           payload.shopRewardMultiplier = multiplier;
+          const draft = await this.db.get('shop-drafts', input.scopeId, connection);
+          if (draft?.publishedRevision) {
+            const published =
+              draft.revision === draft.publishedRevision
+                ? draft
+                : (await this.db.listBy('shop-history', 'scopeId', input.scopeId, connection)).find(
+                    (revision) => revision.revision === draft.publishedRevision,
+                  );
+            const general = published?.config.General as Record<string, Json> | undefined;
+            if (general?.TimedPointsReward !== undefined)
+              payload.timedPointsReward = general.TimedPointsReward;
+          }
         } else {
           const amount = coinAdjustmentAmountSchema.safeParse(input.amount);
           if (!amount.success)
@@ -705,19 +723,9 @@ export class ManagementService {
           payload.expiresAt = new Date(base + hours * 3600000).toISOString();
         }
       }
-      let targets = instances.filter((instance) =>
-        existingBinding
-          ? instance.id === existingBinding.instanceId && instance.hostId === existingBinding.hostId
-          : input.instanceId
-            ? instance.id === input.instanceId
-            : true,
+      let targets = instances.filter(
+        (instance) => !input.instanceId || instance.id === input.instanceId,
       );
-      if (databaseTask && targets.length !== 1)
-        throw new BusinessError(
-          'ARKSHOP_WALLET_SOURCE',
-          '请选择一张组内地图的 ArkShop 配置作为账本来源。',
-          409,
-        );
       if (!databaseTask && (logout || ledgerKinds.some((kind) => kind === input.kind))) {
         const running = targets.filter((instance) => instance.status === 'running');
         const presence =
@@ -733,7 +741,7 @@ export class ManagementService {
         );
         targets = preferred ? [preferred] : [];
       }
-      if (!targets.length)
+      if (!databaseTask && !targets.length)
         throw new BusinessError(
           'RUNNING_REQUIRED',
           '请选择组内运行中的地图；插件操作需要 RCON 就绪。',
@@ -837,8 +845,9 @@ export class ManagementService {
         );
       }
       const created: ManagementTask[] = [];
-      for (const instance of targets) {
-        const host = await this.db.get('hosts', instance.hostId, connection);
+      for (const instance of existingBinding ? [null] : targets) {
+        const hostId = existingBinding?.hostId ?? instance!.hostId;
+        const host = await this.db.get('hosts', hostId, connection);
         if (databaseTask) {
           if (!isHostOnline(host))
             throw new BusinessError(
@@ -846,7 +855,7 @@ export class ManagementService {
               '金币账本所在主机的主机助手离线。',
               409,
             );
-          if (!host?.features?.includes(ARKSHOP_WALLET_FEATURE))
+          if (!host?.features?.includes(ARKSHOP_GROUP_WALLET_FEATURE))
             throw new BusinessError('AGENT_UPDATE_REQUIRED', '请更新账本所在主机的主机助手。', 409);
         }
         if (logout && !isHostOnline(host))
@@ -888,20 +897,20 @@ export class ManagementService {
             '请更新并重启游戏电脑的主机助手，再使用用户与商店管理。',
           );
         const link = reviewed
-          ? reviewed.get(instance.id)
+          ? reviewed.get(instance!.id)
           : input.kind === 'shop-publish'
-            ? await this.db.get('economy-links', instance.id, connection)
+            ? await this.db.get('economy-links', instance!.id, connection)
             : undefined;
         const expectedHash = link?.shopHash;
         if (input.kind === 'shop-publish' && !expectedHash)
           throw new BusinessError(
             'SHOP_READ_REQUIRED',
-            `请先读取「${instance.name}」现有商店配置，再发布。`,
+            `请先读取「${instance!.name}」现有商店配置，再发布。`,
           );
         if (uiKey && (!link?.shopUi || link.shopUi.error))
           throw new BusinessError(
             'SHOP_UI_READ_REQUIRED',
-            `「${instance.name}」${link?.shopUi?.error ?? '请更新主机助手并重新预检热键。'}`,
+            `「${instance!.name}」${link?.shopUi?.error ?? '请更新主机助手并重新预检热键。'}`,
           );
         const hotkey: Record<string, Json> =
           uiKey && link?.shopUi?.installed ? { uiKey, expectedUiHash: link.shopUi.hash } : {};
@@ -916,15 +925,15 @@ export class ManagementService {
         const task: ManagementTask = {
           id: randomUUID(),
           scopeId: input.scopeId,
-          hostId: instance.hostId,
-          instanceId: instance.id,
+          hostId,
+          instanceId: instance?.id ?? '',
           steamId: input.steamId ?? null,
           kind: input.kind,
           payload: {
             ...payload,
             ...(expectedHash ? { expectedHash } : {}),
             ...hotkey,
-            ...(logout ? { serverStartedAt: instance.startedAt } : {}),
+            ...(logout ? { serverStartedAt: instance!.startedAt } : {}),
           },
           status: preflightError ? 'failed' : 'queued',
           idempotencyKey: input.idempotencyKey,
@@ -978,8 +987,47 @@ export class ManagementService {
     };
     return transaction ? queue(transaction) : this.db.transaction(queue);
   }
-  bindWallet(input: { scopeId: string; instanceId: string; idempotencyKey: string }) {
-    return this.enqueue({ ...input, kind: 'wallet-bind', reason: '绑定 ArkShop 金币账本' });
+  async bindWallet(scopeId: string) {
+    return this.db.transaction(async (connection) => {
+      await requireGameAccess(this.db, 'shop.write', scopeId, connection);
+      const maps = await this.scope(scopeId, connection);
+      if ((await this.independent.mode(scopeId, connection)) !== 'arkshop')
+        throw new BusinessError('SHOP_MODE', '此互通组使用独立商店。', 409);
+      const binding = await this.db.get('arkshop-wallets', scopeId, connection);
+      if (binding?.groupWallet) return { saved: true };
+      const hosts = new Map(
+        (await this.db.list('hosts', connection)).map((host) => [host.id, host]),
+      );
+      const task = await queueGroupWallet(this.db, scopeId, maps, hosts, binding, connection, true);
+      if (!task)
+        throw new BusinessError(
+          'ARKSHOP_WALLET_SETUP',
+          '请确认已有 ArkShop 配置、主机助手在线且已更新，并处理未结束的金币任务。',
+          409,
+        );
+      return { saved: false };
+    });
+  }
+
+  async initializeGroupWallets() {
+    await this.db.transaction(async (connection) => {
+      const instances = await this.db.list('instances', connection);
+      const modes = new Map(
+        (await this.db.list('shop-modes', connection)).map((item) => [item.id, item.mode]),
+      );
+      const bindings = new Map(
+        (await this.db.list('arkshop-wallets', connection)).map((item) => [item.id, item]),
+      );
+      const hosts = new Map(
+        (await this.db.list('hosts', connection)).map((host) => [host.id, host]),
+      );
+      const scopes = new Set(instances.map(playerScope));
+      for (const scopeId of scopes) {
+        const binding = bindings.get(scopeId);
+        if (modes.get(scopeId) === 'independent' || binding?.groupWallet) continue;
+        await queueGroupWallet(this.db, scopeId, instances, hosts, binding ?? null, connection);
+      }
+    });
   }
 
   async shopPreview(scopeId: string, id: string): Promise<ShopPublishPreview> {
@@ -1063,7 +1111,7 @@ export class ManagementService {
     };
     return { view, links };
   }
-  async poll(hostId: string, features: string[] = []): Promise<AgentManagementTask[]> {
+  async poll(hostId: string, features: string[] = []): Promise<AgentManagementJob[]> {
     return this.db.transaction(async (connection) => {
       const host = await this.db.get('hosts', hostId, connection);
       if (!host || ['disconnected', 'disconnecting'].includes(host.status)) return [];
@@ -1121,6 +1169,31 @@ export class ManagementService {
             a.createdAt.localeCompare(b.createdAt),
         )) {
         const databaseTask = isArkShopDatabaseTask(task);
+        if (isGroupWalletTask(task)) {
+          if (!features.includes(ARKSHOP_GROUP_WALLET_FEATURE)) continue;
+          if (task.kind !== 'wallet-bind') {
+            const wallet = await this.db.get('arkshop-wallets', task.scopeId, connection);
+            if (
+              !wallet?.groupWallet ||
+              wallet.hostId !== hostId ||
+              wallet.signature !== task.payload.walletSignature
+            ) {
+              await this.finish(
+                task,
+                { status: 'failed', error: '互通组账本连接已变更，请重新提交。' },
+                connection,
+              );
+              continue;
+            }
+          }
+          const leased = {
+            ...task,
+            status: 'leased' as const,
+            leaseUntil: new Date(Date.now() + 60000).toISOString(),
+          };
+          await this.db.put('management-tasks', leased, connection);
+          return [{ ...leased, walletOnly: true }];
+        }
         const notice = task.kind === 'wallet-notify';
         if (notice) {
           if (walletNoticeExpired(task)) {
@@ -1316,8 +1389,12 @@ export class ManagementService {
     const maps = (await this.db.list('instances', connection)).filter(
       (map) => playerScope(map) === task.scopeId,
     );
-    if (!maps.some((map) => map.id === task.instanceId && map.hostId === task.hostId))
-      return '账本来源地图已移动或删除，请重新选择。';
+    const grouped = isGroupWalletTask(task);
+    const current = await this.db.get('arkshop-wallets', task.scopeId, connection);
+    if (current && current.signature !== descriptor.signature)
+      return '新读取的连接与互通组正在使用的账本不同。';
+    if (!grouped && !maps.some((map) => map.id === task.instanceId && map.hostId === task.hostId))
+      return '旧版账本验证任务已失效，互通组将重新保存连接。';
     if (descriptor.engine === 'sqlite' && maps.length > 1)
       return '多地图互通组请使用共享 ArkShop MySQL 玩家表。';
     if ((await this.independent.mode(task.scopeId, connection)) !== 'arkshop')
@@ -1332,7 +1409,14 @@ export class ManagementService {
     const binding: ArkShopWalletBinding = {
       ...descriptor,
       id: task.scopeId,
-      instanceId: task.instanceId,
+      ...(grouped
+        ? {
+            groupWallet: true,
+            scopeName:
+              typeof task.payload.scopeName === 'string' ? task.payload.scopeName : task.scopeId,
+            branch: gameBranch(task.payload.branch === 'preaquatica' ? 'preaquatica' : 'public'),
+          }
+        : { instanceId: task.instanceId }),
       hostId: task.hostId,
       checkedAt: nowIso(),
     };

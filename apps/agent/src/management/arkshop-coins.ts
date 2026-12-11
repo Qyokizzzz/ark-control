@@ -183,7 +183,7 @@ export async function readArkShopCoinConfiguration(
 }
 
 type MysqlOptions = Parameters<typeof createConnection>[0] & { database: string };
-type Wallet = {
+export type Wallet = {
   descriptor: ArkShopWallet;
   config: Record<string, Json>;
 } & ({ mysql: MysqlOptions } | { path: string });

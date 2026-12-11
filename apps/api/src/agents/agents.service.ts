@@ -30,6 +30,7 @@ import type {
   ConnectionReport,
   ServerFiles,
   BranchBuild,
+  Command,
   GamePlayerCommandKind,
   PlayerLinkSettings,
 } from '@ark-control/common';
@@ -40,6 +41,7 @@ import { activeCommand, nowIso } from '@/control';
 import { ConnectionsService } from '@/connections';
 import { removeInstanceResources } from '@/control/lifecycle';
 import { ServerFilesService } from '@/server-files';
+import { uninstallStopState } from '../server-plugins/uninstall';
 
 @Injectable()
 export class AgentsService {
@@ -199,13 +201,29 @@ export class AgentsService {
           item.leaseUntil = null;
           await this.db.put('commands', item, connection);
         }
+      const waitingForStop = new Set<string>();
+      const stopCommands = new Map<string, Command | null>(
+        all.filter((item) => item.kind === 'stop').map((item) => [item.id, item]),
+      );
       for (const item of all) {
         if (item.kind === 'uninstall-plugin' && item.status === 'queued') {
-          if (supportsPlugins && features.includes(SERVER_PLUGIN_MANAGEMENT_FEATURE)) continue;
-          item.status = 'failed';
-          item.error = '请更新并重启主机助手后重新卸载。';
-          item.completedAt = now;
-          await this.db.put('commands', item, connection);
+          let error: string | undefined;
+          const stopId = item.payload.uninstallAfterStop;
+          if (!supportsPlugins || !features.includes(SERVER_PLUGIN_MANAGEMENT_FEATURE)) {
+            error = '请更新并重启主机助手后重新卸载。';
+          } else if (typeof stopId === 'string') {
+            if (!stopCommands.has(stopId))
+              stopCommands.set(stopId, await this.db.get('commands', stopId, connection));
+            const dependency = uninstallStopState(item, stopCommands.get(stopId));
+            if (dependency.status === 'waiting') waitingForStop.add(item.id);
+            else if (dependency.status === 'failed') error = dependency.error;
+          }
+          if (error) {
+            item.status = 'failed';
+            item.error = error;
+            item.completedAt = now;
+            await this.db.put('commands', item, connection);
+          }
           continue;
         }
         if (item.kind !== 'install-plugins' || item.status !== 'queued') continue;
@@ -248,6 +266,7 @@ export class AgentsService {
           (item) =>
             (item.status === 'queued' || (item.status === 'waiting-agent' && supportsConfigSync)) &&
             !managed.has(item.instanceId) &&
+            !waitingForStop.has(item.id) &&
             !all.some(
               (other) =>
                 other.instanceId === item.instanceId &&

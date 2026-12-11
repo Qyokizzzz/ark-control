@@ -19,10 +19,11 @@ import {
   instanceTarget,
   isHostOnline,
   PLUGIN_ARCHIVE_LIMIT,
-  PLUGIN_REPORT_LIMIT,
   orderPluginPackages,
   playerScope,
   playerScopes,
+  planPluginUninstall,
+  pluginBatchUninstallSchema,
   pluginBranchSchema,
   pluginIdSchema,
   pluginInstallSchema,
@@ -30,6 +31,7 @@ import {
   pluginName,
   pluginPlanSchema,
   pluginUninstallSchema,
+  pluginUninstallIdsSchema,
   requiredPlugins,
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
@@ -43,11 +45,14 @@ import type {
   Host,
   Instance,
   PluginArchive,
+  PluginBatchUninstallRequest,
+  PluginBatchUninstallResult,
   PluginInstallRequest,
   PluginKey,
   PluginMap,
   PluginPackage,
   PluginPlan,
+  PluginUninstallAvailability,
   ServerPluginId,
   ServerPluginsView,
 } from '@ark-control/common';
@@ -68,6 +73,8 @@ import { BusinessError, Database, dataDir, parse } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
 import { allowed, gameTarget, requireAccess, requireMapAccess } from '@/workspaces/access';
 import { inspectPluginPackage } from './archive';
+import { pluginUninstallCommands, uninstallStopState } from './uninstall';
+import type { UninstallBatchRecord } from './uninstall';
 
 const activeStates = ['queued', 'leased', 'executing', 'cancelling'];
 const builtinName = 'ArkControlShop-Windows-x64.zip';
@@ -76,7 +83,7 @@ const archiveAction = 'plugins.install';
 
 const pluginUninstallRequestSchema = z.union([
   pluginUninstallSchema.omit({ pluginId: true }).extend({
-    pluginIds: z.array(pluginKeySchema).min(1).max(PLUGIN_REPORT_LIMIT),
+    pluginIds: pluginUninstallIdsSchema,
   }),
   pluginUninstallSchema,
 ]);
@@ -96,14 +103,36 @@ function affectsFiles(task: FileTask, map: Instance) {
   );
 }
 
-function blockedReason(map: Instance, host: Host | undefined, busy: boolean) {
+const mapStopped = (map: Instance) => !map.pid && ['stopped', 'error'].includes(map.status);
+
+function hostBlock(map: Instance, host: Host | undefined) {
   if (!isHostOnline(host)) return '主机未连接';
   if (host?.platform !== 'windows') return '此插件需要 Windows ASE';
   if (!host.features?.includes(SERVER_PLUGINS_FEATURE)) return '请更新并重启主机助手';
   if (!map.installed) return '请先安装地图服务端';
-  if (map.pid || !['stopped', 'error'].includes(map.status)) return '请先停止地图';
-  if (busy) return '地图已有进行中的任务';
   return null;
+}
+
+function uninstallAvailability(
+  map: Instance,
+  host: Host | undefined,
+  busy: boolean,
+): PluginUninstallAvailability {
+  const needsStop = map.status === 'running' || (map.status === 'error' && !!map.pid);
+  return {
+    installed: map.plugins?.installed ?? null,
+    canStop: allowed('maps.stop', instanceTarget(map)),
+    needsStop,
+    blocked:
+      hostBlock(map, host) ??
+      (!host?.features?.includes(SERVER_PLUGIN_MANAGEMENT_FEATURE)
+        ? '请更新并重启主机助手'
+        : busy
+          ? '地图已有进行中的任务'
+          : !mapStopped(map) && !needsStop
+            ? '请等待地图状态稳定'
+            : null),
+  };
 }
 
 @Injectable()
@@ -159,15 +188,15 @@ export class ServerPluginsService {
     ]);
     const byHost = new Map(hosts.map((host) => [host.id, host]));
     const busyMaps = new Set([...commands, ...management].map((task) => task.instanceId));
+    const busy = (map: Instance) =>
+      busyMaps.has(map.id) || fileTasks.some((task) => affectsFiles(task, map));
     return {
       instances,
       byHost,
       blocked: (map: Instance) =>
-        blockedReason(
-          map,
-          byHost.get(map.hostId),
-          busyMaps.has(map.id) || fileTasks.some((task) => affectsFiles(task, map)),
-        ),
+        hostBlock(map, byHost.get(map.hostId)) ??
+        (!mapStopped(map) ? '请先停止地图' : busy(map) ? '地图已有进行中的任务' : null),
+      uninstall: (map: Instance) => uninstallAvailability(map, byHost.get(map.hostId), busy(map)),
     };
   }
 
@@ -207,6 +236,7 @@ export class ServerPluginsService {
       const host = snapshot.byHost.get(map.hostId);
       const task = latest.get(map.id);
       const plugins = map.plugins;
+      const canUninstall = allowed(archiveAction, instanceTarget(map));
       const running =
         isHostOnline(host) &&
         map.status === 'running' &&
@@ -225,9 +255,8 @@ export class ServerPluginsService {
         improvedCommandsSupported: !!host?.features?.includes(IMPROVED_COMMANDS_PLUGIN_FEATURE),
         pluginLibrarySupported: !!host?.features?.includes(SERVER_PLUGIN_LIBRARY_FEATURE),
         pluginManagementSupported: !!host?.features?.includes(SERVER_PLUGIN_MANAGEMENT_FEATURE),
-        blocked: allowed(archiveAction, instanceTarget(map))
-          ? snapshot.blocked(map)
-          : '没有此地图的插件安装权限',
+        blocked: canUninstall ? snapshot.blocked(map) : '没有此地图的插件安装权限',
+        ...(canUninstall ? { uninstall: snapshot.uninstall(map) } : {}),
         report:
           plugins && isHostOnline(host) && host?.features?.includes(SERVER_PLUGINS_FEATURE)
             ? {
@@ -553,18 +582,7 @@ export class ServerPluginsService {
           `这张地图未安装 ${pluginName(missing)}，请刷新状态。`,
           409,
         );
-      const batch = pluginIds.length > 1;
-      const commands = pluginIds.map((pluginId) =>
-        newInstanceCommand(
-          map,
-          { kind: 'uninstall-plugin', idempotencyKey: batch ? randomUUID() : input.idempotencyKey },
-          {
-            branch: gameBranch(map.branch),
-            pluginId,
-            ...(batch ? { uninstallBatchId: input.idempotencyKey } : {}),
-          },
-        ),
-      );
+      const commands = pluginUninstallCommands(map, pluginIds, input.idempotencyKey);
       for (const command of commands) await this.db.put('commands', command, connection);
       const commandIds = commands.map(({ id }) => id);
       await this.db.put(
@@ -580,6 +598,152 @@ export class ServerPluginsService {
       );
       return { commandId: commandIds[0], commandIds };
     });
+  }
+
+  async uninstallBatch(input: PluginBatchUninstallRequest): Promise<PluginBatchUninstallResult> {
+    const targets = input.targets.map(({ mapId, pluginIds }) => ({
+      mapId,
+      pluginIds: [...new Set(pluginIds)].sort(),
+    }));
+    const fingerprint = JSON.stringify([
+      'uninstall-batch',
+      input.scopeId ?? null,
+      input.stopFirst,
+      [...targets].sort((a, b) => a.mapId.localeCompare(b.mapId)),
+    ]);
+    await this.db.transaction(async (connection) => {
+      const previous = await this.db.get('plugin-requests', input.idempotencyKey, connection);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint)
+          throw new BusinessError('IDEMPOTENCY_CONFLICT', '重复请求标识与原操作不一致。', 409);
+        return;
+      }
+
+      const snapshot = await this.snapshot(connection);
+      const byId = new Map(snapshot.instances.map((map) => [map.id, map]));
+      const maps = targets.map(({ mapId, pluginIds }) => {
+        const map = byId.get(mapId);
+        if (!map) throw new BusinessError('NOT_FOUND', '所选地图已删除，请刷新后重试。', 404);
+        requireAccess(archiveAction, instanceTarget(map));
+        const availability = snapshot.uninstall(map);
+        if (input.scopeId && playerScope(map) !== input.scopeId)
+          availability.blocked = '地图所属分组已变化，请重新选择';
+        return {
+          map,
+          pluginIds,
+          plan: planPluginUninstall(availability, pluginIds, input.stopFirst),
+        };
+      });
+
+      const commandIds: string[] = [];
+      const uninstall: UninstallBatchRecord = { scopeId: input.scopeId, maps: [] };
+      for (const { map, pluginIds, plan } of maps) {
+        const stop = plan.stop
+          ? await this.control.enqueue(
+              map.id,
+              {
+                kind: 'stop',
+                countdownSeconds: 30,
+                idempotencyKey: randomUUID(),
+                maintenance: false,
+              },
+              connection,
+            )
+          : undefined;
+        if (stop) commandIds.push(stop.id);
+        const commands = plan.blocked
+          ? []
+          : pluginUninstallCommands(map, plan.remaining, input.idempotencyKey, true, stop?.id);
+        const queued = new Map(
+          commands.map((command) => [command.payload.pluginId as PluginKey, command.id]),
+        );
+        for (const command of commands) {
+          await this.db.put('commands', command, connection);
+          commandIds.push(command.id);
+        }
+        uninstall.maps.push({
+          id: map.id,
+          name: map.name,
+          hostId: map.hostId,
+          clusterId: map.clusterId,
+          stopId: stop?.id,
+          plugins: pluginIds.map((pluginId) => {
+            const commandId = queued.get(pluginId);
+            if (commandId) return { pluginId, commandId };
+            if (plan.blocked && plan.remaining.includes(pluginId))
+              return { pluginId, blocked: plan.blocked };
+            return { pluginId, skipped: true };
+          }),
+        });
+      }
+      await this.db.put(
+        'plugin-requests',
+        {
+          id: input.idempotencyKey,
+          fingerprint,
+          commandIds,
+          uninstall,
+        },
+        connection,
+      );
+      await this.control.audit(
+        '批量卸载服务端插件',
+        input.scopeId ?? '全部授权地图',
+        '选择 ' + maps.length + ' 张地图，已提交 ' + commandIds.length + ' 项主机任务。',
+        connection,
+      );
+    });
+    return this.uninstallBatchResult(input.idempotencyKey);
+  }
+
+  async uninstallBatchResult(id: string): Promise<PluginBatchUninstallResult> {
+    const batch = await this.db.get('plugin-requests', id);
+    if (!batch?.uninstall) throw new BusinessError('NOT_FOUND', '批量卸载任务不存在。', 404);
+    const instances = new Map((await this.db.list('instances')).map((map) => [map.id, map]));
+    const visible = batch.uninstall.maps.filter((map) =>
+      allowed(archiveAction, instanceTarget(instances.get(map.id) ?? map)),
+    );
+    if (!visible.length)
+      throw new BusinessError('WORKSPACE_FORBIDDEN', '你没有查看此任务的权限。', 403);
+    const ids = visible.flatMap((map) => [
+      ...(map.stopId ? [map.stopId] : []),
+      ...map.plugins.flatMap((item) => ('commandId' in item ? [item.commandId] : [])),
+    ]);
+    const commands = new Map(
+      (await this.db.commandsByIds(ids)).map((command) => [command.id, command]),
+    );
+    return {
+      id,
+      scopeId: batch.uninstall.scopeId,
+      maps: visible.map(({ id, name, stopId, plugins }) => {
+        const stop = stopId ? commands.get(stopId) : undefined;
+        return {
+          id,
+          name,
+          stop: stop ? { status: stop.status, progress: stop.progress, error: stop.error } : null,
+          plugins: plugins.map((item) => {
+            const { pluginId } = item;
+            if ('skipped' in item) return { pluginId, status: 'skipped' };
+            if ('blocked' in item) return { pluginId, status: 'blocked', message: item.blocked };
+            const command = commands.get(item.commandId);
+            if (!command) return { pluginId, status: 'failed', message: '卸载任务记录不存在。' };
+            if (command.status === 'succeeded')
+              return {
+                pluginId,
+                status: command.result?.backupPath === null ? 'skipped' : 'removed',
+              };
+            if (command.status === 'failed' || command.status === 'cancelled')
+              return { pluginId, status: 'failed', message: command.error ?? command.progress };
+            const dependency = stopId ? uninstallStopState(command, stop) : null;
+            if (dependency?.status === 'failed')
+              return { pluginId, status: 'failed', message: dependency.error };
+            return command.status === 'queued'
+              ? { pluginId, status: 'queued' }
+              : { pluginId, status: 'running', message: command.progress };
+          }),
+        };
+      }),
+    };
   }
 
   async download(hostId: string, commandId: string, pluginId: PluginKey, response: Response) {
@@ -629,6 +793,14 @@ export class ServerPluginsController {
 
   @Post('install') install(@Body() body: unknown) {
     return this.plugins.enqueue(parse(pluginInstallSchema, body));
+  }
+
+  @Post('uninstall/batch') uninstallBatch(@Body() body: unknown) {
+    return this.plugins.uninstallBatch(parse(pluginBatchUninstallSchema, body));
+  }
+
+  @Get('uninstall/batch/:id') uninstallBatchResult(@Param('id') id: string) {
+    return this.plugins.uninstallBatchResult(parse(z.uuid(), id));
   }
 
   @Post('uninstall') uninstall(@Body() body: unknown) {
