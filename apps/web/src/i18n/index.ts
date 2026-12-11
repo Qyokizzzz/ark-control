@@ -49,6 +49,15 @@ const en: Record<string, string> = {
   '已提交「{{map}}」的插件卸载任务。': 'Plugin uninstall queued for {{map}}.',
   '已选 {{count}} 个安装包': '{{count}} packages selected',
   全选可用插件: 'Select all compatible plugins',
+  全选可安装地图: 'Select all eligible maps',
+  删除安装包: 'Delete package',
+  '已加载 {{count}} 个插件': '{{count}} plugins loaded',
+  '已安装 {{count}} 个插件': '{{count}} plugins installed',
+  展开详情: 'Show details',
+  收起详情: 'Hide details',
+  '本次安装 {{packages}} 个安装包 · {{maps}} 张地图':
+    'This installation: {{packages}} packages · {{maps}} maps',
+  安装所选插件: 'Install selected plugins',
   '单次最多安装 {{count}} 个插件包，请减少勾选。':
     'Select at most {{count}} plugin packages per installation.',
   '勾选要安装的插件和目标地图。': 'Select the plugins and target maps.',

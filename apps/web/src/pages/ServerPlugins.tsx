@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
   Alert,
@@ -6,7 +6,7 @@ import {
   Button,
   Checkbox,
   Chip,
-  Divider,
+  Collapse,
   FormControlLabel,
   LinearProgress,
   MenuItem,
@@ -14,7 +14,12 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { ArrowLeftIcon, ArrowSquareOutIcon, UploadSimpleIcon } from '@phosphor-icons/react';
+import {
+  ArrowLeftIcon,
+  ArrowSquareOutIcon,
+  CaretDownIcon,
+  UploadSimpleIcon,
+} from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import {
   ARKSHOP_UI_WORKSHOP_ID,
@@ -56,6 +61,13 @@ const branches: Record<GameBranch, string> = {
 };
 const taskActive = (status: string) =>
   ['queued', 'leased', 'executing', 'cancelling'].includes(status);
+const selectionBar = {
+  mt: 2,
+  py: 0.5,
+  borderTop: 1,
+  borderBottom: 1,
+  borderColor: 'divider',
+};
 
 function pluginStatus(map: PluginMap, id: PluginKey) {
   if (!map.report) return { label: '待检测', color: 'default' } as const;
@@ -96,12 +108,55 @@ function PluginMapRow({
   uninstallDisabled: boolean;
 }) {
   const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const statuses = plugins.map((id) => ({ id, ...pluginStatus(map, id) }));
+  const warnings = statuses.filter(({ color }) => color === 'warning' || color === 'error');
+  const installedCount = map.report?.installed.length ?? 0;
+  const loadedCount = map.running ? (map.report?.loaded?.length ?? 0) : 0;
+  const task = map.task;
+  const completed = task?.status === 'succeeded';
+  const taskDetails = task && (
+    <Box role={completed ? undefined : 'status'}>
+      {taskActive(task.status) && <LinearProgress sx={{ mb: 0.5 }} />}
+      <Typography
+        variant="body2"
+        color={task.error ? 'error.main' : 'text.secondary'}
+        sx={{ overflowWrap: 'anywhere' }}
+      >
+        {task.error ?? task.progress}
+      </Typography>
+      <Typography variant="caption" color="text.secondary">
+        {formatDate(task.createdAt)}
+      </Typography>
+    </Box>
+  );
+  const statusChips = (items: typeof statuses) => (
+    <Stack direction="row" flexWrap="wrap" gap={0.75}>
+      {items.map(({ id, label, color }) => (
+        <Chip
+          key={id}
+          size="small"
+          variant="outlined"
+          color={color}
+          label={`${names(id)} · ${t(label)}`}
+          sx={{ maxWidth: '100%' }}
+        />
+      ))}
+    </Stack>
+  );
   return (
     <Box
       component="li"
       sx={{ listStyle: 'none', py: 1.75, '& + li': { borderTop: 1, borderColor: 'divider' } }}
     >
-      <Stack direction="row" justifyContent="space-between" alignItems="flex-start" gap={1}>
+      <Stack
+        direction="row"
+        justifyContent="space-between"
+        alignItems="flex-start"
+        gap={0.5}
+        flexWrap="wrap"
+      >
         <Box sx={{ minWidth: 0 }}>
           <FormControlLabel
             sx={{
@@ -126,52 +181,66 @@ function PluginMapRow({
             {map.hostName} · {t(branches[map.branch])}
           </Typography>
         </Box>
-        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-          {map.task && <Status value={map.task.status} />}
-          {!!map.report?.installed.length && (
+        <Stack
+          direction="row"
+          gap={0.75}
+          alignItems="center"
+          flexWrap="wrap"
+          sx={{ minHeight: 34, ml: 'auto' }}
+        >
+          {map.running && <Status value="running" />}
+          {task && !completed && <Status value={task.status} />}
+          {installedCount > 0 && (
             <Button size="small" color="error" disabled={uninstallDisabled} onClick={onUninstall}>
               {t('卸载插件')}
             </Button>
           )}
         </Stack>
       </Stack>
-      <Stack sx={{ ml: { xs: 0, sm: 4.5 }, mt: 1 }} gap={1} aria-label={t('插件状态')}>
-        {plugins.length > 0 && (
-          <Stack direction="row" flexWrap="wrap" gap={0.75}>
-            {plugins.map((id) => {
-              const { label, color } = pluginStatus(map, id);
-              return (
-                <Chip
-                  key={id}
-                  size="small"
-                  variant="outlined"
-                  color={color}
-                  label={`${names(id)} · ${t(label)}`}
-                />
-              );
-            })}
+      <Stack sx={{ ml: 4.5, mt: 0.5 }} gap={0.75} aria-label={t('插件状态')}>
+        <Stack direction="row" alignItems="center" flexWrap="wrap" columnGap={1}>
+          {map.report && (
+            <Typography variant="body2" color="text.secondary">
+              {loadedCount > 0 && t('已加载 {{count}} 个插件', { count: loadedCount })}
+              {loadedCount > 0 && loadedCount !== installedCount && ' · '}
+              {loadedCount !== installedCount || loadedCount === 0
+                ? t('已安装 {{count}} 个插件', { count: installedCount })
+                : null}
+            </Typography>
+          )}
+          {(statuses.length > 0 || completed) && (
+            <Button
+              size="small"
+              color="inherit"
+              aria-expanded={expanded}
+              aria-controls={detailsId}
+              onClick={() => setExpanded((current) => !current)}
+              endIcon={
+                <Box
+                  component="span"
+                  sx={{ display: 'flex', transform: expanded ? 'rotate(180deg)' : undefined }}
+                >
+                  <CaretDownIcon size={14} />
+                </Box>
+              }
+            >
+              {t(expanded ? '收起详情' : '展开详情')}
+            </Button>
+          )}
+        </Stack>
+        {!expanded && warnings.length > 0 && statusChips(warnings)}
+        <Collapse id={detailsId} in={expanded} unmountOnExit>
+          <Stack gap={1}>
+            {statuses.length > 0 && statusChips(statuses)}
+            {completed && taskDetails}
           </Stack>
-        )}
+        </Collapse>
         {missing.length > 0 && (
           <Typography variant="body2" color="warning.main" sx={{ overflowWrap: 'anywhere' }}>
             {t('缺少前置插件：{{plugins}}', { plugins: missing.map(names).join('、') })}
           </Typography>
         )}
-        {map.task && (
-          <Box role="status">
-            {taskActive(map.task.status) && <LinearProgress sx={{ mb: 0.5 }} />}
-            <Typography
-              variant="body2"
-              color={map.task.error ? 'error.main' : 'text.secondary'}
-              sx={{ overflowWrap: 'anywhere' }}
-            >
-              {map.task.error ?? map.task.progress}
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              {formatDate(map.task.createdAt)}
-            </Typography>
-          </Box>
-        )}
+        {!completed && taskDetails}
         {(map.startupError || map.improvedCommandsError) && (
           <Alert
             severity="error"
@@ -546,10 +615,32 @@ function PluginInstallation({
             justifyContent="space-between"
             flexWrap="wrap"
             gap={1}
+            sx={{ minHeight: 36 }}
           >
             <Typography variant="h4">{t('服务端插件列表')}</Typography>
-            <Stack direction="row" flexWrap="wrap" gap={1} alignItems="center">
-              {packages.length > 0 && (
+            {data.canUpload && (
+              <Button
+                variant="outlined"
+                color="inherit"
+                size="small"
+                disabled={busy}
+                onClick={() => setShowUpload(true)}
+                startIcon={<UploadSimpleIcon size={16} />}
+              >
+                {t('上传插件包')}
+              </Button>
+            )}
+          </Stack>
+          {packages.length ? (
+            <>
+              <Stack
+                direction="row"
+                alignItems="center"
+                justifyContent="space-between"
+                flexWrap="wrap"
+                columnGap={1}
+                sx={selectionBar}
+              >
                 <FormControlLabel
                   sx={{ m: 0 }}
                   control={
@@ -563,78 +654,66 @@ function PluginInstallation({
                   }
                   label={t('全选可用插件')}
                 />
-              )}
-              {data.canUpload && (
-                <Button
-                  variant="outlined"
-                  color="inherit"
-                  size="small"
-                  disabled={busy}
-                  onClick={() => setShowUpload(true)}
-                  startIcon={<UploadSimpleIcon size={16} />}
-                >
-                  {t('上传插件包')}
-                </Button>
-              )}
-            </Stack>
-          </Stack>
-          {packages.length ? (
-            <Stack component="ul" divider={<Divider component="li" />} sx={{ p: 0, mb: 0 }}>
-              {packages.map((item) => {
-                const key = packageKey(item);
-                const canSelect = selectable.has(key);
-                const isSelected = canSelect && selectedPackages.includes(key);
-                return (
-                  <Stack
-                    component="li"
-                    key={key}
-                    direction="row"
-                    alignItems="center"
-                    justifyContent="space-between"
-                    flexWrap="wrap"
-                    gap={1}
-                    sx={{
-                      py: 1.5,
-                      px: 1,
-                      borderRadius: 1.5,
-                      bgcolor: isSelected ? 'action.selected' : undefined,
-                    }}
-                  >
-                    <FormControlLabel
-                      sx={{ m: 0, minWidth: 0, overflowWrap: 'anywhere', flex: 1 }}
-                      control={
-                        <Checkbox
+                <Typography variant="body2" color="text.secondary">
+                  {t('已选 {{count}} 个安装包', { count: active.length })}
+                </Typography>
+              </Stack>
+              <Stack component="ul" sx={{ p: 0, m: 0, listStyle: 'none' }}>
+                {packages.map((item) => {
+                  const key = packageKey(item);
+                  const canSelect = selectable.has(key);
+                  const isSelected = canSelect && selectedPackages.includes(key);
+                  return (
+                    <Stack
+                      component="li"
+                      key={key}
+                      direction="row"
+                      alignItems="center"
+                      justifyContent="space-between"
+                      flexWrap="wrap"
+                      gap={1}
+                      sx={{
+                        py: 1.5,
+                        bgcolor: isSelected ? 'action.selected' : undefined,
+                        '& + li': { borderTop: 1, borderColor: 'divider' },
+                      }}
+                    >
+                      <FormControlLabel
+                        sx={{ m: 0, minWidth: 0, overflowWrap: 'anywhere', flex: 1 }}
+                        control={
+                          <Checkbox
+                            size="small"
+                            checked={isSelected}
+                            disabled={busy || !canSelect}
+                            onChange={(_, checked) => choose([key], checked)}
+                          />
+                        }
+                        label={
+                          <Box>
+                            <Typography variant="body2" fontWeight={650}>
+                              {title(item)}
+                            </Typography>
+                            <Typography variant="caption" color="text.secondary" display="block">
+                              {t(branches[item.branch])} · {item.name}
+                            </Typography>
+                          </Box>
+                        }
+                      />
+                      {data.canUpload && (
+                        <Button
                           size="small"
-                          checked={isSelected}
-                          disabled={busy || !canSelect}
-                          onChange={(_, checked) => choose([key], checked)}
-                        />
-                      }
-                      label={
-                        <Box>
-                          <Typography variant="body2" fontWeight={650}>
-                            {title(item)}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary" display="block">
-                            {t(branches[item.branch])} · {item.name}
-                          </Typography>
-                        </Box>
-                      }
-                    />
-                    {data.canUpload && (
-                      <Button
-                        size="small"
-                        color="error"
-                        disabled={busy}
-                        onClick={() => setDeleting(item)}
-                      >
-                        {t('删除')}
-                      </Button>
-                    )}
-                  </Stack>
-                );
-              })}
-            </Stack>
+                          color="error"
+                          disabled={busy}
+                          onClick={() => setDeleting(item)}
+                        >
+                          {t('删除安装包')}
+                        </Button>
+                      )}
+                    </Stack>
+                  );
+                })}
+              </Stack>
+            </>
           ) : (
             <Empty
               title="暂无插件安装包"
@@ -649,6 +728,7 @@ function PluginInstallation({
             justifyContent="space-between"
             flexWrap="wrap"
             gap={1}
+            sx={{ minHeight: 36 }}
           >
             <Typography variant="h4">{t('目标地图')}</Typography>
             <Stack direction="row" gap={1} flexWrap="wrap">
@@ -660,7 +740,6 @@ function PluginInstallation({
               {data.maps.some((map) => !!map.uninstall?.installed?.length) && (
                 <Button
                   size="small"
-                  variant="outlined"
                   color="error"
                   disabled={busy}
                   onClick={() => setBatchDialog({})}
@@ -669,37 +748,37 @@ function PluginInstallation({
                 </Button>
               )}
             </Stack>
-            {maps.length > 0 && (
-              <FormControlLabel
-                sx={{ m: 0 }}
-                control={
-                  <Checkbox
-                    size="small"
-                    checked={!!eligible.length && selected.length === eligible.length}
-                    indeterminate={selected.length > 0 && selected.length < eligible.length}
-                    disabled={busy || !eligible.length}
-                    onChange={(_, checked) =>
-                      setDeselected(checked ? [] : eligible.map(({ map }) => map.id))
-                    }
-                  />
-                }
-                label={t('全选可安装地图')}
-              />
-            )}
           </Stack>
-          {!!active.length && (
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              {t('已选 {{count}} 个安装包', { count: active.length })}
-            </Typography>
-          )}
           {maps.length ? (
             <>
-              {!active.length && (
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                  {t('勾选要安装的插件和目标地图。')}
+              <Stack
+                direction="row"
+                alignItems="center"
+                justifyContent="space-between"
+                flexWrap="wrap"
+                columnGap={1}
+                sx={selectionBar}
+              >
+                <FormControlLabel
+                  sx={{ m: 0 }}
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={!!eligible.length && selected.length === eligible.length}
+                      indeterminate={selected.length > 0 && selected.length < eligible.length}
+                      disabled={busy || !eligible.length}
+                      onChange={(_, checked) =>
+                        setDeselected(checked ? [] : eligible.map(({ map }) => map.id))
+                      }
+                    />
+                  }
+                  label={t('全选可安装地图')}
+                />
+                <Typography variant="body2" color="text.secondary">
+                  {t('已选 {{count}} 张地图', { count: selected.length })}
                 </Typography>
-              )}
-              <Box component="ul" sx={{ p: 0, mt: 0, mb: 2 }}>
+              </Stack>
+              <Box component="ul" sx={{ p: 0, m: 0 }}>
                 {mapRows.map(({ map, plugins, missing, installedMissing, blocked }) => (
                   <PluginMapRow
                     key={map.id}
@@ -716,21 +795,6 @@ function PluginInstallation({
                   />
                 ))}
               </Box>
-              {tooManyPackages && (
-                <Alert severity="warning" sx={{ mb: 2 }}>
-                  {t('单次最多安装 {{count}} 个插件包，请减少勾选。', {
-                    count: PLUGIN_REPORT_LIMIT,
-                  })}
-                </Alert>
-              )}
-              <Button
-                variant="contained"
-                fullWidth
-                disabled={busy || !selected.length || tooManyPackages}
-                onClick={() => void install()}
-              >
-                {t('为 {{count}} 张地图安装', { count: selected.length })}
-              </Button>
             </>
           ) : (
             <Empty
@@ -740,6 +804,39 @@ function PluginInstallation({
           )}
         </Surface>
       </Box>
+      {maps.length > 0 && (
+        <Surface sx={{ p: { xs: 2, sm: 3 } }}>
+          <Stack gap={1.5}>
+            {tooManyPackages && (
+              <Alert severity="warning">
+                {t('单次最多安装 {{count}} 个插件包，请减少勾选。', {
+                  count: PLUGIN_REPORT_LIMIT,
+                })}
+              </Alert>
+            )}
+            <Stack
+              direction={{ xs: 'column', sm: 'row' }}
+              alignItems={{ sm: 'center' }}
+              justifyContent="space-between"
+              gap={1}
+            >
+              <Typography variant="body2" color="text.secondary" role="status">
+                {t('本次安装 {{packages}} 个安装包 · {{maps}} 张地图', {
+                  packages: installPackages.length,
+                  maps: selected.length,
+                })}
+              </Typography>
+              <Button
+                variant="contained"
+                disabled={busy || !installPackages.length || tooManyPackages}
+                onClick={() => void install()}
+              >
+                {t('安装所选插件')}
+              </Button>
+            </Stack>
+          </Stack>
+        </Surface>
+      )}
     </Stack>
   );
 }

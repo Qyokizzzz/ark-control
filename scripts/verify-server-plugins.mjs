@@ -161,7 +161,7 @@ export async function verifyServerPlugins({
     assert.equal(await selectedCheck.isChecked(), true);
     assert.equal(await excludedCheck.isChecked(), true);
     await excludedCheck.uncheck();
-    assert.equal(await page.getByRole('button', { name: '为 1 张地图安装' }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: '安装所选插件' }).isDisabled(), true);
     passed('商店依赖提示在桌面与手机对齐，并跳转到当前互通组，默认勾选所有可安装地图');
 
     const arkApi = await archive({
@@ -191,7 +191,7 @@ export async function verifyServerPlugins({
     await upload('ASE ArkApi', 'arkapi-358.zip', arkApi);
     await upload('Permissions', 'permissions-358.zip', permissions);
     await upload('ArkShop', 'wrong-arkshop-358.zip', invalidShop);
-    const install = () => page.getByRole('button', { name: '为 1 张地图安装' });
+    const install = () => page.getByRole('button', { name: '安装所选插件' });
     await install().click();
     await page.getByText('已提交 1 张地图的安装任务。', { exact: true }).waitFor();
 
