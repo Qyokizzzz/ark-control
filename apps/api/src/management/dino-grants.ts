@@ -16,7 +16,7 @@ import {
   DINO_GRANT_PLUGIN,
   DINO_MAP_RULES_FEATURE,
   PLAYER_GRANTS_FEATURE,
-  STRYDER_RIGS_FEATURE,
+  STRYDER_SOUL_GRANTS_FEATURE,
   STRYDER_SPECIES_ID,
   TITAN_SOUL_GRANTS_FEATURE,
   defaultStryderRigs,
@@ -391,7 +391,7 @@ export class DinoGrantsService {
       ) {
         const feature =
           species?.id === STRYDER_SPECIES_ID
-            ? STRYDER_RIGS_FEATURE
+            ? STRYDER_SOUL_GRANTS_FEATURE
             : species?.mapCapExempt
               ? TITAN_SOUL_GRANTS_FEATURE
               : DINO_MAP_RULES_FEATURE;
@@ -535,10 +535,13 @@ export class DinoGrantsService {
             job.mode === 'soul' &&
             needsUpdatedSoulGrant(job.speciesId));
         if (requiresUpdatedAgent && !host.features.includes(DINO_MAP_RULES_FEATURE)) continue;
-        const requiresStryderRigs =
+        const requiresStryderSupport =
           (job.kind === 'dino-info' && job.speciesId === STRYDER_SPECIES_ID) ||
-          (job.kind === 'dino' && Boolean(job.stryderRigs));
-        if (requiresStryderRigs && !host.features.includes(STRYDER_RIGS_FEATURE)) continue;
+          (job.kind === 'dino' &&
+            job.speciesId === STRYDER_SPECIES_ID &&
+            (job.mode === 'soul' || Boolean(job.stryderRigs)));
+        if (requiresStryderSupport && !host.features.includes(STRYDER_SOUL_GRANTS_FEATURE))
+          continue;
         const requiresSoulSupport = isGrantInspection(job)
           ? job.kind === 'dino-info' && getDinoGrantSpecies(job.speciesId)?.mapCapExempt
           : job.kind !== 'materials' && job.mode === 'soul';

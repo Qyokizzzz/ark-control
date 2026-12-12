@@ -116,8 +116,8 @@ describe('Player grants', () => {
       id: 'xenomorph_character_bp_male_tamed',
       standardGrant: true,
     });
-    expect(getDinoGrantSpecies('tekstrider_character_bp')).toMatchObject({
-      mode: 'spawn',
+    expect(getDinoGrantSpecies(STRYDER_SPECIES_ID)).toMatchObject({
+      mode: 'soul',
       reservedLevels: 88,
     });
     expect(getDinoGrantSpecies('kingkaiju_character_bp_alpha')?.standardGrant).toBe(false);

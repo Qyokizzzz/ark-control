@@ -25,7 +25,8 @@ it
     'partial materials',
     'Titan soul trap',
     'map rules',
-    'custom Stryder rigs',
+    'Stryder soul trap with selected rigs',
+    'legacy Stryder spawn',
     'outdated Stryder plugin',
   ] as const)('replays the %s receipt without granting it twice', async (operation) => {
   const root = await mkdtemp(join(tmpdir(), 'ark-player-grant-'));
@@ -39,20 +40,21 @@ it
     rconPort: 27020,
     rconPassword: 'fixture',
   };
-  const isStryder = operation === 'custom Stryder rigs' || operation === 'outdated Stryder plugin';
+  const isStryder = operation.includes('Stryder');
   const speciesId = isStryder ? STRYDER_SPECIES_ID : 'forestkaiju_character_bp';
   const ticket: PlayerGrantTicket = (() => {
     switch (operation) {
       case 'map rules':
         return { ...delivery, kind: 'dino-map-info' };
-      case 'custom Stryder rigs':
+      case 'Stryder soul trap with selected rigs':
+      case 'legacy Stryder spawn':
       case 'outdated Stryder plugin':
       case 'Titan soul trap':
         return {
           ...delivery,
           kind: 'dino',
           speciesId,
-          mode: isStryder ? 'spawn' : 'soul',
+          mode: operation === 'legacy Stryder spawn' ? 'spawn' : 'soul',
           level: isStryder ? 225 : 2250,
           stryderRigs: isStryder ? { head: 3, body: 2 } : undefined,
           stats: {
@@ -157,7 +159,7 @@ it
         expectedMode: ticket.mode,
       });
       if (isStryder) {
-        expect(request).toHaveProperty('stryderRigs', { head: 3, body: 2 });
+        expect(request).toMatchObject({ mode: ticket.mode, stryderRigs: { head: 3, body: 2 } });
         expect(request).not.toHaveProperty('stats', expect.arrayContaining(['speed']));
       } else {
         expect(request).toHaveProperty('fixedLevel', 2250);

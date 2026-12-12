@@ -7,7 +7,7 @@ export const DINO_GRANT_RULES_RCON = DINO_GRANT_RCON + ' map-rules';
 export const DINO_GRANT_RULES_READY = 'ARK_CONTROL_DINO_MAP_RULES_V1';
 export const DINO_GRANT_STAT_MAX = 254;
 export const STRYDER_SPECIES_ID = 'tekstrider_character_bp';
-export const STRYDER_RIGS_FEATURE = 'stryder-rigs-v1';
+export const STRYDER_SOUL_GRANTS_FEATURE = 'stryder-soul-grants-v1';
 export const STRYDER_RIGS_READY = 'ARK_CONTROL_STRYDER_RIGS_V1';
 export const STRYDER_RIGS_RCON = DINO_GRANT_RCON + ' stryder-rigs';
 
@@ -63,10 +63,10 @@ const soulDelivery = new Set([
   ...extinctionTitans,
   'chalkgolem_character_bp',
   'megamek_character_bp',
+  STRYDER_SPECIES_ID,
 ]);
 const landDelivery = new Set([
   'titanosaur_character_bp',
-  STRYDER_SPECIES_ID,
   'icegolem_character_bp',
   'liopleurodon_character_bp',
 ]);

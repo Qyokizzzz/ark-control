@@ -57,7 +57,11 @@ function nativeRequest(job: PlayerGrantTicket) {
     fixedLevel: species.fixedLevel,
     speciesMax: species.speciesMax,
     reservedLevels: species.reservedLevels,
-    mode: species.mode,
+    // Jobs queued before soul delivery still carry their original delivery mode.
+    mode:
+      job.kind === 'dino' && species.id === STRYDER_SPECIES_ID
+        ? (job.mode ?? species.mode)
+        : species.mode,
     stats: dinoStatKeys.filter(
       (stat) =>
         species.stats.includes(stat) &&
@@ -103,7 +107,9 @@ export class DinoGrantRuntime {
       (job.kind === 'dino' && job.mode === 'soul' && needsUpdatedSoulGrant(job.speciesId));
     const usesStryderRigs =
       (job.kind === 'dino-info' && job.speciesId === STRYDER_SPECIES_ID) ||
-      (job.kind === 'dino' && Boolean(job.stryderRigs));
+      (job.kind === 'dino' &&
+        job.speciesId === STRYDER_SPECIES_ID &&
+        (job.mode === 'soul' || Boolean(job.stryderRigs)));
     const readyTag = usesStryderRigs
       ? STRYDER_RIGS_READY
       : usesNewRules
