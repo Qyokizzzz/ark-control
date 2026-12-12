@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { playerEventSchema } from './player-events';
-import { dinoLevel, dinoStatsSchema, dinoStatKeys, getDinoGrantSpecies } from './dino-grants';
+import {
+  STRYDER_SPECIES_ID,
+  dinoLevel,
+  dinoStatsSchema,
+  dinoStatKeys,
+  getDinoGrantSpecies,
+  stryderRigsSchema,
+} from './dino-grants';
 import { getMaterialGrantItem, materialGrantInputSchema, previewDinoGrant } from './player-grants';
 import { coinDoubleSettingsSchema, coinRobSettingsSchema } from './qq-coin-activities';
 import type { ShopMode } from './independent-shop';
@@ -175,7 +182,8 @@ const coinPrize = z.object({ kind: z.literal('coins'), coins, weight });
 const dinoPrize = z.object({
   kind: z.literal('dino'),
   speciesId: z.string().min(1).max(180),
-  stats: dinoStatsSchema,
+  stats: dinoStatsSchema.transform((stats) => ({ ...stats, speed: 0 })),
+  stryderRigs: stryderRigsSchema.optional(),
   weight,
 });
 const materialPrize = materialGrantInputSchema
@@ -190,6 +198,12 @@ const lotteryPrizeSchema = z
       context.addIssue({ code: 'custom', path: ['speciesId'], message: '请选择 ASE 生物。' });
       return;
     }
+    if (prize.stryderRigs && species.id !== STRYDER_SPECIES_ID)
+      context.addIssue({
+        code: 'custom',
+        path: ['stryderRigs'],
+        message: '只有泰克跨步者支持配件选择。',
+      });
     const profile = previewDinoGrant(species, 0);
     if (
       dinoLevel(prize.stats) - 1 > profile.pointBudget ||

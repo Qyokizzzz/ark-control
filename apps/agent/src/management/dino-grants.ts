@@ -5,6 +5,9 @@ import {
   DINO_GRANT_RULES_RCON,
   DINO_GRANT_RULES_READY,
   PLAYER_GRANTS_READY,
+  STRYDER_RIGS_RCON,
+  STRYDER_RIGS_READY,
+  STRYDER_SPECIES_ID,
   dinoStatKeys,
   getDinoGrantSpecies,
   getMaterialGrantItem,
@@ -24,7 +27,7 @@ const send = (job: PlayerGrantTicket, command: string, accepts: (reply: string) 
     job.rconPort,
     job.rconPassword,
     command,
-    command === DINO_GRANT_RCON || command === DINO_GRANT_RULES_RCON ? 10000 : 30000,
+    command.includes(job.leaseId) ? 30000 : 10000,
     accepts,
   );
 
@@ -55,7 +58,12 @@ function nativeRequest(job: PlayerGrantTicket) {
     speciesMax: species.speciesMax,
     reservedLevels: species.reservedLevels,
     mode: species.mode,
-    stats: dinoStatKeys.filter((stat) => species.stats.includes(stat)),
+    stats: dinoStatKeys.filter(
+      (stat) =>
+        species.stats.includes(stat) &&
+        (stat !== 'speed' || (job.kind === 'dino' && job.stats.speed > 0)),
+    ),
+    stryderRigs: job.kind === 'dino' ? job.stryderRigs : undefined,
     expectedMode: job.kind === 'dino' ? job.mode : undefined,
     expectedLevel: job.kind === 'dino' ? job.level : undefined,
     points: job.kind === 'dino' ? dinoStatKeys.map((stat) => job.stats[stat]) : undefined,
@@ -93,10 +101,17 @@ export class DinoGrantRuntime {
       job.kind === 'dino-map-info' ||
       (job.kind === 'dino-info' && needsUpdatedSoulGrant(job.speciesId)) ||
       (job.kind === 'dino' && job.mode === 'soul' && needsUpdatedSoulGrant(job.speciesId));
-    const readyTag = usesNewRules ? DINO_GRANT_RULES_READY : PLAYER_GRANTS_READY;
+    const usesStryderRigs =
+      (job.kind === 'dino-info' && job.speciesId === STRYDER_SPECIES_ID) ||
+      (job.kind === 'dino' && Boolean(job.stryderRigs));
+    const readyTag = usesStryderRigs
+      ? STRYDER_RIGS_READY
+      : usesNewRules
+        ? DINO_GRANT_RULES_READY
+        : PLAYER_GRANTS_READY;
     const ready = await this.requestRcon(
       job,
-      usesNewRules ? DINO_GRANT_RULES_RCON : DINO_GRANT_RCON,
+      usesStryderRigs ? STRYDER_RIGS_RCON : usesNewRules ? DINO_GRANT_RULES_RCON : DINO_GRANT_RCON,
       (reply) => reply.trim() === readyTag,
     ).catch(() => '');
     if (ready.trim() !== readyTag) return unavailable;

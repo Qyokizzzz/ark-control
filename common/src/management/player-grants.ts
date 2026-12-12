@@ -5,6 +5,8 @@ import {
   dinoStatsSchema,
   dinoStatKeys,
   getDinoGrantSpecies,
+  STRYDER_SPECIES_ID,
+  stryderRigsSchema,
 } from './dino-grants';
 import type { DinoGrant } from './dino-grants';
 import { aseMaterialCatalog } from './material-catalog';
@@ -43,11 +45,22 @@ const speciesId = slug.refine((id) => Boolean(getDinoGrantSpecies(id)), '请选�
 const quantity = z.number().int().min(1).max(GAME_ITEM_QUANTITY_MAX);
 const grantId = z.object({ idempotencyKey: z.uuid() });
 
-export const playerDinoGrantInputSchema = target.extend(grantId.shape).extend({
-  speciesId,
-  stats: dinoStatsSchema,
-  inspectionId: z.uuid(),
-});
+export const playerDinoGrantInputSchema = target
+  .extend(grantId.shape)
+  .extend({
+    speciesId,
+    stats: dinoStatsSchema,
+    stryderRigs: stryderRigsSchema.optional(),
+    inspectionId: z.uuid(),
+  })
+  .refine((input) => input.stats.speed === 0, {
+    path: ['stats', 'speed'],
+    message: '请将移动速度属性点设为零。',
+  })
+  .refine((input) => !input.stryderRigs || input.speciesId === STRYDER_SPECIES_ID, {
+    path: ['stryderRigs'],
+    message: '只有泰克跨步者支持配件选择。',
+  });
 export const materialGrantInputSchema = target.extend(grantId.shape).extend({ itemIds, quantity });
 export type PlayerDinoGrantInput = z.infer<typeof playerDinoGrantInputSchema>;
 export type MaterialGrantInput = z.infer<typeof materialGrantInputSchema>;
@@ -85,6 +98,7 @@ export function previewDinoGrant(
   const effectiveCap = species.speciesMax
     ? Math.min(liveCap ?? species.speciesMax, species.speciesMax)
     : liveCap;
+  const stats = species.stats.filter((stat) => stat !== 'speed');
   return {
     mapCap,
     speciesOffset,
@@ -94,11 +108,11 @@ export function previewDinoGrant(
     pointBudget: species.fixedLevel
       ? 0
       : Math.min(
-          species.stats.length * 254,
+          stats.length * 254,
           effectiveCap === null ? 411 : Math.max(0, effectiveCap - species.reservedLevels - 1),
         ),
     mode: species.mode,
-    stats: species.stats,
+    stats,
   };
 }
 
@@ -128,7 +142,7 @@ export type PlayerGrantOutcome = PlayerGrantReceipt['outcome'];
 
 type Job = Omit<
   DinoGrant,
-  'speciesId' | 'level' | 'stats' | 'mode' | 'levelCap' | 'outcome' | 'kind'
+  'speciesId' | 'level' | 'stats' | 'stryderRigs' | 'mode' | 'levelCap' | 'outcome' | 'kind'
 >;
 export interface MaterialGrant extends Job {
   kind: 'materials';
@@ -181,6 +195,7 @@ export const playerGrantTicketSchema = z.discriminatedUnion('kind', [
     kind: z.literal('dino'),
     speciesId,
     stats: dinoStatsSchema,
+    stryderRigs: stryderRigsSchema.optional(),
     mode: dinoGrantModeSchema.optional(),
     level: z.number().int().positive().optional(),
   }),

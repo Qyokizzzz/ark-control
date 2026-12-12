@@ -23,6 +23,13 @@ using nlohmann::json;
 constexpr char command[] = "ArkControl.GrantDino";
 constexpr char responseTag[] = "ARK_CONTROL_PLAYER_GRANTS_V2";
 constexpr char mapRulesTag[] = "ARK_CONTROL_DINO_MAP_RULES_V1";
+constexpr char stryderRigsTag[] = "ARK_CONTROL_STRYDER_RIGS_V1";
+constexpr char stryderBlueprint[] =
+    "Blueprint'/Game/Genesis2/Dinos/TekStrider/TekStrider_Character_BP.TekStrider_Character_BP'";
+constexpr std::array<std::string_view, 4> stryderHeadRigs{
+    "Harvester", "SilenceCannon", "Machinegun", "Radar"};
+constexpr std::array<std::string_view, 4> stryderBodyRigs{
+    "Shield", "OnesidedShield", "LargeCannon", "Saddlebags"};
 constexpr char soulTrapBlueprint[] =
     "Blueprint'/Game/Mods/DinoStorage2/SoulTrap_DS.SoulTrap_DS'";
 constexpr char cryopodBlueprint[] =
@@ -69,6 +76,42 @@ UClass* LoadClass(const std::string& blueprint, UClass* parent) {
   FString path(blueprint.c_str());
   auto* type = UVictoryCore::BPLoadClass(&path);
   return type && type->IsChildOf(parent) ? type : nullptr;
+}
+
+// Stryder blueprints store each rig in an equipment slot and mirror the index
+// in reflected properties for the mesh and rig behavior.
+bool EquipStryderRig(APrimalDinoCharacter& dino, EPrimalEquipmentType::Type slot,
+                   const char* enabledName, const char* indexName,
+                   std::string_view suffix, int index) {
+  auto* inventory = dino.MyInventoryComponentField();
+  auto* enabled = dino.FindProperty(FName(enabledName, EFindName::FNAME_Add));
+  auto* attachmentIndex = dino.FindProperty(FName(indexName, EFindName::FNAME_Add));
+  const auto asset = "PrimalItemArmor_TekStrider" + std::string(suffix);
+  auto* type = LoadClass("Blueprint'/Game/Genesis2/CoreBlueprints/Items/Saddle/" +
+                            asset + "." + asset + "'", UPrimalItem::GetPrivateStaticClass());
+  if (!inventory || !enabled || !attachmentIndex || !type) return false;
+
+  auto* existing = inventory->GetEquippedItemOfType(slot);
+  if (!existing || existing->ClassField() != type) {
+    if (existing) {
+      existing->bForceDropDestruction().Set(true);
+      existing->RemoveItemFromInventory(true, false);
+    }
+    auto* added = UPrimalItem::AddNewItem(type, inventory, true, true, 1, true, 1,
+                                         false, 0, false, nullptr, 0, false, false);
+    if (!added || inventory->GetEquippedItemOfType(slot) != added) return false;
+  }
+
+  enabled->Set(&dino, true);
+  attachmentIndex->Set(&dino, index);
+  return true;
+}
+
+int RigIndex(const json& rigs, const char* key) {
+  const auto setting = rigs.find(key);
+  if (setting == rigs.end() || !setting->is_number_integer() ||
+      *setting < 0 || *setting >= 4) return -1;
+  return setting->get<int>();
 }
 
 void TameForDelivery(APrimalDinoCharacter& dino, AShooterPlayerController& player) {
@@ -310,6 +353,16 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
     }}};
   }
 
+  const auto rigs = request.find("stryderRigs");
+  int headRig = -1;
+  int bodyRig = -1;
+  if (rigs != request.end()) {
+    if (blueprint != stryderBlueprint || !rigs->is_object()) return {{"outcome", "rigs-rejected"}};
+    headRig = RigIndex(*rigs, "head");
+    bodyRig = RigIndex(*rigs, "body");
+    if (headRig < 0 || bodyRig < 0) return {{"outcome", "rigs-rejected"}};
+  }
+
   const auto& inputPoints = request.at("points");
   if (!inputPoints.is_array() || inputPoints.size() != grantStats.size()) return {{"outcome", "stats-rejected"}};
   Points points{};
@@ -374,6 +427,13 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
   } else if (!SetStats(*dino, *status, points, level)) {
     return {{"outcome", "stats-rejected"}};
   }
+  if (rigs != request.end() &&
+      (!EquipStryderRig(*dino, EPrimalEquipmentType::Hat, "set head attachment",
+                      "head attachment index", stryderHeadRigs[headRig], headRig) ||
+       !EquipStryderRig(*dino, EPrimalEquipmentType::Shirt, "set chest attachment",
+                      "chest attachment index", stryderBodyRigs[bodyRig], bodyRig)))
+    return {{"outcome", "rigs-rejected"}};
+
   if (!toInventory) {
     attempted = true;
     dino.release();
@@ -598,8 +658,8 @@ void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* wor
     connection->SendMessageW(packet->Id, 0, &reply);
     return;
   }
-  if (lease == "map-rules" && !(input >> extra)) {
-    FString reply(mapRulesTag);
+  if ((lease == "map-rules" || lease == "stryder-rigs") && !(input >> extra)) {
+    FString reply(lease == "map-rules" ? mapRulesTag : stryderRigsTag);
     connection->SendMessageW(packet->Id, 0, &reply);
     return;
   }

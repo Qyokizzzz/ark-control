@@ -9,6 +9,7 @@ import {
   DialogContent,
   DialogTitle,
   Link,
+  MenuItem,
   Stack,
   TextField,
   Typography,
@@ -17,6 +18,10 @@ import {
 import { Link as RouterLink } from 'react-router';
 import {
   DINO_GRANT_STAT_MAX,
+  STRYDER_SPECIES_ID,
+  defaultStryderRigs,
+  stryderBodyRigs,
+  stryderHeadRigs,
   createOperationId,
   dinoGrantOutcomeLabels,
   dinoGrantSpecies,
@@ -32,12 +37,16 @@ import type {
   GrantInspectionView,
   ManagedPlayer,
   PlayerLotteryPrize,
+  StryderRigs,
 } from '@ark-control/common';
 import { request } from '@/api';
 import { readGrantInspection, useGrantInspection } from './useGrantInspection';
 
 type Species = (typeof dinoGrantSpecies)[number];
-type DinoPrizeFields = Pick<Extract<PlayerLotteryPrize, { kind: 'dino' }>, 'speciesId' | 'stats'>;
+type DinoPrizeFields = Pick<
+  Extract<PlayerLotteryPrize, { kind: 'dino' }>,
+  'speciesId' | 'stats' | 'stryderRigs'
+>;
 type DinoGrantDialogProps = { onClose: () => void } & (
   | {
       player: ManagedPlayer;
@@ -88,7 +97,11 @@ export default function DinoGrantDialog({
   const [species, setSpecies] = useState<Species | null>(
     () => dinoGrantSpecies.find((entry) => entry.id === initial?.speciesId) ?? null,
   );
-  const [stats, setStats] = useState<DinoStats>(initial?.stats ?? zero);
+  const [stats, setStats] = useState<DinoStats>(() => ({ ...(initial?.stats ?? zero), speed: 0 }));
+  const [stryderRigs, setStryderRigs] = useState<StryderRigs>(
+    initial?.stryderRigs ?? defaultStryderRigs,
+  );
+  const isStryder = species?.id === STRYDER_SPECIES_ID;
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState<{ key: string; result: GrantInspectionView }>();
@@ -131,14 +144,15 @@ export default function DinoGrantDialog({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (submitting || !species || !profile || !canSubmit) return;
+    const selection = { speciesId: species.id, stats, ...(isStryder && { stryderRigs }) };
     if (onPrize) {
-      onPrize({ speciesId: species.id, stats });
+      onPrize(selection);
       return;
     }
     const { scopeId, steamId } = player;
     setSubmitting(true);
     setError(null);
-    const target = { speciesId: species.id, stats, scopeId, steamId };
+    const target = { ...selection, scopeId, steamId };
     const value = JSON.stringify(target);
     if (lastRequest.current?.value !== value)
       lastRequest.current = { value, id: createOperationId() };
@@ -221,6 +235,7 @@ export default function DinoGrantDialog({
               isOptionEqualToValue={(option, selected) => option.id === selected.id}
               onChange={(_event, option) => {
                 setSpecies(option);
+                setStryderRigs(defaultStryderRigs);
                 setVerified(undefined);
                 setStats(zero);
                 setError(null);
@@ -243,6 +258,48 @@ export default function DinoGrantDialog({
               disabled={submitting}
               renderInput={(params) => <TextField {...params} label="恐龙种类" />}
             />
+            {isStryder && (
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+                <TextField
+                  fullWidth
+                  select
+                  label="头部配件"
+                  value={stryderRigs.head}
+                  onChange={(event) =>
+                    setStryderRigs((current) => ({
+                      ...current,
+                      head: Number(event.target.value),
+                    }))
+                  }
+                  disabled={submitting}
+                >
+                  {stryderHeadRigs.map((label, index) => (
+                    <MenuItem key={label} value={index}>
+                      {label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+                <TextField
+                  fullWidth
+                  select
+                  label="身体配件"
+                  value={stryderRigs.body}
+                  onChange={(event) =>
+                    setStryderRigs((current) => ({
+                      ...current,
+                      body: Number(event.target.value),
+                    }))
+                  }
+                  disabled={submitting}
+                >
+                  {stryderBodyRigs.map((label, index) => (
+                    <MenuItem key={label} value={index}>
+                      {label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Stack>
+            )}
             <TextField
               label="物种等级上限"
               value={
@@ -322,30 +379,34 @@ export default function DinoGrantDialog({
                         gap: 2,
                       }}
                     >
-                      {profile.stats.map((stat) => {
-                        const wrong =
-                          !Number.isInteger(stats[stat]) ||
-                          stats[stat] < 0 ||
-                          stats[stat] > DINO_GRANT_STAT_MAX;
-                        return (
-                          <TextField
-                            key={stat}
-                            type="number"
-                            label={dinoStatLabels[stat]}
-                            value={stats[stat]}
-                            onChange={(event) =>
-                              setStats((current) => ({
-                                ...current,
-                                [stat]: Number(event.target.value),
-                              }))
-                            }
-                            error={wrong}
-                            helperText={wrong ? '请输入 0～254 的整数。' : undefined}
-                            slotProps={{ htmlInput: { min: 0, max: DINO_GRANT_STAT_MAX, step: 1 } }}
-                            disabled={submitting}
-                          />
-                        );
-                      })}
+                      {profile.stats
+                        .filter((stat) => stat !== 'speed')
+                        .map((stat) => {
+                          const wrong =
+                            !Number.isInteger(stats[stat]) ||
+                            stats[stat] < 0 ||
+                            stats[stat] > DINO_GRANT_STAT_MAX;
+                          return (
+                            <TextField
+                              key={stat}
+                              type="number"
+                              label={dinoStatLabels[stat]}
+                              value={stats[stat]}
+                              onChange={(event) =>
+                                setStats((current) => ({
+                                  ...current,
+                                  [stat]: Number(event.target.value),
+                                }))
+                              }
+                              error={wrong}
+                              helperText={wrong ? '请输入 0～254 的整数。' : undefined}
+                              slotProps={{
+                                htmlInput: { min: 0, max: DINO_GRANT_STAT_MAX, step: 1 },
+                              }}
+                              disabled={submitting}
+                            />
+                          );
+                        })}
                     </Box>
                     <Stack direction="row" flexWrap="wrap" gap={2}>
                       <Typography color={remaining < 0 ? 'error' : 'text.primary'}>

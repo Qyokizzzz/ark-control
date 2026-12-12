@@ -16,7 +16,10 @@ import {
   DINO_GRANT_PLUGIN,
   DINO_MAP_RULES_FEATURE,
   PLAYER_GRANTS_FEATURE,
+  STRYDER_RIGS_FEATURE,
+  STRYDER_SPECIES_ID,
   TITAN_SOUL_GRANTS_FEATURE,
+  defaultStryderRigs,
   dinoGrantResultLabel,
   dinoLevel,
   dinoStatKeys,
@@ -185,6 +188,10 @@ export class DinoGrantsService {
             stats: prize.stats,
             level: species!.fixedLevel || dinoLevel(prize.stats),
             mode: species!.mode,
+            stryderRigs:
+              prize.speciesId === STRYDER_SPECIES_ID
+                ? (prize.stryderRigs ?? defaultStryderRigs)
+                : undefined,
           }
         : {
             ...queued,
@@ -219,6 +226,8 @@ export class DinoGrantsService {
   async enqueue(input: PlayerDinoGrantInput): Promise<DinoGrantView> {
     return this.db.transaction(async (connection) => {
       const { scopeId, steamId, speciesId, stats, inspectionId, idempotencyKey } = input;
+      const stryderRigs =
+        speciesId === STRYDER_SPECIES_ID ? (input.stryderRigs ?? defaultStryderRigs) : undefined;
       const { actorId } = await this.grantAccess(scopeId, steamId, false, connection);
       const existing = await this.db.get('dino-grants', idempotencyKey, connection);
       if (existing) {
@@ -229,7 +238,11 @@ export class DinoGrantsService {
           existing.scopeId !== scopeId ||
           existing.steamId !== steamId ||
           existing.speciesId !== speciesId ||
-          !isDeepStrictEqual(existing.stats, stats)
+          !isDeepStrictEqual(existing.stats, stats) ||
+          !isDeepStrictEqual(
+            existing.stryderRigs ?? (input.stryderRigs ? undefined : stryderRigs),
+            stryderRigs,
+          )
         )
           throw new BusinessError('IDEMPOTENCY_CONFLICT', '此请求编号已用于另一项发放操作。', 409);
         return dinoGrantView(existing);
@@ -270,12 +283,17 @@ export class DinoGrantsService {
         stats,
         level,
         mode: profile.mode,
+        stryderRigs,
       };
       await this.db.put('dino-grants', grant, connection);
       await this.control.audit(
         '添加恐龙',
         steamId,
-        getDinoGrantSpecies(speciesId)?.name + ' Lv.' + level + ' · ' + JSON.stringify(stats),
+        getDinoGrantSpecies(speciesId)?.name +
+          ' Lv.' +
+          level +
+          ' · ' +
+          JSON.stringify({ ...stats, stryderRigs }),
         connection,
       );
       return dinoGrantView(grant);
@@ -366,8 +384,17 @@ export class DinoGrantsService {
           409,
         );
       const species = input.kind === 'dino-info' ? getDinoGrantSpecies(input.speciesId) : undefined;
-      if (kind === 'dino-map-info' || species?.mode === 'soul') {
-        const feature = species?.mapCapExempt ? TITAN_SOUL_GRANTS_FEATURE : DINO_MAP_RULES_FEATURE;
+      if (
+        kind === 'dino-map-info' ||
+        species?.mode === 'soul' ||
+        species?.id === STRYDER_SPECIES_ID
+      ) {
+        const feature =
+          species?.id === STRYDER_SPECIES_ID
+            ? STRYDER_RIGS_FEATURE
+            : species?.mapCapExempt
+              ? TITAN_SOUL_GRANTS_FEATURE
+              : DINO_MAP_RULES_FEATURE;
         const host = await this.db.get('hosts', target.hostId, connection);
         if (!host?.features?.includes(feature))
           throw new BusinessError(
@@ -508,6 +535,10 @@ export class DinoGrantsService {
             job.mode === 'soul' &&
             needsUpdatedSoulGrant(job.speciesId));
         if (requiresUpdatedAgent && !host.features.includes(DINO_MAP_RULES_FEATURE)) continue;
+        const requiresStryderRigs =
+          (job.kind === 'dino-info' && job.speciesId === STRYDER_SPECIES_ID) ||
+          (job.kind === 'dino' && Boolean(job.stryderRigs));
+        if (requiresStryderRigs && !host.features.includes(STRYDER_RIGS_FEATURE)) continue;
         const requiresSoulSupport = isGrantInspection(job)
           ? job.kind === 'dino-info' && getDinoGrantSpecies(job.speciesId)?.mapCapExempt
           : job.kind !== 'materials' && job.mode === 'soul';
@@ -554,6 +585,7 @@ export class DinoGrantsService {
           kind: 'dino',
           speciesId: job.speciesId,
           stats: job.stats,
+          stryderRigs: job.stryderRigs,
           mode: job.mode,
           level: job.level,
         };

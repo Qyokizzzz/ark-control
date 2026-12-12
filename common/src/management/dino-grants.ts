@@ -6,6 +6,27 @@ export const DINO_GRANT_RCON = 'ArkControl.GrantDino';
 export const DINO_GRANT_RULES_RCON = DINO_GRANT_RCON + ' map-rules';
 export const DINO_GRANT_RULES_READY = 'ARK_CONTROL_DINO_MAP_RULES_V1';
 export const DINO_GRANT_STAT_MAX = 254;
+export const STRYDER_SPECIES_ID = 'tekstrider_character_bp';
+export const STRYDER_RIGS_FEATURE = 'stryder-rigs-v1';
+export const STRYDER_RIGS_READY = 'ARK_CONTROL_STRYDER_RIGS_V1';
+export const STRYDER_RIGS_RCON = DINO_GRANT_RCON + ' stryder-rigs';
+
+export const stryderHeadRigs = ['采集钻头', '静音炮', '脉冲炮', '追踪雷达'] as const;
+export const stryderBodyRigs = ['护盾发生器', '定向护盾', '相位炮', '资源背包'] as const;
+export const stryderRigsSchema = z.strictObject({
+  head: z
+    .number()
+    .int()
+    .min(0)
+    .max(stryderHeadRigs.length - 1),
+  body: z
+    .number()
+    .int()
+    .min(0)
+    .max(stryderBodyRigs.length - 1),
+});
+export type StryderRigs = z.infer<typeof stryderRigsSchema>;
+export const defaultStryderRigs: Readonly<StryderRigs> = { head: 0, body: 3 };
 
 export const dinoStatKeys = [
   'health',
@@ -45,7 +66,7 @@ const soulDelivery = new Set([
 ]);
 const landDelivery = new Set([
   'titanosaur_character_bp',
-  'tekstrider_character_bp',
+  STRYDER_SPECIES_ID,
   'icegolem_character_bp',
   'liopleurodon_character_bp',
 ]);
@@ -108,6 +129,7 @@ export const dinoGrantOutcomes = [
   'level-limit',
   'species-unavailable',
   'stats-rejected',
+  'rigs-rejected',
   'pod-failed',
   'soul-mod-unavailable',
   'soul-failed',
@@ -124,6 +146,7 @@ export const dinoGrantOutcomeLabels: Record<DinoGrantOutcome, string> = {
   'level-limit': '生成等级超过目标地图的驯养等级上限',
   'species-unavailable': '此地图无法生成所选恐龙',
   'stats-rejected': '游戏校验恐龙属性失败',
+  'rigs-rejected': '游戏未能装上所选的跨步者配件',
   'pod-failed': '游戏未能封装低温舱',
   'soul-mod-unavailable': '请在目标地图启用 Dino Storage v2（1609138312）',
   'soul-failed': '游戏未能封装灵魂球',
@@ -158,6 +181,7 @@ export interface DinoGrant extends DinoGrantView {
   kind?: 'dino';
   scopeId: string;
   stats: DinoStats;
+  stryderRigs?: StryderRigs;
   actorId: string;
   hostId: string | null;
   instanceId: string | null;

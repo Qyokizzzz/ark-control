@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { INI_SECTIONS, MAX_TAME_LEVEL_CLAMP, gameIniIssue } from '../game-config';
 import { gameConfigSchema } from '../schemas';
 import {
+  STRYDER_SPECIES_ID,
+  defaultStryderRigs,
   dinoGrantSpecies,
   dinoLevel,
   dinoStatsSchema,
@@ -47,6 +49,35 @@ describe('Player grants', () => {
       playerDinoGrantInputSchema.safeParse({ ...input, inspectionId: target.idempotencyKey })
         .success,
     ).toBe(true);
+  });
+
+  it('accepts Stryder rigs only for Stryders and excludes speed from new grants', () => {
+    const input = {
+      ...target,
+      speciesId: STRYDER_SPECIES_ID,
+      stats: points,
+      inspectionId: target.idempotencyKey,
+    };
+    expect(defaultStryderRigs).toEqual({ head: 0, body: 3 });
+    expect(
+      playerDinoGrantInputSchema.parse({ ...input, stryderRigs: { head: 3, body: 2 } }).stryderRigs,
+    ).toEqual({ head: 3, body: 2 });
+    expect(
+      playerDinoGrantInputSchema.safeParse({ ...input, stryderRigs: { head: 4, body: 2 } }).success,
+    ).toBe(false);
+    expect(
+      playerDinoGrantInputSchema.safeParse({
+        ...input,
+        speciesId: 'rex_character_bp',
+        stryderRigs: defaultStryderRigs,
+      }).success,
+    ).toBe(false);
+    expect(
+      playerDinoGrantInputSchema.safeParse({ ...input, stats: { ...points, speed: 1 } }).success,
+    ).toBe(false);
+    expect(previewDinoGrant(getDinoGrantSpecies('rex_character_bp')!, 450).stats).not.toContain(
+      'speed',
+    );
   });
 
   it('distinguishes fixed-level Titans, Mek and species forbidden in a Cryopod', () => {
