@@ -4,6 +4,7 @@ import { DINO_GRANT_PLUGIN } from '@common/management/dino-grants';
 import { PLAYER_GRANTS_FEATURE } from '@common/management/player-grants';
 import { PLAYER_GUARD_FEATURE, PLAYER_GUARD_PLUGIN } from '@common/management/player-guard';
 import { QQ_COMMANDS_FEATURE, QQ_COMMANDS_PLUGIN } from '@common/management/qq-player-commands';
+import { MAP_PERFORMANCE_FEATURE, PERFORMANCE_PLUGIN } from '@common/performance';
 import type { Command, GameBranch, PlayerScope } from '@common/types';
 
 export const SERVER_PLUGINS_FEATURE = 'server-plugins-v1';
@@ -27,6 +28,7 @@ export const pluginIdSchema = z.enum([
   DINO_GRANT_PLUGIN,
   PLAYER_GUARD_PLUGIN,
   QQ_COMMANDS_PLUGIN,
+  PERFORMANCE_PLUGIN,
 ]);
 export const pluginBranchSchema = z.enum(['public', 'preaquatica']);
 export type ServerPluginId = z.infer<typeof pluginIdSchema>;
@@ -79,6 +81,11 @@ export const serverPlugins: Record<
     folder: 'ArkControlQqCommands',
     dll: 'ArkControlQqCommands.dll',
   },
+  [PERFORMANCE_PLUGIN]: {
+    name: '性能分析插件',
+    folder: 'ArkControlPerformance',
+    dll: 'ArkControlPerformance.dll',
+  },
   'improved-commands': {
     name: 'ImprovedCommands',
     folder: 'ImprovedCommands',
@@ -127,6 +134,7 @@ const pluginFeatures: Partial<Record<PluginKey, string>> = {
   [DINO_GRANT_PLUGIN]: PLAYER_GRANTS_FEATURE,
   [PLAYER_GUARD_PLUGIN]: PLAYER_GUARD_FEATURE,
   [QQ_COMMANDS_PLUGIN]: QQ_COMMANDS_FEATURE,
+  [PERFORMANCE_PLUGIN]: MAP_PERFORMANCE_FEATURE,
 };
 
 export function unsupportedPlugin(ids: readonly PluginKey[], features: readonly string[] = []) {

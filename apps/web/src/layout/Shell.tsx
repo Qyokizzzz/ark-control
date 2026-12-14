@@ -22,6 +22,7 @@ import {
   ArrowSquareOutIcon,
   BellIcon,
   CalendarDotsIcon,
+  ChartLineUpIcon,
   CaretRightIcon,
   DatabaseIcon,
   GearSixIcon,
@@ -56,6 +57,7 @@ const navigation = [
     icon: PlanetIcon,
     permission: /^(maps|clusters|backups|logs|schedules|subscriptions|connections)\./,
   },
+  { path: '/performance', label: '性能监控', icon: ChartLineUpIcon, permission: /^maps\.read$/ },
   { path: '/shop', label: '商店管理', icon: DatabaseIcon, permission: /^shop\./ },
   {
     path: '/players',
@@ -149,15 +151,12 @@ export default function Shell() {
     navigate('/logs?tab=deliveries');
   }, [navigate]);
   const handleMenuClick = useCallback(() => setDrawer((value) => !value), []);
-  const orderedPaths = useMemo(
-    () => [
-      ...new Set([
-        ...(savedOrder ?? []).filter((path) => navigationByPath.has(path)),
-        ...navigationByPath.keys(),
-      ]),
-    ],
-    [savedOrder],
-  );
+  const orderedPaths = useMemo(() => {
+    const paths = (savedOrder ?? []).filter((path) => navigationByPath.has(path));
+    if (paths.includes('/instances') && !paths.includes('/performance'))
+      paths.splice(paths.indexOf('/instances') + 1, 0, '/performance');
+    return [...new Set([...paths, ...navigationByPath.keys()])];
+  }, [savedOrder]);
   const handleNavigationClick = useCallback(() => {
     setDrawer(false);
     setQuery('');

@@ -1,0 +1,7 @@
+{
+  "FullName": "ArkControlPerformance",
+  "Description": "ASE server tick intervals, game thread CPU and process CPU.",
+  "Version": 1.0,
+  "MinApiVersion": 3.55,
+  "Dependencies": []
+}

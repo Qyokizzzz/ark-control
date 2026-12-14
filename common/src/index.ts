@@ -10,3 +10,4 @@ export * from './connections/index';
 export * from './management/index';
 export * from './workspaces/index';
 export * from './server-plugins/index';
+export * from './performance';

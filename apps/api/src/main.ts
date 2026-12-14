@@ -35,6 +35,8 @@ import { AgentGuard, AgentsController, AgentsService, EnrollmentController } fro
 import { AgentPackageController } from '@/agents/agent-package.controller';
 import { AgentBackupsController, BackupsController } from '@/backups';
 import { MaintenanceService } from '@/maintenance.service';
+import { PerformanceController } from '@/performance/controller';
+import { PerformanceHistory } from '@/performance/history';
 import { PlayerLinksService } from '@/qq/player-links';
 import { QqCoinCommands } from '@/qq/coin-commands';
 import {
@@ -90,6 +92,7 @@ class HealthController {
 }
 @Module({
   controllers: [
+    PerformanceController,
     WorkspacesController,
     PlatformWorkspacesController,
     ManagementController,
@@ -121,6 +124,7 @@ class HealthController {
     ConnectionRuntimeController,
   ],
   providers: [
+    PerformanceHistory,
     WorkspacesService,
     ManagementService,
     DinoGrantsService,

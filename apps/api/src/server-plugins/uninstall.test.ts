@@ -57,6 +57,7 @@ vi.mock('@/workspaces/access', () => ({
 }));
 
 import { AgentsService } from '../agents/agents.service';
+import { PerformanceHistory } from '../performance/history';
 import { newInstanceCommand } from '@/control/lifecycle';
 import { ServerPluginsService } from './index';
 
@@ -143,6 +144,7 @@ async function fixture() {
     db as never,
     { agentConfigurations: async () => [] } as never,
     {} as never,
+    new PerformanceHistory(),
   );
   const submit = (
     maps: Instance[],

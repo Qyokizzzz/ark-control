@@ -398,6 +398,7 @@ export interface AgentFileTask extends FileTask {
   source: ServerFiles | null;
 }
 export interface InstanceReport {
+  performance?: import('@common/performance').PerformanceWindow[];
   plugins?: PluginReport;
   verifiedClusterAdminRevision?: string;
   serverFileId?: string | null;

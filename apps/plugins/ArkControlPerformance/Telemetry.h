@@ -1,0 +1,112 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+
+namespace Performance {
+using Clock = std::chrono::steady_clock;
+using Milliseconds = std::chrono::duration<double, std::milli>;
+
+struct CpuReading {
+  std::uint32_t threadId{};
+  std::optional<std::uint64_t> thread100ns, process100ns;
+};
+
+inline std::optional<double> Utilization(std::optional<std::uint64_t> first,
+    std::optional<std::uint64_t> last, double elapsedMs) {
+  if (!first || !last || *last < *first || elapsedMs <= 0) return {};
+  return static_cast<double>(*last - *first) / (100.0 * elapsedMs);
+}
+
+struct Scope {
+  std::uint64_t calls{};
+  double totalMs{}, maxMs{};
+
+  void Add(double ms) noexcept {
+    ++calls;
+    totalMs += ms;
+    maxMs = std::max(maxMs, ms);
+  }
+};
+
+struct Timings {
+  std::optional<Scope> gameMode, gameState, saveWorld;
+};
+
+struct Sample {
+  std::int64_t sampledAtMs{}, windowMs{};
+  std::size_t frames{}, slowFrames{};
+  double fps{}, avgMs{}, p95Ms{}, p99Ms{}, maxMs{};
+  std::optional<double> threadCpuPercent, processCpuPercent;
+  Timings scopes;
+};
+
+class Window {
+ public:
+  void Reset() noexcept { active = false; }
+
+  // Capture CPU only at boundaries. One monotonic clock read per tick, no heap allocation.
+  template <typename CpuSource>
+  std::optional<Sample> Tick(Clock::time_point now, CpuSource readCpu) {
+    if (!active || now < previous || frames == intervals.size()) {
+      Begin(now, readCpu());
+      return {};
+    }
+    intervals[frames++] = Milliseconds(now - previous).count();
+    previous = now;
+    if (now - start < std::chrono::seconds(5)) return {};
+    const auto cpu = readCpu();
+    const double elapsed = Milliseconds(now - start).count();
+    Sample sample{};
+    sample.windowMs = std::chrono::round<std::chrono::milliseconds>(now - start).count();
+    sample.frames = frames;
+    sample.avgMs = elapsed / frames;
+    sample.fps = 1000.0 * frames / elapsed;
+    // Nearest-rank percentiles, including all stalls and any time spent waiting for the tick cap.
+    std::sort(intervals.begin(), intervals.begin() + frames);
+    sample.p95Ms = intervals[(95 * frames - 1) / 100];
+    sample.p99Ms = intervals[(99 * frames - 1) / 100];
+    sample.maxMs = intervals[frames - 1];
+    sample.slowFrames = std::count_if(intervals.begin(), intervals.begin() + frames,
+        [](double duration) { return duration >= 100.0; });
+    if (first.threadId == cpu.threadId) {
+      sample.threadCpuPercent = Utilization(first.thread100ns, cpu.thread100ns, elapsed);
+      if (sample.threadCpuPercent && *sample.threadCpuPercent > 100.0)
+        sample.threadCpuPercent = 100.0; // Windows charges CPU time in discrete increments.
+    }
+    sample.processCpuPercent = Utilization(first.process100ns, cpu.process100ns, elapsed);
+    Begin(now, cpu);
+    return sample;
+  }
+
+ private:
+  void Begin(Clock::time_point now, CpuReading cpu) {
+    active = true;
+    start = previous = now;
+    frames = 0;
+    first = cpu;
+  }
+
+  bool active{};
+  Clock::time_point start{}, previous{};
+  CpuReading first;
+  std::array<double, 8192> intervals{};
+  std::size_t frames{};
+};
+
+struct History {
+  std::array<Sample, 6> windows{};
+  std::size_t count{};
+
+  void Append(const Sample& sample) noexcept {
+    if (count == windows.size()) {
+      std::move(windows.begin() + 1, windows.end(), windows.begin());
+      --count;
+    }
+    windows[count++] = sample;
+  }
+};
+}

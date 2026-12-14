@@ -1,0 +1,87 @@
+import type { PerformanceSample } from '@ark-control/common';
+import { PERFORMANCE_FRESH_MS } from '@ark-control/common';
+
+export const metrics = {
+  fps: ['服务器帧率', 'FPS'],
+  p95Ms: ['P95 帧间隔', 'ms'],
+  threadCpuPercent: ['游戏主线程', '%'],
+  slowFrames: ['慢帧数', ''],
+  avgMs: ['平均帧间隔', 'ms'],
+  p99Ms: ['P99 帧间隔', 'ms'],
+  maxMs: ['最长帧间隔', 'ms'],
+  processCpuPercent: ['地图进程 CPU', '%'],
+} as const;
+
+export type Metric = keyof typeof metrics;
+
+export const clock = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  hour12: false,
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+export function cpuFrameMs(sample: PerformanceSample) {
+  return sample.threadCpuPercent !== null && sample.frames > 0
+    ? (sample.windowMs * sample.threadCpuPercent) / 100 / sample.frames
+    : null;
+}
+
+// Compare only windows with a valid thread reading. Missing readings are not idle time.
+export function analyzeWindows(history: PerformanceSample[]) {
+  let busyMs = 0;
+  let measuredMs = 0;
+  let slowFrames = 0;
+  let worst: PerformanceSample | undefined;
+  for (const sample of history) {
+    if (sample.threadCpuPercent !== null) {
+      measuredMs += sample.windowMs;
+      if (sample.threadCpuPercent >= 90) busyMs += sample.windowMs;
+    }
+    slowFrames += sample.slowFrames;
+    if (sample.slowFrames && (!worst || sample.maxMs > worst.maxMs)) worst = sample;
+  }
+  return { busyPercent: measuredMs ? (busyMs * 100) / measuredMs : null, slowFrames, worst };
+}
+
+export function trendPoints(history: PerformanceSample[], metric: Metric) {
+  const start = history.at(0)?.sampledAtMs ?? 0;
+  const duration = (history.at(-1)?.sampledAtMs ?? 0) - start;
+  const top = Math.max(1, Math.ceil(Math.max(...history.map((item) => item[metric] ?? 0)) * 1.1));
+  const points = history.flatMap((sample, index) => {
+    const value = sample[metric];
+    if (value === null) return [];
+    const previous = history[index - 1];
+    const gap =
+      !previous ||
+      previous[metric] === null ||
+      previous.pid !== sample.pid ||
+      sample.sampledAtMs - previous.sampledAtMs > PERFORMANCE_FRESH_MS;
+    return [
+      {
+        value,
+        time: sample.sampledAtMs,
+        x: duration > 0 ? ((sample.sampledAtMs - start) * 100) / duration : 50,
+        y: 100 - (value * 100) / top,
+        gap,
+      },
+    ];
+  });
+  return { top, points };
+}
+
+export function scopeTotals(history: PerformanceSample[]) {
+  return (['gameMode', 'gameState', 'saveWorld'] as const).flatMap((key) => {
+    const rows = history.flatMap((sample) => sample.scopes?.[key] ?? []);
+    if (!rows.length) return [];
+    return [
+      {
+        key,
+        calls: rows.reduce((sum, row) => sum + row.calls, 0),
+        totalMs: rows.reduce((sum, row) => sum + row.totalMs, 0),
+        maxMs: Math.max(...rows.map((row) => row.maxMs)),
+      },
+    ];
+  });
+}

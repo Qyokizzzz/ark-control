@@ -9,6 +9,7 @@ import {
   ARKSHOP_SHARED_WALLET_FEATURE,
   CLUSTER_ADMIN_PASSWORD_FEATURE,
   CONFIG_SYNC_FEATURE,
+  MAP_PERFORMANCE_FEATURE,
   PLAYER_GRANTS_FEATURE,
   PLAYER_GUARD_FEATURE,
   QQ_COMMANDS_FEATURE,
@@ -55,6 +56,7 @@ import { DinoGrantRuntime } from '@/management/dino-grants';
 import { nativePlayerRelays } from '@/management/native-player-events';
 import { queryBranchBuilds } from '@/runtime/branches';
 import { steamCmd } from '@/runtime/install';
+import { readPerformance } from '@/runtime/performance';
 import { redactText } from '@/privacy';
 
 async function enrollmentCode() {
@@ -359,6 +361,14 @@ async function main() {
           si.currentLoad(),
           statfs(config.root).catch(() => null),
         ]);
+        const reports = await runtime.reports(instances);
+        if (process.platform === 'win32') {
+          await Promise.all(
+            reports.map(async (report) => {
+              report.performance = await readPerformance(config.root, report);
+            }),
+          );
+        }
         const metrics: ResourceMetrics = {
           cpuPercent: Math.max(0, Math.min(100, load.currentLoad)),
           cpuCores: os.cpus().length,
@@ -376,6 +386,7 @@ async function main() {
             'server-files-v1',
             SHARED_MAP_FILES_FEATURE,
             CONFIG_SYNC_FEATURE,
+            MAP_PERFORMANCE_FEATURE,
             SERVER_PLUGINS_FEATURE,
             ARKSHOP_UI_PLUGIN_FEATURE,
             ARKSHOP_WALLET_FEATURE,
@@ -404,7 +415,7 @@ async function main() {
           serverFiles: library.reports(),
           filesScanComplete: library.scanComplete(),
           metrics,
-          instances: await runtime.reports(instances),
+          instances: reports,
           runningCommands: [...running.keys()],
           warnings: [
             ...(data.warnings ?? []),

@@ -2,6 +2,57 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const en: Record<string, string> = {
+  性能监控: 'Performance',
+  游戏模式: 'Game mode',
+  游戏状态: 'Game state',
+  存档调用: 'Save calls',
+  累计慢帧: 'Total slow frames',
+  '主线程占用 ≥ 90% 的时长占比': 'Measured time with game thread CPU ≥ 90%',
+  最慢帧所在采样段: 'Window with the slowest frame',
+  '查看各地图的服务端帧率、主线程负载和卡顿情况。页面每 6 秒获取一次数据。':
+    'Monitor server FPS, game thread load and slow frames across maps. Updates every 6 seconds.',
+  暂无可监控的地图: 'No maps available for monitoring',
+  '请检查搜索条件及查看地图权限。': 'Check your search and map viewing permissions.',
+  地图详情: 'Map details',
+  服务端插件: 'Server plugins',
+  服务器帧率: 'Server FPS',
+  'P95 帧间隔': 'P95 frame time',
+  'P99 帧间隔': 'P99 frame time',
+  游戏主线程: 'Game thread CPU',
+  慢帧数: 'Slow frames',
+  平均帧间隔: 'Average frame time',
+  最长帧间隔: 'Longest frame time',
+  '地图进程 CPU': 'Map process CPU',
+  '每帧主线程 CPU 时间': 'Game thread CPU time per frame',
+  样本接收时间: 'Received at',
+  'CPU 以单个逻辑核为 100%，地图进程包含所有线程。':
+    '100% CPU represents one logical core. The map process includes all threads.',
+  '本次 {{seconds}} 秒，共 {{frames}} 帧。慢帧指间隔 ≥ 100 ms 的帧。帧间隔包含等待，CPU 时间仅统计实际运算。':
+    '{{frames}} frames in {{seconds}} seconds. Slow frames take 100 ms or more. Frame intervals include waits, CPU time excludes them.',
+  '主机离线，无法接收样本。': 'Host offline. Sampling is unavailable.',
+  '地图运行后开始采样。': 'Sampling starts when the map is running.',
+  '性能分析插件仅支持 Windows 版 ASE。': 'The profiler only supports ASE on Windows.',
+  '请更新主机助手，以接收性能样本。': 'Update the host agent to receive performance samples.',
+  '请在服务端插件中上传 ArkControlPerformance 压缩包，安装到此地图后重新启动。':
+    'Upload ArkControlPerformance in Server plugins, install it on this map and restart the map.',
+  '未检测到性能分析插件加载，请检查 ArkApi 日志。':
+    'The profiler was not detected as loaded. Check the ArkApi log.',
+  '采样已中断，请检查插件和主机助手。': 'Sampling interrupted. Check the plugin and host agent.',
+  '等待首个样本，请确认已安装并加载性能分析插件。':
+    'Waiting for the first sample. Check that the profiler is installed and loaded.',
+  '最近 15 分钟': 'Last 15 minutes',
+  趋势指标: 'Metric',
+  暂无可用样本: 'No samples available',
+  '按主机采样时间绘制，管理服务重启后清空。':
+    'Chart uses host sample times. History resets when the API restarts.',
+  任务计时: 'Task timings',
+  调用次数: 'Calls',
+  累计耗时: 'Total',
+  单次最长: 'Longest call',
+  '统计最近 15 分钟收到的诊断样本。各项可能重叠，不能相加作为整帧耗时。存档仅统计函数调用，不含后续异步写盘。':
+    'Diagnostic samples from the last 15 minutes. Overlapping times cannot be added to estimate frame time. SaveWorld excludes later asynchronous disk writes.',
+  '基础版不记录函数耗时。仅在测试地图安装 Diagnostic 诊断版后查看任务计时。':
+    'The standard plugin does not measure function timings. Use the Diagnostic build only on a test map to inspect timings.',
   管理服务端插件: 'Manage server plugins',
   卸载插件: 'Uninstall plugin',
   批量卸载: 'Batch uninstall',

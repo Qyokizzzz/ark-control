@@ -4,6 +4,7 @@ import {
   INSTANCE_STATUSES,
   enrollSchema,
   pluginReportSchema,
+  performanceBatchSchema,
   tribeEventSchema,
   serverFilesReportSchema,
 } from '@ark-control/common';
@@ -95,7 +96,14 @@ export class AgentsController {
         serverFiles: z.array(serverFilesReportSchema).max(2000).optional(),
         filesScanComplete: z.boolean().default(false),
         metrics: metricsSchema,
-        instances: z.array(reportSchema).max(200),
+        instances: z
+          .array(
+            reportSchema.extend({
+              // Invalid optional telemetry must not reject an otherwise valid heartbeat.
+              performance: performanceBatchSchema.optional().catch(undefined),
+            }),
+          )
+          .max(200),
         runningCommands: z.array(z.string().uuid()).max(200),
         warnings: z.array(z.string().max(1000)).max(200).default([]),
         console: z

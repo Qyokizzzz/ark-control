@@ -19,6 +19,7 @@ import {
 import {
   ArrowLeftIcon,
   ArrowClockwiseIcon,
+  ChartLineUpIcon,
   DownloadSimpleIcon,
   FloppyDiskIcon,
   GearSixIcon,
@@ -175,16 +176,27 @@ export default function InstanceDetails() {
     : '';
   return (
     <>
-      <Button
-        component={Link}
-        to="/instances"
-        startIcon={<ArrowLeftIcon size={16} />}
-        color="inherit"
-        size="small"
-        sx={{ mb: 3 }}
-      >
-        {t('地图管理')}
-      </Button>
+      <Stack direction="row" justifyContent="space-between" flexWrap="wrap" sx={{ mb: 3 }}>
+        <Button
+          component={Link}
+          to="/instances"
+          startIcon={<ArrowLeftIcon size={16} />}
+          color="inherit"
+          size="small"
+        >
+          {t('地图管理')}
+        </Button>
+        {can('maps.read', target) && (
+          <Button
+            component={Link}
+            to={`/performance?map=${instance.id}`}
+            startIcon={<ChartLineUpIcon size={16} />}
+            size="small"
+          >
+            {t('性能监控')}
+          </Button>
+        )}
+      </Stack>
       <Stack
         direction={{ xs: 'column', sm: 'row' }}
         justifyContent="space-between"

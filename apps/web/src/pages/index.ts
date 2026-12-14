@@ -5,6 +5,7 @@ export const ShopPage = lazy(() => import('./Shop'));
 export const ConnectionsPage = lazy(() => import('./Connections'));
 export const DashboardPage = lazy(() => import('./Dashboard'));
 export const InstancesPage = lazy(() => import('./Instances'));
+export const PerformancePage = lazy(() => import('./Performance'));
 export const ClusterSettingsPage = lazy(() => import('./ClusterSettings'));
 export const ServerFilesPage = lazy(() => import('./ServerFiles'));
 export const ServerPluginsPage = lazy(() => import('./ServerPlugins'));

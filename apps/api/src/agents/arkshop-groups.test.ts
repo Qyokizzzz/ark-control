@@ -27,6 +27,7 @@ vi.mock('@/control', () => ({
 }));
 vi.mock('@/control/lifecycle', () => ({ removeInstanceResources: vi.fn() }));
 import { AgentsService } from './agents.service';
+import { PerformanceHistory } from '../performance/history';
 
 async function fixture() {
   type Row = { id: string; status?: string };
@@ -53,6 +54,7 @@ async function fixture() {
     db as never,
     { agentConfigurations: async () => [] } as never,
     {} as never,
+    new PerformanceHistory(),
   );
   const add = async (name: string, clusterId = 'same', otherHost = hostId) => {
     const config = createInstanceSchema.parse({

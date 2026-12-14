@@ -13,6 +13,7 @@ import {
   HostsPage,
   InstanceDetailsPage,
   InstancesPage,
+  PerformancePage,
   ServerFilesPage,
   ServerPluginsPage,
   LoginPage,
@@ -35,6 +36,7 @@ const routes: RouteObject[] = [
     children: [
       { index: true, element: <DashboardPage /> },
       { path: 'instances', element: <InstancesPage /> },
+      { path: 'performance', element: <PerformancePage /> },
       { path: 'instances/plugins', element: <ServerPluginsPage /> },
       { path: 'instances/clusters', element: <ClusterSettingsPage /> },
       { path: 'server-files', element: <ServerFilesPage /> },

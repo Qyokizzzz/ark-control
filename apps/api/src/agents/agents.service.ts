@@ -44,6 +44,7 @@ import { ConnectionsService } from '@/connections';
 import { removeInstanceResources } from '@/control/lifecycle';
 import { ServerFilesService } from '@/server-files';
 import { uninstallStopState } from '../server-plugins/uninstall';
+import { PerformanceHistory } from '../performance/history';
 
 @Injectable()
 export class AgentsService {
@@ -51,6 +52,7 @@ export class AgentsService {
     @Inject(Database) private readonly db: Database,
     @Inject(ConnectionsService) private readonly connections: ConnectionsService,
     @Inject(ServerFilesService) private readonly files: ServerFilesService,
+    @Inject(PerformanceHistory) private readonly performance: PerformanceHistory,
   ) {}
   private async instances(
     hostId: string,
@@ -472,7 +474,7 @@ export class AgentsService {
     filesScanComplete = false,
     branchBuilds?: BranchBuild[],
   ) {
-    await this.db.transaction(async (connection) => {
+    const accepted = await this.db.transaction(async (connection) => {
       const host = await this.db.get('hosts', hostId, connection);
       if (!host) throw new BusinessError('NOT_FOUND', '主机不存在。', 404);
       if (host.status === 'disconnected')
@@ -506,6 +508,7 @@ export class AgentsService {
         const instance = instances.find((item) => item.id === report.id && item.hostId === hostId);
         if (!instance) continue;
         const { plugins, verifiedClusterAdminRevision, ...processReport } = report;
+        delete processReport.performance;
         await this.db.put(
           'instances',
           {
@@ -541,7 +544,10 @@ export class AgentsService {
             { ...entry, id: randomUUID(), text: entry.text.slice(0, 3000), createdAt: nowIso() },
             connection,
           );
+      return reports.filter((report) => owned.has(report.id));
     });
+    for (const report of accepted)
+      this.performance.record(this.db.workspaceId, hostId, report, Date.parse(metrics.sampledAt));
   }
   async acknowledge(
     hostId: string,
@@ -788,6 +794,7 @@ export class AgentsService {
         if (report) {
           const processReport = { ...report };
           delete processReport.verifiedClusterAdminRevision;
+          delete processReport.performance;
           await this.db.put(
             'instances',
             { ...instance, ...processReport, desiredState: 'stopped' },
