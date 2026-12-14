@@ -10,12 +10,12 @@
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
+#include "Orders.h"
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -26,34 +26,16 @@ constexpr auto lifetime = std::chrono::seconds(60);
 constexpr char callback_id[] = "ArkControlShop.Poll";
 constexpr char chat_command[] = "/as";
 
-struct Pending {
-  uint64 steam;
-  bool purchase;
-  Clock::time_point deadline;
-  std::optional<json> receipt;
-  bool attempted = false;
-};
-
-fs::path queue_dir;
-std::unordered_map<std::string, Pending> pending;
+using Shop::Outcome;
+// ArkApi calls Plugin_Unload outside the loader lock, where joining is safe.
+Shop::Orders* orders{};
+bool chatRegistered{};
+bool timerRegistered{};
 
 void Whisper(AShooterPlayerController* player, const std::string& text) {
   if (!player) return;
   const auto wide = ArkApi::Tools::Utf8Decode(text);
   ArkApi::GetApiUtils().SendChatMessage(player, "ArkControl", L"{}", wide);
-}
-
-fs::path Record(const std::string& id, const char* name) {
-  return queue_dir / (id + "." + name + ".json");
-}
-
-bool Write(const fs::path& path, const json& value) {
-  auto temporary = path;
-  temporary += L".tmp";
-  std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
-  stream << value.dump();
-  stream.close();
-  return stream.good() && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
 std::string RequestId() {
@@ -77,7 +59,7 @@ long long UnixMilliseconds() {
 }
 
 void Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Type) {
-  if (!player || !message) return;
+  if (!orders || !player || !message || player->IsPendingKillPending()) return;
   try {
     if (ArkApi::Tools::IsPluginLoaded("ArkShop")) {
       Whisper(player, "此地图已加载 ArkShop。请用 /shop 查看商品。");
@@ -106,28 +88,14 @@ void Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Typ
       Whisper(player, "用法 /as shop [页码] | /as points | /as buy 商品编号 [数量]");
       return;
     }
-    if (pending.size() >= 300 || std::any_of(pending.begin(), pending.end(), [steam](const auto& item) {
-          return item.second.steam == steam && !item.second.receipt;
-        })) {
-      Whisper(player, "已有商店请求正在处理，请稍后再试。");
-      return;
-    }
     const auto id = RequestId();
     request["id"] = id;
-    pending.emplace(id, Pending{steam, purchase, Clock::now() + lifetime, std::nullopt});
-    if (!Write(Record(id, "request"), request)) {
-      pending.erase(id);
-      Whisper(player, "商店请求未提交，请联系管理员。");
-    }
+    if (!orders->Submit(id, steam, purchase, Clock::now() + lifetime, std::move(request)))
+      Whisper(player, "已有商店请求正在处理，请稍后再试。");
   } catch (const std::exception&) {
     Whisper(player, "商店暂时无法处理该请求。");
   }
 }
-
-struct Outcome {
-  const char* state;
-  const char* reason;
-};
 
 struct StatOverride {
   EPrimalItemStat::Type stat;
@@ -159,7 +127,8 @@ std::vector<StatOverride> Stats(UPrimalItem* prototype, const json& line) {
 }
 
 Outcome Deliver(AShooterPlayerController* player, const json& reply, bool& attempted) {
-  if (ArkApi::IApiUtils::IsPlayerDead(player) || !player->PlayerStateField())
+  auto* character = player ? player->GetPlayerCharacter() : nullptr;
+  if (!character || character->IsPendingKillPending() || character->IsDead())
     return {"failed", "玩家已离线或角色未就绪。"};
   if (ArkApi::Tools::IsPluginLoaded("ArkShop")) return {"failed", "此地图已启用 ArkShop。"};
   const auto& delivery = reply.at("delivery");
@@ -232,95 +201,86 @@ Outcome Deliver(AShooterPlayerController* player, const json& reply, bool& attem
   return {"delivered", "物品已发放到背包。"};
 }
 
-void SetReceipt(Pending& request, const std::string& id, const Outcome& outcome) {
-  request.receipt = json{{"id", id}, {"steamId", std::to_string(request.steam)},
-                        {"outcome", outcome.state}, {"reason", outcome.reason}};
+AShooterPlayerController* Online(uint64 steam) {
+  auto& api = ArkApi::GetApiUtils();
+  if (api.GetStatus() != ArkApi::ServerStatus::Ready || !api.GetWorld() || !api.GetShooterGameMode())
+    return nullptr;
+  auto* player = api.FindPlayerFromSteamId(steam);
+  if (!player || player->IsPendingKillPending()) return nullptr;
+  auto* state = player->PlayerStateField();
+  if (!state || state->IsPendingKillPending() || api.GetSteamIdFromController(player) != steam)
+    return nullptr;
+  return player;
 }
 
-bool Complete(const std::string& id, Pending& request) {
-  if (!Write(Record(id, "receipt"), *request.receipt)) return false;
-  std::error_code ignored;
-  fs::remove(Record(id, "reply"), ignored);
-  return true;
-}
-
-bool Respond(const std::string& id, Pending& request) {
-  if (request.receipt) return Complete(id, request);
-  if (request.attempted) {
-    SetReceipt(request, id, {"uncertain", "发货已尝试，回执中断。"});
-    return Complete(id, request);
-  }
-  const bool expired = Clock::now() >= request.deadline;
-  std::ifstream stream(Record(id, "reply"), std::ios::binary);
-  if (!stream && !expired) return false;
-  auto* player = ArkApi::GetApiUtils().FindPlayerFromSteamId(request.steam);
+void Respond(Shop::Order& order) noexcept {
   Outcome outcome{"failed", "订单已过期，未发货。"};
   try {
-    if (!expired) {
-      const auto reply = json::parse(stream);
-      stream.close();
-      if (reply.contains("lines")) {
-        for (const auto& line : reply.at("lines")) Whisper(player, line.get<std::string>());
-        std::error_code ignored;
-        fs::remove(Record(id, "reply"), ignored);
-        return true;
-      }
-      if (request.purchase && UnixMilliseconds() < reply.at("expiresAt").get<long long>())
-        outcome = Deliver(player, reply, request.attempted);
+    auto* player = Online(order.steam);
+    if (order.rejected) {
+      order.Finish(std::nullopt);
+      Whisper(player, "商店请求未提交，请联系管理员。");
+      return;
     }
-  } catch (const std::exception&) {
-    outcome = request.attempted ? Outcome{"uncertain", "发货中断，请联系管理员核对订单。"}
-                        : Outcome{"failed", "商品无法发放，请联系管理员。"};
+    if (Clock::now() < order.deadline) {
+      const auto& reply = order.reply;
+      if (reply.contains("lines")) {
+        // A notice, including a refused purchase, has no reserved order.
+        const auto& lines = reply.at("lines");
+        if (!lines.is_array() || lines.size() > 12) throw std::runtime_error("invalid shop notice");
+        order.Finish(std::nullopt);
+        for (const auto& line : lines) Whisper(player, line.get<std::string>());
+        return;
+      }
+      if (!order.purchase || !reply.is_object()) throw std::runtime_error("invalid shop reply");
+      if (UnixMilliseconds() < reply.at("expiresAt").get<long long>())
+        outcome = Deliver(player, reply, order.attempted);
+    }
+  } catch (...) {
+    outcome = order.attempted ? Outcome{"uncertain", "发货中断，请联系管理员核对订单。"}
+                              : Outcome{"failed", "商品无法发放，请联系管理员。"};
   }
-  if (request.purchase) SetReceipt(request, id, outcome);
-  Whisper(player, outcome.reason);
-  return request.purchase ? Complete(id, request) : true;
+  // The result is immutable before notification. A chat error cannot replay a purchase.
+  order.Finish(outcome);
+  try { Whisper(Online(order.steam), outcome.reason); } catch (...) {}
 }
 
 void Tick() {
-  unsigned int completed = 0;
-  for (auto it = pending.begin(); it != pending.end() && completed < 12;) {
-    try {
-      if (Respond(it->first, it->second)) {
-        it = pending.erase(it);
-        ++completed;
-        continue;
-      }
-    } catch (const std::exception&) {
-      // A failed local write can be retried on a later tick, using the same receipt.
-    }
-    ++it;
+  if (!orders) return;
+  for (const auto& job : orders->Claim()) {
+    if (!job) break;
+    Respond(*job);
   }
 }
 } // namespace
 
+extern "C" __declspec(dllexport) void Plugin_Unload() {
+  if (chatRegistered) {
+    try { ArkApi::GetCommands().RemoveChatCommand(chat_command); } catch (...) {}
+    chatRegistered = false;
+  }
+  if (timerRegistered) {
+    try { ArkApi::GetCommands().RemoveOnTimerCallback(callback_id); } catch (...) {}
+    timerRegistered = false;
+  }
+  delete std::exchange(orders, nullptr);
+}
+
 extern "C" __declspec(dllexport) void Plugin_Init() {
+  if (orders) return;
   try {
     std::wstring executable(32768, L'\0');
     const auto size = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     if (size == 0 || size >= executable.size()) throw std::runtime_error("cannot locate game directory");
     executable.resize(size);
-    queue_dir = fs::path(executable).parent_path().parent_path().parent_path() / "Saved" / "ArkControlShop";
-    fs::create_directories(queue_dir);
+    const auto game = fs::path(executable).parent_path().parent_path().parent_path();
+    orders = new Shop::Orders(game / L"Saved/ArkControlShop");
     ArkApi::GetCommands().AddOnTimerCallback(callback_id, &Tick);
+    timerRegistered = true;
     ArkApi::GetCommands().AddChatCommand(chat_command, &Chat);
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "ArkControlShop initialization failed: %s\n", error.what());
-    ArkApi::GetCommands().RemoveOnTimerCallback(callback_id);
+    chatRegistered = true;
+  } catch (...) {
+    Plugin_Unload();
+    std::fprintf(stderr, "[ArkControlShop] initialization failed\n");
   }
-}
-
-extern "C" __declspec(dllexport) void Plugin_Unload() {
-  ArkApi::GetCommands().RemoveChatCommand(chat_command);
-  ArkApi::GetCommands().RemoveOnTimerCallback(callback_id);
-  for (auto& [id, request] : pending) {
-    if (!request.purchase) continue;
-    try {
-      if (!request.receipt)
-        SetReceipt(request, id, request.attempted ? Outcome{"uncertain", "商店卸载前已尝试发货。"}
-                                                 : Outcome{"failed", "商店已卸载，未发货。"});
-      Complete(id, request);
-    } catch (const std::exception&) { }
-  }
-  pending.clear();
 }

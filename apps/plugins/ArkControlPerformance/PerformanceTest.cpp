@@ -1,5 +1,6 @@
 #include "Snapshot.h"
 #include "Density.h"
+#include "SurveyWorker.h"
 #include <json.hpp>
 #include <cmath>
 #include <fstream>
@@ -13,6 +14,21 @@ void Check(bool ok) {
 }
 
 int main() {
+  auto worker = std::make_unique<SurveyWorker>();
+  const auto begin = Clock::now();
+  for (int pass = 0; pass < 3; ++pass) {
+    worker->Begin(pass != 1);
+    worker->Add(true, false, 100, -100);
+    worker->Add(false, true, 100, -100);
+    worker->Submit(3*(pass+1), pass != 0, begin);
+    while (!worker->Idle() && Clock::now() - begin < 5s) Sleep(1);
+    Check(worker->Idle());
+    auto result = worker->Take();
+    if (!pass) Check(!result);
+    else Check(result && result->scanned == 3*(pass+1) && result->dinos == 3-pass &&
+               result->turrets == 3-pass && result->cells[0].y == -1);
+    Check(!worker->Take());
+  }
   auto density = std::make_unique<Density>();
   density->Reset();
   for (int n = 0; n < 80; ++n) density->Record(true, false, -2, 5050);
@@ -40,11 +56,20 @@ int main() {
   cpu = {7, 25000000, 85000000};
   auto sample = window.Tick(time += 325ms, read);
   Check(sample && cpuReads == 2 && sample->windowMs == 5000 && sample->frames == 100);
+  FrameBatch batch;
+  batch.Capture(*sample, window.Data());
+  batch.Analyze();
+  sample = batch.sample;
   Check(sample->slowFrames == 5 && sample->avgMs == 50 && sample->fps == 20);
   Check(sample->p95Ms == 45 && sample->p99Ms == 100 && sample->maxMs == 325);
   Check(sample->threadCpuPercent == 50 && sample->processCpuPercent == 170);
   cpu = {8, 30000000, {}};
   auto stalled = window.Tick(time += 6000ms, read);
+  Check(stalled.has_value());
+  FrameBatch single;
+  single.Capture(*stalled, window.Data());
+  single.Analyze();
+  stalled = single.sample;
   Check(stalled && stalled->frames == 1 && stalled->maxMs == 6000 && stalled->slowFrames == 1);
   Check(!stalled->threadCpuPercent && !stalled->processCpuPercent);
   window.Reset();
@@ -52,27 +77,30 @@ int main() {
   Check(!Utilization(500, 400, 1000));
   Check(ReadCpu().threadId == GetCurrentThreadId());
 
-  History history;
   sample->census = density->values;
   sample->scopes.saveWorld.emplace();
   sample->scopes.saveWorld->Add(12.5);
   sample->scopes.saveWorld->Add(21.5);
-  for (int i = 1; i <= 8; ++i) {
-    sample->sampledAtMs = 5000 * i;
-    history.Append(*sample);
-  }
   const auto path = std::filesystem::temp_directory_path() /
       ("ark-performance-test-" + std::to_string(GetCurrentProcessId()));
   Check(std::filesystem::create_directory(path));
   {
     SnapshotWriter writer(path);
-    writer.Submit(history);
+    const auto start = Clock::now();
+    for (int i = 1; i <= 8; ++i) {
+      sample->sampledAtMs = 5000 * i;
+      while (!writer.Submit(*sample, batch.intervals)) {
+        Check(Clock::now() - start < 5s);
+        Sleep(1);
+      }
+    }
   }
   const auto file = path / "metrics.json";
   Check(std::filesystem::file_size(file) < 16384);
   auto row = nlohmann::json::parse(std::ifstream(file));
   Check(row.at("version") == 1 && row.at("pid") == GetCurrentProcessId());
   Check(row.at("sampledAtMs") == 40000 && row.at("previous").size() == 5);
+  Check(row.at("slowFrames") == 5 && row.at("p95Ms") == 45 && row.at("maxMs") == 325);
   Check(row.at("previous").at(0).at("sampledAtMs") == 15000);
   Check(!row.at("previous").at(0).contains("previous"));
   auto save = row.at("scopes").at("saveWorld");

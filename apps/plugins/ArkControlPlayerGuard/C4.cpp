@@ -67,7 +67,7 @@ bool Start() {
     installed = ArkApi::GetHooks().SetHook(hook, &Hook_GuardPlacement, &GuardPlacement_original);
     if (!installed) return false;
   }
-  RefreshBuildingZones();
+  BuildingZones::Start();
   ArkApi::GetCommands().AddOnTimerCallback(timer, &RefreshBuildingZones);
   timerRegistered = true;
   return true;

@@ -15,6 +15,7 @@ import { atomicJson, ensureSafeParent, inside } from '@/files';
 import { rcon } from '@/rcon';
 import { combinedPlayerGuard } from '../server-plugins/player-guard-compat';
 import { pluginDirectory } from './shop';
+import { supportsBackgroundIO } from './plugin-protocol';
 
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const spoolName = new RegExp(`^\\d{13}-${uuid}\\.json$`);
@@ -158,23 +159,50 @@ class NativePlayerEventsRuntime {
   ) {
     if (instance.status !== 'running') return;
     const replies = (await files(inbox, replyName)).slice(0, 8);
+    const inline =
+      replies.length > 0 &&
+      reply.command === qqCommandsReplyCommand &&
+      (await supportsBackgroundIO(this.root, instance.id, QQ_COMMANDS_PLUGIN));
     for (const name of replies) {
       const path = inside(inbox, name);
       await ensureSafeParent(this.root, path);
-      if (Date.now() - (await lstat(path)).mtimeMs > 10 * 60000) {
+      const info = await lstat(path);
+      if (Date.now() - info.mtimeMs > 10 * 60000) {
         await unlink(path);
         continue;
       }
       const id = name.slice(0, -'.json'.length);
       const response = reply.tag + ' ' + id;
+      const offline = 'ARK_CONTROL_QQ_COMMANDS_OFFLINE ' + id;
+      let command = reply.command + ' ' + id;
+      let body: string | undefined;
+      if (inline) {
+        if (!info.isFile() || info.nlink !== 1 || info.size > 8192) continue;
+        const contents = await readFile(path, 'utf8');
+        let raw: unknown;
+        try {
+          raw = JSON.parse(contents);
+        } catch {
+          continue;
+        }
+        const parsed = replyResponse.shape.replies.element.safeParse(raw);
+        if (!parsed.success || parsed.data.id !== id) continue;
+        // Up to 1000 UTF-16 code units means at most 3000 UTF-8 bytes.
+        // Base64 keeps even the longest accepted reply inside a 4096-byte RCON frame.
+        const encoded = Buffer.from(parsed.data.text, 'utf8').toString('base64');
+        command += ' ' + parsed.data.steamId + ' ' + encoded;
+        body = contents;
+      }
       const result = await this.send(
         instance.rconPort,
         instance.rconPassword,
-        reply.command + ' ' + id,
+        command,
         2500,
-        (text) => text.trim() === response,
+        (text) => text.trim() === response || (body !== undefined && text.trim() === offline),
       ).catch(() => '');
+      if (body !== undefined && result.trim() === offline) continue;
       if (result.trim() !== response) break;
+      if (body !== undefined && (await readFile(path, 'utf8')) === body) await unlink(path);
     }
   }
 

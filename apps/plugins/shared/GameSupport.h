@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,6 +20,14 @@ std::string Id();
 std::string Timestamp();
 std::string ClassName(UObject* object);
 AShooterPlayerController* Controller(AController* controller);
+struct PlayerIdentity {
+  std::string steamId;
+  std::string steamName;
+  std::string gameName;
+  bool operator==(const PlayerIdentity&) const = default;
+  json ToJson() const;
+};
+std::optional<PlayerIdentity> CaptureIdentity(AShooterPlayerController* player);
 json Identity(AShooterPlayerController* player);
 json Entry(std::string_view stream, AShooterPlayerController* player);
 void LogStatus(std::string_view plugin, std::string_view module, bool loaded) noexcept;

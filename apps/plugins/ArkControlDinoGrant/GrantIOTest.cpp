@@ -1,0 +1,49 @@
+#include "GrantIO.h"
+#include <chrono>
+
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+void Check(bool ok) {
+  if (!ok) throw std::runtime_error("grant I/O test failed");
+}
+
+int main() {
+  const auto path = fs::temp_directory_path() / ("ark-grant-test-" + std::to_string(GetCurrentProcessId()));
+  Check(fs::create_directory(path));
+  const std::string id = "bb211936-2290-44a1-849e-229abdef7135";
+  const auto target = path / (id + ".receipt.json");
+  const auto marker = path / (id + ".prepared.json");
+  const auto request = path / (id + ".json");
+  Check(GrantIO::Write(request, {{"leaseId",id},{"kind","materials"}}));
+  {
+    GrantIO worker(path);
+    Check(!worker.Claim(id));
+    Check(worker.Prepare(id));
+    for (int i = 0; i < 5000 && !fs::exists(marker); ++i) Sleep(1);
+    Check(fs::exists(marker) && !fs::exists(request));
+    Check(!worker.Claim("different"));
+    const auto* parsed = worker.Claim(id);
+    Check(parsed && parsed->at("kind")=="materials" && !worker.Claim(id));
+    worker.Complete({{"outcome","delivered"}});
+    Check(!worker.Claim(id));
+  }
+  Check(Json::parse(std::ifstream(target)).at("outcome")=="delivered");
+  Check(!fs::exists(path/(id+".working")));
+  fs::remove(marker);
+  {
+    GrantIO restarted(path);
+    Check(restarted.Prepare(id));
+  }
+  Check(!fs::exists(marker));
+  fs::remove(target);
+  Check(GrantIO::Write(request, {{"leaseId","wrong"}}));
+  {
+    GrantIO worker(path);
+    Check(worker.Prepare(id));
+  }
+  Check(Json::parse(std::ifstream(target)).at("outcome")=="stats-rejected");
+  Check(!fs::exists(marker));
+  fs::remove(target);
+  Check(fs::remove(path));
+}

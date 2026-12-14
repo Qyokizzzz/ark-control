@@ -43,6 +43,7 @@ void Anomaly(AShooterPlayerController* player, std::string_view reason, std::str
              json building = nullptr) noexcept;
 
 namespace BuildingZones {
+void Start();
 bool Refresh() noexcept;
 void Clear() noexcept;
 void Inspect(APrimalStructure* structure, AShooterPlayerController* player, const FVector& location) noexcept;

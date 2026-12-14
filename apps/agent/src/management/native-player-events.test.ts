@@ -10,6 +10,56 @@ import { pluginDirectory } from './shop';
 
 describe('native QQ command alias sync', () => {
   it.runIf(process.platform === 'win32')(
+    'keeps maximum-length v2 replies under 4 KiB and removes them only after online confirmation',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'ark-inline-'));
+      try {
+        const instance = {
+          id: randomUUID(),
+          status: 'running',
+          qqCommands: defaultPlayerCommandAliases,
+        } as unknown as AgentInstance;
+        const dir = pluginDirectory(root, instance.id, 'ArkControlQqCommands');
+        const inbox = join(
+          root,
+          'instances',
+          instance.id,
+          'ShooterGame',
+          'Saved',
+          'ArkControlQqCommands',
+          'inbox',
+        );
+        await mkdir(dir, { recursive: true });
+        await mkdir(inbox, { recursive: true });
+        await writeFile(join(dir, 'PluginInfo.json'), JSON.stringify({ Version: 2 }));
+        await writeFile(join(dir, 'ArkControlQqCommands.dll'), 'fixture');
+        const msg = { id: randomUUID(), steamId: '76561198000000001', text: '金币'.repeat(500) };
+        const file = join(inbox, msg.id + '.json');
+        await writeFile(file, JSON.stringify(msg));
+        const send = vi
+          .fn()
+          .mockResolvedValueOnce('ARK_CONTROL_QQ_COMMANDS_OFFLINE ' + msg.id)
+          .mockResolvedValueOnce('ARK_CONTROL_QQ_COMMANDS_V1 ' + msg.id);
+        const { qq } = nativePlayerRelays(root, { request: vi.fn() }, send);
+        await qq.cycle([instance]);
+        expect(send.mock.calls[0]?.[2]).toBe(
+          [
+            'ArkControl.QqReply',
+            msg.id,
+            msg.steamId,
+            Buffer.from(msg.text).toString('base64'),
+          ].join(' '),
+        );
+        expect(Buffer.byteLength(send.mock.calls[0]?.[2]) + 14).toBeLessThanOrEqual(4096);
+        expect(await readFile(file, 'utf8')).toBe(JSON.stringify(msg));
+        await qq.cycle([instance]);
+        await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(process.platform === 'win32')(
     'uses the local plugin to sync aliases and relay map tribes without a plugin report',
     async () => {
       const root = await mkdtemp(join(tmpdir(), 'ark-qq-alias-test-'));

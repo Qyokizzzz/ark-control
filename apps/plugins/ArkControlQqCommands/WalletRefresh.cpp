@@ -1,4 +1,5 @@
 #include "QqCommands.h"
+#include "InlineReply.h"
 #include "../shared/PlayerState.h"
 
 #include <charconv>
@@ -17,8 +18,13 @@ void Refresh(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
     connection->SendMessageW(packet->Id, 0, &response);
   };
   std::istringstream input(packet->Body.ToString());
-  std::string verb, steam, extra;
-  if (!(input >> verb >> steam) || input >> extra) return;
+  std::string verb, steam, amount, extra;
+  if (!(input >> verb >> steam)) return;
+  std::optional<int> supplied;
+  if (input >> amount) {
+    supplied = ParseBalance(amount);
+    if (!supplied || input >> extra) return;
+  }
   uint64 steamId{};
   const auto [end, error] = std::from_chars(steam.data(), steam.data() + steam.size(), steamId);
   if (steam.size() != 17 || !steam.starts_with("765") || error != std::errc{} ||
@@ -30,18 +36,18 @@ void Refresh(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
       respond("offline");
       return;
     }
-    const auto shop = ArkApi::Tools::IsPluginLoaded("ArkShop") ? GetModuleHandleW(L"ArkShop.dll") : nullptr;
+    const auto shop = !supplied && ArkApi::Tools::IsPluginLoaded("ArkShop") ? GetModuleHandleW(L"ArkShop.dll") : nullptr;
     const auto ui = ArkApi::Tools::IsPluginLoaded("ArkShopUI") ? GetModuleHandleW(L"ArkShopUI.dll") : nullptr;
     const auto getPoints = shop ? reinterpret_cast<int (*)(uint64)>(
         GetProcAddress(shop, "?GetPoints@Points@ArkShop@@YAH_K@Z")) : nullptr;
     // ASE ArkShop calls this export with SteamID64 followed by the live point total.
     const auto updatePoints = ui ? reinterpret_cast<void (*)(uint64, int)>(
         GetProcAddress(ui, "UpdatePoints")) : nullptr;
-    if (!getPoints || !updatePoints) {
+    if ((!supplied && !getPoints) || !updatePoints) {
       respond("unsupported");
       return;
     }
-    const auto balance = getPoints(steamId);
+    const auto balance = supplied ? *supplied : getPoints(steamId);
     if (balance < 0) {
       respond("unavailable");
       return;

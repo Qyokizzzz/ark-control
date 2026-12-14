@@ -1,5 +1,5 @@
 #pragma once
-#include "Density.h"
+#include "SurveyWorker.h"
 #include <cstdio>
 #include <limits>
 
@@ -9,12 +9,15 @@ namespace Performance {
 class Survey {
  public:
   void Reset() noexcept {
+    discard = true;
     cursor = 0;
     last.reset();
     next = {};
   }
   void Step() noexcept {
-    if (disabled || Clock::now() < next) return;
+    if (disabled || !worker.Idle()) return;
+    if (auto result = worker.Take(); result && !discard) last = result;
+    if (Clock::now() < next) return;
     try {
       if (!initialized) Initialize();
       if (disabled) return;
@@ -26,24 +29,20 @@ class Survey {
       }
       const auto begin = Clock::now();
       if (!cursor) {
-        density.Reset();
+        discard = false;
         start = begin;
         end = list->Num();
       }
       end = std::min(end, static_cast<int>(list->Num()));
-      const auto limit = std::min(end, cursor + 768);
+      worker.Begin(cursor == 0);
+      const auto limit = std::min(end, cursor + SurveyWorker::capacity);
       while (cursor < limit) {
         auto* actor = (*list)[cursor++];
         if (actor) Visit(actor);
         if ((cursor & 15) == 0 && Clock::now() - begin >= std::chrono::microseconds(300)) break;
       }
+      worker.Submit(cursor, cursor >= end, start);
       if (cursor < end) return;
-      auto& c = density.values;
-      c.scanned = cursor;
-      c.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
-      c.finishedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::system_clock::now().time_since_epoch()).count();
-      last = c;
       next = Clock::now() + std::chrono::seconds(5);
       cursor = 0;
     } catch (...) { Disable(); }
@@ -81,10 +80,11 @@ class Survey {
       auto* transform = GetNativePointerField<const FTransform*>(root, "USceneComponent.ComponentToWorld");
       std::memcpy(xyz, &transform->Translation, sizeof(xyz));
     }
-    density.Record(dino, turret, xyz[0], xyz[1]);
+    worker.Add(dino, turret, xyz[0], xyz[1]);
   }
 
-  Density density;
+  SurveyWorker worker;
+  bool discard{};
   Clock::time_point start{}, next{};
   std::optional<Census> last;
   int cursor{}, end{};

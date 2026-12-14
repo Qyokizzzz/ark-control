@@ -61,9 +61,32 @@ struct Sample {
   std::optional<Census> census;
 };
 
+using Intervals = std::array<double, 8192>;
+
+// A value-only copy crosses the thread boundary. Sorting may mutate this buffer.
+struct FrameBatch {
+  Sample sample;
+  Intervals intervals{};
+  void Capture(const Sample& source, const Intervals& data) noexcept {
+    sample = source;
+    std::copy_n(data.begin(), source.frames, intervals.begin());
+  }
+  void Analyze() noexcept {
+    const auto frames = sample.frames;
+    if (!frames) return;
+    std::sort(intervals.begin(), intervals.begin() + frames);
+    sample.p95Ms = intervals[(95 * frames - 1) / 100];
+    sample.p99Ms = intervals[(99 * frames - 1) / 100];
+    sample.maxMs = intervals[frames - 1];
+    sample.slowFrames = std::count_if(intervals.begin(), intervals.begin() + frames,
+        [](double duration) { return duration >= 100.0; });
+  }
+};
+
 class Window {
  public:
   void Reset() noexcept { active = false; }
+  const Intervals& Data() const noexcept { return intervals; }
 
   // Capture CPU only at boundaries. One monotonic clock read per tick, no heap allocation.
   template <typename CpuSource>
@@ -82,13 +105,6 @@ class Window {
     sample.frames = frames;
     sample.avgMs = elapsed / frames;
     sample.fps = 1000.0 * frames / elapsed;
-    // Nearest-rank percentiles, including all stalls and any time spent waiting for the tick cap.
-    std::sort(intervals.begin(), intervals.begin() + frames);
-    sample.p95Ms = intervals[(95 * frames - 1) / 100];
-    sample.p99Ms = intervals[(99 * frames - 1) / 100];
-    sample.maxMs = intervals[frames - 1];
-    sample.slowFrames = std::count_if(intervals.begin(), intervals.begin() + frames,
-        [](double duration) { return duration >= 100.0; });
     if (first.threadId == cpu.threadId) {
       sample.threadCpuPercent = Utilization(first.thread100ns, cpu.thread100ns, elapsed);
       if (sample.threadCpuPercent && *sample.threadCpuPercent > 100.0)
@@ -110,7 +126,7 @@ class Window {
   bool active{};
   Clock::time_point start{}, previous{};
   CpuReading first;
-  std::array<double, 8192> intervals{};
+  Intervals intervals{};
   std::size_t frames{};
 };
 

@@ -379,6 +379,61 @@ export async function inspectArkShopWallet(wallet: Wallet) {
   return wallet.descriptor;
 }
 
+/** Read the configured player table once, without creating or repairing accounts. */
+export async function readArkShopBalances(wallet: Wallet, steamIds: readonly string[]) {
+  const ids = new Set(steamIds);
+  const balances = new Map<string, number>();
+  if (!ids.size) return balances;
+  let rows: Record<string, unknown>[];
+  if ('mysql' in wallet) {
+    const db = await connectMysql(wallet.mysql);
+    try {
+      // Return exact text IDs even when the database column is BIGINT.
+      [rows] = await db.execute<RowDataPacket[]>(
+        'SELECT CAST(SteamId AS CHAR) AS steam, Points AS balance FROM ' +
+          db.escapeId(wallet.descriptor.table) +
+          ' WHERE SteamId IN (' +
+          [...ids].map(() => 'CAST(? AS UNSIGNED)').join(',') +
+          ')',
+        [...ids],
+      );
+    } finally {
+      await db.end().catch(() => {});
+    }
+  } else {
+    const db = await openSQLite(wallet.path, true);
+    try {
+      // Older wallets can contain both TEXT and INTEGER keys for the same player.
+      const query = db.prepare(
+        'SELECT CAST(SteamId AS TEXT) AS steam, Points AS balance FROM Players WHERE SteamId IN (' +
+          [...ids].map(() => '?,?').join(',') +
+          ') ORDER BY rowid',
+      );
+      query.setReadBigInts(true);
+      rows = query.all(...[...ids].flatMap((id) => [BigInt(id), id]));
+    } finally {
+      db.close();
+    }
+  }
+  const accounts = new Map<string, Record<string, unknown>[]>();
+  for (const row of rows) {
+    const id = String(row.steam);
+    if (!ids.has(id)) continue;
+    const existing = accounts.get(id);
+    if (!existing) accounts.set(id, [row]);
+    // Match ArkShop's first-row semantics on SQLite. MySQL duplicates must agree.
+    else if ('mysql' in wallet) existing.push(row);
+  }
+  for (const [id, account] of accounts) {
+    try {
+      balances.set(id, playerBalance(account, id));
+    } catch (error) {
+      if (!(error instanceof ArkShopAccountError)) throw error;
+    }
+  }
+  return balances;
+}
+
 export async function readArkShopBalance(wallet: Wallet, steam: string) {
   if ('mysql' in wallet) {
     const db = await connectMysql(wallet.mysql);

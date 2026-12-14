@@ -76,16 +76,22 @@ SnapshotWriter::~SnapshotWriter() {
   CloseThreadpoolWork(work);
 }
 
-void SnapshotWriter::Submit(const History& history) noexcept {
-  if (!history.count || busy.test_and_set(std::memory_order_acquire)) return;
-  copy = history;
+bool SnapshotWriter::Submit(const Sample& sample, const Intervals& intervals) noexcept {
+  if (!sample.frames || sample.frames > intervals.size() || busy.test_and_set(std::memory_order_acquire)) return false;
+  batch.Capture(sample, intervals);
+  resetBatch = resetNext;
+  resetNext = false;
   SubmitThreadpoolWork(work);
+  return true;
 }
 
 void CALLBACK SnapshotWriter::Write(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept {
   auto& writer = *static_cast<SnapshotWriter*>(context);
   bool ok = false;
   try {
+    writer.batch.Analyze();
+    if (writer.resetBatch) writer.copy.count = 0;
+    writer.copy.Append(writer.batch.sample);
     ok = writer.Save();
   } catch (...) {
     // Failed snapshots must not interrupt the game loop. Try again at the next boundary.

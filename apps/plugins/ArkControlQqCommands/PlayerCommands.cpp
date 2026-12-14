@@ -1,12 +1,14 @@
 #include "QqCommands.h"
+#include "InlineReply.h"
 #include "Suicide.h"
+#include "../shared/ConfigWatcher.h"
 #include "../shared/PlayerState.h"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <fstream>
-#include <iterator>
+#include <deque>
 #include <sstream>
 #include <string_view>
 
@@ -26,8 +28,12 @@ constexpr std::array<std::pair<const char*, const char*>, 8> defaults{{
 using Aliases = std::unordered_map<std::string, std::string>;
 Aliases aliases;
 Suicide::Settings suicide;
-Clock::time_point nextReload;
-std::string loadedContents;
+struct AliasConfig {
+  Aliases names{defaults.begin(), defaults.end()};
+  Suicide::Settings settings{};
+};
+ArkControl::ConfigWatcher<AliasConfig> watcher;
+std::deque<std::string> deliveredReplies;
 bool chatRegistered{};
 bool timerRegistered{};
 bool rconRegistered{};
@@ -55,51 +61,36 @@ bool AddAliases(Aliases& map, const json& names, const char* kind) {
   return true;
 }
 
+void ParseAliases(const std::string& text, AliasConfig& state) {
+  const auto configured = json::parse(text, nullptr, false);
+  if (!configured.is_object()) return;
+  Aliases next;
+  for (const auto& [original, kind] : defaults) {
+    const auto names = configured.find(kind);
+    if (names == configured.end() && std::string_view(kind) == "coin-transfer") continue;
+    if (names == configured.end() &&
+        (std::string_view(kind) == "logout" || std::string_view(kind) == "red-packet-claim" ||
+          std::string_view(kind) == "coin-double")) {
+      next.emplace(original, kind);
+      continue;
+    }
+    if (names == configured.end() || !AddAliases(next, *names, kind)) return;
+  }
+  if (const auto config = configured.find("suicide"); config != configured.end()) {
+    const auto settings = Suicide::ReadSettings(*config);
+    if (settings.enabled) {
+      if (!AddAliases(next, config->at("aliases"), "suicide")) return;
+      state.settings = settings;
+    }
+  }
+  state.names.swap(next);
+  Status("command aliases", true);
+}
+
 void RefreshAliases() noexcept {
-  try {
-    const auto now = Clock::now();
-    if (now < nextReload) return;
-    nextReload = now + std::chrono::seconds(3);
-    const auto path = DataPath() / L"commands.json";
-    if (!std::filesystem::is_regular_file(path)) {
-      if (!loadedContents.empty()) aliases = Aliases(defaults.begin(), defaults.end());
-      loadedContents.clear();
-      suicide = {};
-      return;
-    }
-    if (std::filesystem::file_size(path) > 16384) return;
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return;
-    std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
-    file.close();
-    if (text == loadedContents) return;
-    const auto configured = json::parse(text, nullptr, false);
-    loadedContents = std::move(text);
-    suicide = {};
-    if (!configured.is_object()) return;
-    Aliases next;
-    for (const auto& [original, kind] : defaults) {
-      const auto names = configured.find(kind);
-      if (names == configured.end() && std::string_view(kind) == "coin-transfer") continue;
-      if (names == configured.end() &&
-          (std::string_view(kind) == "logout" || std::string_view(kind) == "red-packet-claim" ||
-            std::string_view(kind) == "coin-double")) {
-        next.emplace(original, kind);
-        continue;
-      }
-      if (names == configured.end() || !AddAliases(next, *names, kind)) return;
-    }
-    if (const auto config = configured.find("suicide"); config != configured.end()) {
-      const auto settings = Suicide::ReadSettings(*config);
-      if (settings.enabled) {
-        if (!AddAliases(next, config->at("aliases"), "suicide")) return;
-        suicide = settings;
-      }
-    }
-    aliases.swap(next);
-    Status("command aliases", true);
-  } catch (...) {
-    Status("command-aliases", false);
+  if (auto next = watcher.Take()) {
+    aliases.swap(next->names);
+    suicide = next->settings;
   }
 }
 
@@ -182,6 +173,7 @@ bool Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Typ
     input >> word;
     auto name = FString(word.c_str()).ToString();
     for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    RefreshAliases();
     const auto command = aliases.find(name);
     if (command == aliases.end()) return false;
     recognized = true;
@@ -217,16 +209,24 @@ void Reply(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
     connection->SendMessageW(packet->Id, 0, &response);
     return;
   }
-  if (!Uuid(id) || input >> extra) return;
+  if (!Uuid(id)) return;
+  std::string steam, encoded, text;
+  const bool direct = static_cast<bool>(input >> steam);
+  if (direct && (!(input >> encoded) || input >> extra)) return;
   try {
-    const auto path = DataPath() / L"inbox" / (id + ".json");
-    if (std::filesystem::exists(path)) {
-      if (std::filesystem::file_size(path) > 8192) return;
-      std::ifstream file(path, std::ios::binary);
-      auto payload = json::parse(file);
-      file.close();
-      const auto steam = payload.at("steamId").get<std::string>();
-      const auto text = payload.at("text").get<std::string>();
+    const bool delivered = std::find(deliveredReplies.begin(), deliveredReplies.end(), id) != deliveredReplies.end();
+    std::filesystem::path path;
+    if (!direct) path = DataPath() / L"inbox" / (id + ".json");
+    if (!delivered && (direct || std::filesystem::exists(path))) {
+      if (direct) {
+        text = DecodeReply(encoded);
+      } else {
+        if (std::filesystem::file_size(path) > 8192) return;
+        std::ifstream file(path, std::ios::binary);
+        const auto payload = json::parse(file);
+        steam = payload.at("steamId").get<std::string>();
+        text = payload.at("text").get<std::string>();
+      }
       uint64 steamId{};
       const auto [end, error] = std::from_chars(steam.data(), steam.data() + steam.size(), steamId);
       if (steam.size() != 17 || !steam.starts_with("765") || error != std::errc{} ||
@@ -240,12 +240,21 @@ void Reply(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
       auto* player = ArkApi::GetApiUtils().FindPlayerFromSteamId(steamId);
       if (ArkControl::ReadyPlayerState(player)) {
         Tell(player, wide);
-        std::filesystem::remove(path);
+        if (!direct) std::filesystem::remove(path);
+        else {
+          if (deliveredReplies.size() >= 1024) deliveredReplies.pop_front();
+          deliveredReplies.emplace_back(id);
+        }
         const auto recent = std::find_if(recentCommands.begin(), recentCommands.end(),
             [&id](const auto& item) { return item.second.eventId == id; });
         if (recent != recentCommands.end()) recent->second.delivered = true;
+      } else if (direct) {
+        FString offline(("ARK_CONTROL_QQ_COMMANDS_OFFLINE " + id).c_str());
+        connection->SendMessageW(packet->Id, 0, &offline);
+        return;
       }
     }
+    if (delivered && !direct) std::filesystem::remove(path);
     const auto answer = std::string(replyReady) + ' ' + id;
     FString response(answer.c_str());
     connection->SendMessageW(packet->Id, 0, &response);
@@ -258,8 +267,16 @@ void Reply(RCONClientConnection* connection, RCONPacket* packet, UWorld*) {
 bool Start() {
   auto& router = ArkApi::GetCommands();
   aliases = Aliases(defaults.begin(), defaults.end());
-  nextReload = {};
-  RefreshAliases();
+  watcher.Start(DataPath() / L"commands.json", 16384,
+      [state = AliasConfig{}](const std::optional<std::string>& text) mutable {
+        if (!text) state = AliasConfig{};
+        else {
+          // An invalid update disables paid commands but preserves the previous aliases.
+          state.settings = {};
+          try { ParseAliases(*text, state); } catch (...) { Status("command-aliases", false); }
+        }
+        return state;
+      }, [] { Status("command-aliases", false); });
   router.AddOnChatMessageCallback(chatCallback, &Chat);
   chatRegistered = true;
   router.AddOnTimerCallback(reloadTimer, &RefreshAliases);
@@ -275,7 +292,8 @@ void Stop() {
   if (chatRegistered) router.RemoveOnChatMessageCallback(chatCallback);
   if (timerRegistered) router.RemoveOnTimerCallback(reloadTimer);
   chatRegistered = timerRegistered = false;
-  loadedContents.clear();
+  watcher.Stop();
+  deliveredReplies.clear();
   aliases.clear();
   recentCommands.clear();
   suicide = {};

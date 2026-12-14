@@ -238,15 +238,25 @@ export function removeMapWithWallets<T>(
   });
 }
 
-export async function walletSignatureForMap(
+export async function walletForMap(
   root: string,
   hostId: string,
   instance: Pick<AgentInstance, 'id' | 'clusterId'>,
 ) {
   const live = await readArkShopWallet(root, hostId, { instanceId: instance.id, payload: {} });
-  if (!('path' in live)) return live.descriptor.signature;
-  const saved = await readProfile(profileFor(root, hostId, playerScope(instance)), root);
-  return saved && 'path' in saved.wallet && saved.wallet.path === live.path
-    ? saved.wallet.descriptor.signature
-    : live.descriptor.signature;
+  let signature = live.descriptor.signature;
+  if ('path' in live) {
+    const saved = await readGroupWalletProfile(root, hostId, playerScope(instance));
+    if (saved && 'path' in saved.wallet && saved.wallet.path === live.path)
+      signature = saved.wallet.descriptor.signature;
+  }
+  return { wallet: live, signature };
+}
+
+export async function walletSignatureForMap(
+  root: string,
+  hostId: string,
+  instance: Pick<AgentInstance, 'id' | 'clusterId'>,
+) {
+  return (await walletForMap(root, hostId, instance)).signature;
 }

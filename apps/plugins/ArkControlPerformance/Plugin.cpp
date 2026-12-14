@@ -29,7 +29,6 @@ struct Monitor {
   Survey survey;
 #endif
   Window window;
-  History history;
   SnapshotWriter writer{Directory()};
   bool ready{};
   bool faulted{};
@@ -42,7 +41,7 @@ void OnTick(float) noexcept {
   try {
     if (ArkApi::GetApiUtils().GetStatus() != ArkApi::ServerStatus::Ready) {
       active.window.Reset();
-      active.history.count = 0;
+      active.writer.Reset();
 #ifdef ARK_PERFORMANCE_DIAGNOSTIC
       active.survey.Reset();
 #endif
@@ -68,8 +67,7 @@ void OnTick(float) noexcept {
     sample->scopes = Scopes::Drain();
     sample->census = active.survey.Latest(sample->sampledAtMs);
 #endif
-    active.history.Append(*sample);
-    active.writer.Submit(active.history);
+    active.writer.Submit(*sample, active.window.Data());
   } catch (...) {
     active.faulted = true;
     std::fputs("[ArkControlPerformance] Sampling stopped after an error.\n", stderr);

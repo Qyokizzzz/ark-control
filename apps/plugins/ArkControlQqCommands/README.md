@@ -4,6 +4,10 @@ ArkControlQqCommands 是 Windows x64 的 ASE ArkApi 插件，处理游戏内领�
 
 更新到 v1.6 后，玩家可在 QQ 群直接绑定 SteamID。各地图角色名和部落在玩家进服或信息变更时采集。
 
+v2.0 每 3 秒在后台检查 `commands.json`，内容变化时重新解析。每 5 秒在游戏线程采集玩家和部落字段，后台线程比较变化、生成事件并写入文件。仅保留一份待处理快照。采集完整时一并更新 `ShooterGame/Saved/ArkControlQqCommands/players.json`，供没有部落桥接插件的地图复用。如果角色尚未就绪，助手可回退到 ListPlayers。
+
+新版主机助手通过本机 RCON 直接传入回执正文和已核实的金币余额，减少游戏线程读取回执文件和查询 ArkShop 的次数。旧版助手仍可使用原有接口。聊天发送、ArkShopUI 刷新和游戏角色操作留在游戏线程。
+
 ## 安装与配置
 
 1. 更新后台网页、API 和主机助手。停止目标地图，在「地图管理 → 服务端插件」选择「QQ 群指令插件」上传 ZIP。选中对应游戏分支和已安装 ASE ArkApi 的地图，安装后启动地图。

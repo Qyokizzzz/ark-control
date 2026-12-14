@@ -18,3 +18,13 @@ target_link_libraries(ArkControlDinoGrant PRIVATE "${ARKAPI_LIBRARY}")
 
 install(TARGETS ArkControlDinoGrant RUNTIME DESTINATION ArkControlDinoGrant)
 install(FILES PluginInfo.json DESTINATION ArkControlDinoGrant)
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(GrantIOTest GrantIOTest.cpp)
+  target_compile_features(GrantIOTest PRIVATE cxx_std_20)
+  target_include_directories(GrantIOTest SYSTEM PRIVATE "${ARKAPI_INCLUDE}")
+  target_compile_definitions(GrantIOTest PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  target_compile_options(GrantIOTest PRIVATE /utf-8 /bigobj)
+  add_test(NAME GrantIOTest COMMAND GrantIOTest)
+endif()

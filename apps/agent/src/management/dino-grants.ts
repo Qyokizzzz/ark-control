@@ -1,4 +1,5 @@
 import { unlink } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   DINO_GRANT_PLUGIN,
   DINO_GRANT_RCON,
@@ -20,8 +21,20 @@ import { z } from 'zod';
 import type { AgentClient } from '@/client';
 import { atomicJson, ensureSafeParent, inside, readJson } from '@/files';
 import { rcon } from '@/rcon';
+import { supportsBackgroundIO } from './plugin-protocol';
 
 const receiptsSchema = z.record(z.uuid(), playerGrantReceiptSchema);
+// The DLL publishes complete files by rename. Never repeat the game mutation when a
+// response is late. A transport acknowledgement alone is not proof of delivery.
+async function waitForFile(path: string, leaseId: string, timeoutMs: number) {
+  const started = performance.now();
+  for (let ms = 15; ; ms = Math.min(ms * 2, 250)) {
+    const value = await readJson<{ leaseId?: string } | null>(path, null);
+    if (value) return value.leaseId === leaseId ? value : null;
+    if (performance.now() - started >= timeoutMs) return null;
+    await delay(ms);
+  }
+}
 const send = (job: PlayerGrantTicket, command: string, accepts: (reply: string) => boolean) =>
   rcon(
     job.rconPort,
@@ -115,34 +128,65 @@ export class DinoGrantRuntime {
       : usesNewRules
         ? DINO_GRANT_RULES_READY
         : PLAYER_GRANTS_READY;
-    const ready = await this.requestRcon(
-      job,
-      usesStryderRigs ? STRYDER_RIGS_RCON : usesNewRules ? DINO_GRANT_RULES_RCON : DINO_GRANT_RCON,
-      (reply) => reply.trim() === readyTag,
-    ).catch(() => '');
-    if (ready.trim() !== readyTag) return unavailable;
+    const staged = await supportsBackgroundIO(this.root, job.instanceId, DINO_GRANT_PLUGIN);
+    if (!staged) {
+      const ready = await this.requestRcon(
+        job,
+        usesStryderRigs
+          ? STRYDER_RIGS_RCON
+          : usesNewRules
+            ? DINO_GRANT_RULES_RCON
+            : DINO_GRANT_RCON,
+        (reply) => reply.trim() === readyTag,
+      ).catch(() => '');
+      if (ready.trim() !== readyTag) return unavailable;
+    }
     const folder = ['instances', job.instanceId, 'ShooterGame', 'Saved', 'ArkControlGrants'];
     const requestPath = inside(this.root, ...folder, leaseId + '.json');
     const receiptPath = inside(this.root, ...folder, leaseId + '.receipt.json');
+    const marker = inside(this.root, ...folder, leaseId + '.prepared.json');
     await ensureSafeParent(this.root, requestPath);
     await atomicJson(requestPath, nativeRequest(job));
+    let prepared = false;
+    let submitted = false;
     try {
+      if (staged) {
+        const ack = 'ARK_CONTROL_GRANT_IO_V1 preparing ' + leaseId;
+        const answer = await this.requestRcon(
+          job,
+          DINO_GRANT_RCON + ' prepare ' + leaseId,
+          (text) =>
+            text.trim() === ack || text.trim() === 'ARK_CONTROL_GRANT_IO_V1 busy ' + leaseId,
+        ).catch(() => '');
+        if (answer.trim() !== ack || !(await waitForFile(marker, leaseId, 5000)))
+          return unavailable;
+        prepared = true;
+      }
       const { started } = await this.client.request<{ started: boolean }>(
         '/dino-grants/' + job.id + '/start',
         { leaseId },
       );
       if (!started) return null;
-      const tag = PLAYER_GRANTS_READY + ' ' + leaseId;
+      const tag =
+        (staged ? 'ARK_CONTROL_GRANT_IO_V1 submitted' : PLAYER_GRANTS_READY) + ' ' + leaseId;
+      submitted = true;
       await this.requestRcon(
         job,
-        DINO_GRANT_RCON + ' ' + leaseId,
+        DINO_GRANT_RCON + (staged ? ' commit ' : ' ') + leaseId,
         (reply) => reply.trim() === tag,
       ).catch(() => '');
-      const receipt = playerGrantReceiptSchema.safeParse(await readJson(receiptPath, null));
+      const receipt = playerGrantReceiptSchema.safeParse(
+        staged ? await waitForFile(receiptPath, leaseId, 5000) : await readJson(receiptPath, null),
+      );
       if (receipt.success && receipt.data.leaseId === leaseId) return receipt.data;
       return { leaseId, outcome: 'uncertain' };
     } finally {
       await unlink(requestPath).catch(() => undefined);
+      if (staged) {
+        await unlink(marker).catch(() => undefined);
+        if (prepared && !submitted)
+          await unlink(inside(this.root, ...folder, leaseId + '.working')).catch(() => undefined);
+      }
     }
   }
 

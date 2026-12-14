@@ -16,6 +16,8 @@ import {
   coinActivitySchema,
   CoinActivityRejected,
   maxCoinChange,
+  playerScope,
+  QQ_COMMANDS_PLUGIN,
   QQ_PLAYER_LOGOUT_TTL_MS,
   settleCoinChange,
 } from '@ark-control/common';
@@ -35,22 +37,26 @@ import {
   ArkShopAccountError,
   inspectArkShopWallet,
   readArkShopBalance,
+  readArkShopBalances,
   readArkShopCoinConfiguration,
   readArkShopWallet,
   settleArkShopCoins,
   settleArkShopCoinTransfer,
 } from './arkshop-coins';
 import { ManagedFirewall } from './firewall';
+import { supportsBackgroundIO } from './plugin-protocol';
+import { readVipReadback } from './vip-readback';
 import type { Wallet } from './arkshop-coins';
 import { readArkShopPermissions, readWalletPermissions } from './arkshop-permissions';
 import {
   captureGroupWallet,
   groupMysqlConnection,
   groupWalletConnection,
-  walletSignatureForMap,
+  walletForMap,
   withWalletConnection,
 } from './arkshop-ledgers';
 
+import { readPlayerSnapshot } from './player-snapshot';
 export { IndependentShopBridge, checkIndependentShop } from './independent-shop';
 
 type Outcome = {
@@ -412,7 +418,16 @@ export class ManagementRuntime {
           : /^Successfully a?removed player from timed group[.!]?$/i,
       );
       result.group = group;
-      const groups = await recordGroups();
+      const verified = await readVipReadback(
+        this.config.root,
+        instance.id,
+        steam,
+        group,
+        grant,
+        hours,
+      );
+      const groups = verified ?? (await recordGroups());
+      if (verified) result.groups = activePermissionGroups(groups);
       const membership = groups.get(group);
       if (grant && (!groups.has(group) || membership?.active === false))
         throw new Error(`Permissions 读回结果中未确认 ${group} 已生效。`);
@@ -489,16 +504,27 @@ export class ManagementRuntime {
       result.textQueued = true;
     }
     if (!task.payload.refresh) return;
-    const signature = await walletSignatureForMap(
+    const { wallet, signature } = await walletForMap(
       this.config.root,
       this.config.hostId,
       task.instance,
     );
     if (signature !== task.payload.walletSignature)
       throw new Rejected('此地图的 ArkShop 配置指向了其他账本。');
+    // Read the current committed total, not a stale amount from an earlier job.
+    const steam = task.steamId!;
+    const balance = (await supportsBackgroundIO(
+      this.config.root,
+      task.instance.id,
+      QQ_COMMANDS_PLUGIN,
+    ))
+      ? await readArkShopBalances(wallet, [steam])
+          .then((rows) => rows.get(steam))
+          .catch(() => undefined)
+      : undefined;
     const response = await this.send(
       task.instance,
-      'ArkControl.RefreshWallet ' + task.steamId,
+      'ArkControl.RefreshWallet ' + steam + (balance === undefined ? '' : ' ' + balance),
       2500,
     )
       .then(pluginReply)
@@ -564,27 +590,15 @@ export class ManagementRuntime {
           (item) => item.status === 'running' && !this.activeMaps.has(item.id),
         )) {
           try {
-            let sample: PlayerPresence = {
-              instanceId: instance.id,
-              sampledAt: new Date().toISOString(),
-              source: 'rcon',
-              players: parsePlayerList(await this.send(instance, 'ListPlayers')),
-            };
-            const bridge = await readJson<PlayerPresence | null>(
-              inside(
-                this.config.root,
-                'instances',
-                instance.id,
-                'ShooterGame',
-                'Saved',
-                'Logs',
-                'ArkControlPlayers.json',
-              ),
-              null,
+            const bridge = await readPlayerSnapshot(this.config.root, instance);
+            samples.push(
+              bridge ?? {
+                instanceId: instance.id,
+                sampledAt: new Date().toISOString(),
+                source: 'rcon',
+                players: parsePlayerList(await this.send(instance, 'ListPlayers')),
+              },
             );
-            if (bridge && Date.now() - Date.parse(bridge.sampledAt) < 60000)
-              sample = { ...bridge, instanceId: instance.id, source: 'bridge' };
-            samples.push(sample);
           } catch {
             /* Leave stale samples to expire instead of reporting a fake empty list. */
           }
@@ -604,6 +618,13 @@ export class ManagementRuntime {
     const candidates = samples.flatMap((sample) => {
       const instance = maps.get(sample.instanceId);
       if (!instance || instance.shopMode === 'independent') return [];
+      if (
+        instance.pid &&
+        instance.plugins?.pid === instance.pid &&
+        instance.plugins.loaded &&
+        !instance.plugins.loaded.includes('arkshop')
+      )
+        return [];
       return sample.players
         .filter(({ steamId }) => steamId64.test(steamId))
         .map((player) => ({ instance, player, sample }));
@@ -613,17 +634,55 @@ export class ManagementRuntime {
     const start = this.balanceCursor % candidates.length;
     const selected = [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, 24);
     this.balanceCursor = start + selected.length;
+    const batches = new Map<string, { wallet: Wallet; entries: typeof selected }>();
+    const fallback = new Map<string, (typeof selected)[number]>();
+    const queueFallback = (entry: (typeof selected)[number]) =>
+      fallback.set(entry.instance.id + ':' + entry.player.steamId, entry);
     for (const sample of new Set(selected.map((entry) => entry.sample))) {
       const instance = maps.get(sample.instanceId)!;
-      sample.walletSignature = await walletSignatureForMap(
-        this.config.root,
-        this.config.hostId,
-        instance,
-      ).catch(() => undefined);
+      const entries = selected.filter((entry) => entry.sample === sample);
+      const binding = instance.arkShopGroup?.binding;
+      const ledger = await walletForMap(this.config.root, this.config.hostId, instance).catch(
+        () => null,
+      );
+      if (!ledger) {
+        if (!binding) entries.forEach(queueFallback);
+        continue;
+      }
+      const { wallet, signature } = ledger;
+      if (
+        binding &&
+        (signature !== binding.signature ||
+          wallet.descriptor.engine !== binding.engine ||
+          (binding.engine === 'sqlite' && binding.hostId !== this.config.hostId))
+      )
+        continue;
+      sample.walletSignature = signature;
+      // A retained SQLite ledger keeps its public signature after moving files.
+      // Share reads only within a scope and the same physical database.
+      const key = JSON.stringify([playerScope(instance), signature, wallet.descriptor.signature]);
+      const batch = batches.get(key);
+      if (batch) batch.entries.push(...entries);
+      else batches.set(key, { wallet, entries });
     }
-    for (let offset = 0; offset < selected.length; offset += 4) {
+    const ledgers = [...batches.values()];
+    for (let offset = 0; offset < ledgers.length; offset += 4) {
+      await Promise.all(
+        ledgers.slice(offset, offset + 4).map(async ({ wallet, entries }) => {
+          const ids = entries.map(({ player }) => player.steamId);
+          const balances = await readArkShopBalances(wallet, ids).catch(() => null);
+          for (const entry of entries) {
+            const balance = balances?.get(entry.player.steamId);
+            if (balance === undefined) queueFallback(entry);
+            else entry.player.balance = balance;
+          }
+        }),
+      );
+    }
+    const pending = [...fallback.values()];
+    for (let offset = 0; offset < pending.length; offset += 4) {
       await Promise.allSettled(
-        selected.slice(offset, offset + 4).map(async ({ instance, player }) => {
+        pending.slice(offset, offset + 4).map(async ({ instance, player }) => {
           player.balance = parsePoints(
             await this.send(instance, `GetPlayerPoints ${player.steamId}`, 2000),
           );

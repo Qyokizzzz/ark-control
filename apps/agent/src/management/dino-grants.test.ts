@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -18,11 +18,14 @@ import {
 import type { AgentInstance, PlayerGrantReceipt, PlayerGrantTicket } from '@ark-control/common';
 import { atomicJson, inside, readJson } from '@/files';
 import { DinoGrantRuntime } from './dino-grants';
+import { pluginDirectory } from './shop';
 
 it
   .runIf(process.platform === 'win32')
   .each([
     'partial materials',
+    'background materials',
+    'cancelled background materials',
     'Titan soul trap',
     'map rules',
     'Stryder soul trap with selected rigs',
@@ -41,6 +44,9 @@ it
     rconPassword: 'fixture',
   };
   const isStryder = operation.includes('Stryder');
+  const staged = operation.includes('background materials');
+  const cancelled = operation === 'cancelled background materials';
+  const folder = inside(root, 'instances', instanceId, 'ShooterGame', 'Saved', 'ArkControlGrants');
   const speciesId = isStryder ? STRYDER_SPECIES_ID : 'forestkaiju_character_bp';
   const ticket: PlayerGrantTicket = (() => {
     switch (operation) {
@@ -111,7 +117,7 @@ it
     async request<T>(path: string, payload?: unknown): Promise<T> {
       if (path === '/dino-grants/poll') return (polls++ ? null : ticket) as T;
       if (path.endsWith('/start')) {
-        started = true;
+        started = !cancelled;
         return { started } as T;
       }
       receipts.push(payload as PlayerGrantReceipt);
@@ -141,12 +147,39 @@ it
       expect(accepts('ARK_CONTROL_DINO_GRANT_V1')).toBe(false);
       return PLAYER_GRANTS_READY;
     }
+    if (staged && command.includes(' prepare ')) {
+      expect(started).toBe(false);
+      const ack = 'ARK_CONTROL_GRANT_IO_V1 preparing ' + ticket.leaseId;
+      expect(accepts(ack)).toBe(true);
+      await rename(
+        inside(folder, ticket.leaseId + '.json'),
+        inside(folder, ticket.leaseId + '.working'),
+      );
+      await atomicJson(
+        inside(
+          root,
+          'instances',
+          instanceId,
+          'ShooterGame',
+          'Saved',
+          'ArkControlGrants',
+          ticket.leaseId + '.prepared.json',
+        ),
+        { leaseId: ticket.leaseId },
+      );
+      return ack;
+    }
     expect(started).toBe(true);
-    expect(command).toBe(DINO_GRANT_RCON + ' ' + ticket.leaseId);
+    expect(command).toBe(
+      DINO_GRANT_RCON + (operation === 'background materials' ? ' commit ' : ' ') + ticket.leaseId,
+    );
     expect(accepts('Server received, But no response!!')).toBe(false);
     expect(accepts(PLAYER_GRANTS_READY + ' ' + randomUUID())).toBe(false);
     const dir = inside(root, 'instances', instanceId, 'ShooterGame', 'Saved', 'ArkControlGrants');
-    const request = await readJson(inside(dir, ticket.leaseId + '.json'), null);
+    const request = await readJson(
+      inside(dir, ticket.leaseId + (staged ? '.working' : '.json')),
+      null,
+    );
     expect(request).toMatchObject({
       kind: ticket.kind,
       leaseId: ticket.leaseId,
@@ -171,6 +204,11 @@ it
       });
     }
     deliveries++;
+    if (operation === 'background materials') {
+      expect(accepts('ARK_CONTROL_GRANT_IO_V1 submitted ' + ticket.leaseId)).toBe(true);
+      setTimeout(() => void atomicJson(inside(dir, ticket.leaseId + '.receipt.json'), receipt), 35);
+      throw new Error('Lost RCON response');
+    }
     await atomicJson(inside(dir, ticket.leaseId + '.receipt.json'), receipt);
     const reply = PLAYER_GRANTS_READY + ' ' + ticket.leaseId;
     expect(accepts(reply)).toBe(true);
@@ -178,6 +216,18 @@ it
   };
 
   try {
+    if (staged) {
+      const dir = pluginDirectory(root, instanceId, 'ArkControlDinoGrant');
+      await atomicJson(inside(dir, 'PluginInfo.json'), { Version: 8 });
+    }
+    if (cancelled) {
+      await new DinoGrantRuntime(root, client, new Set(), send).cycle([map]);
+      expect(await readdir(folder)).toEqual([]);
+      expect(receipts).toEqual([]);
+      expect(deliveries).toBe(0);
+      expect(started).toBe(false);
+      return;
+    }
     await expect(new DinoGrantRuntime(root, client, new Set(), send).cycle([map])).rejects.toThrow(
       'connection dropped after delivery',
     );

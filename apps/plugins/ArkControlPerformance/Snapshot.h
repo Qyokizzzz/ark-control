@@ -15,13 +15,16 @@ class SnapshotWriter {
   ~SnapshotWriter();
   SnapshotWriter(const SnapshotWriter&) = delete;
   SnapshotWriter& operator=(const SnapshotWriter&) = delete;
-  void Submit(const History& history) noexcept;
+  void Reset() noexcept { resetNext = true; }
+  bool Submit(const Sample& sample, const Intervals& intervals) noexcept;
 
  private:
   static void CALLBACK Write(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) noexcept;
   bool Save() const;
   std::filesystem::path pending, destination;
   History copy;
+  FrameBatch batch;
+  bool resetNext{}, resetBatch{};
   std::atomic_flag busy{};
   bool failed{};
   PTP_WORK work{};

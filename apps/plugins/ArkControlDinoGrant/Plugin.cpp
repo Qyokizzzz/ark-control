@@ -1,5 +1,6 @@
 #include <API/ARK/Ark.h>
 #include <json.hpp>
+#include "GrantIO.h"
 
 #include <algorithm>
 #include <array>
@@ -637,14 +638,8 @@ fs::path RequestDirectory() {
   return fs::path(exe).parent_path().parent_path().parent_path() / L"Saved" / L"ArkControlGrants";
 }
 
-bool WriteReceipt(const fs::path& target, const json& receipt) {
-  auto temp = target;
-  temp += L".tmp";
-  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-  out << receipt.dump();
-  out.close();
-  return out && MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH);
-}
+// Drain callbacks on explicit plugin unload, never in a CRT destructor under the loader lock.
+GrantIO* io{};
 
 void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* world) {
   if (!connection || !packet || !connection->IsAuthenticatedField()) return;
@@ -663,6 +658,31 @@ void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* wor
     connection->SendMessageW(packet->Id, 0, &reply);
     return;
   }
+  if (lease == "prepare" || lease == "commit") {
+    const bool prepare = lease == "prepare";
+    if (!io || !(input >> lease) || !IsUuid(lease) || input >> extra) return;
+    try {
+      const char* status = "busy";
+      if (prepare) {
+        if (io->Prepare(lease)) status = "preparing";
+      } else if (const auto* request = io->Claim(lease)) {
+        bool attempted = false;
+        json receipt;
+        try {
+          receipt = Process(*request, world, *connection, attempted);
+        } catch (...) {
+          receipt = {{"outcome", attempted ? "uncertain" : "stats-rejected"}};
+        }
+        io->Complete(std::move(receipt));
+        status = "submitted";
+      }
+      const auto text = std::string("ARK_CONTROL_GRANT_IO_V1 ") + status + ' ' + lease;
+      FString reply(text.c_str());
+      connection->SendMessageW(packet->Id, 0, &reply);
+    } catch (...) {}
+    return;
+  }
+  // Legacy agents require the receipt to be durable before the original response.
   if (!IsUuid(lease) || input >> extra) return;
 
   try {
@@ -684,7 +704,7 @@ void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* wor
         receipt = {{"outcome", attempted ? "uncertain" : "stats-rejected"}};
       }
       receipt["leaseId"] = lease;
-      if (!WriteReceipt(target, receipt)) return;
+      if (!GrantIO::Write(target, receipt)) return;
       std::error_code ignored;
       fs::remove(working, ignored);
     }
@@ -698,9 +718,20 @@ void RconGrant(RCONClientConnection* connection, RCONPacket* packet, UWorld* wor
 } // namespace
 
 extern "C" __declspec(dllexport) void Plugin_Init() {
-  ArkApi::GetCommands().AddRconCommand(command, &RconGrant);
+  if (io) return;
+  try {
+    auto next = std::make_unique<GrantIO>(RequestDirectory());
+    ArkApi::GetCommands().AddRconCommand(command, &RconGrant);
+    io = next.release();
+  } catch (...) {
+    std::fputs("[ArkControlDinoGrant] Cannot start grant worker.\n", stderr);
+  }
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload() {
+  if (!io) return;
   ArkApi::GetCommands().RemoveRconCommand(command);
+  auto* previous = io;
+  io = nullptr;
+  delete previous;
 }

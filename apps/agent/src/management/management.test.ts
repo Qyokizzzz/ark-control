@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentManagementTask, Json, PlayerPresence } from '@ark-control/common';
@@ -9,6 +10,7 @@ import { ManagementRuntime, parseCommerceLine, parsePlayerList } from './index';
 import { activePermissionGroups, parsePlayerPermissions, parsePoints } from './arkshop-players';
 import { ManagedFirewall } from './firewall';
 import { databaseSignature, pluginDirectory, publishShop, readShop } from './shop';
+import { readArkShopWallet } from './arkshop-coins';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -33,6 +35,180 @@ async function fixture() {
   } as unknown as AgentManagementTask;
   return { root, config, task };
 }
+describe('automatic player sampling', () => {
+  it('refreshes ArkShopUI with the current wallet total, including zero, on a v2 map', async () => {
+    const { root, config, task } = await fixture();
+    const id = task.instance.id;
+    const dir = pluginDirectory(root, id, 'ArkShop');
+    const qq = pluginDirectory(root, id, 'ArkControlQqCommands');
+    await mkdir(dir, { recursive: true });
+    await mkdir(qq, { recursive: true });
+    const path = join(root, 'ArkShop.db');
+    await writeFile(
+      join(dir, 'config.json'),
+      JSON.stringify({ General: { DbPathOverride: path } }),
+    );
+    await writeFile(join(qq, 'PluginInfo.json'), JSON.stringify({ Version: 2 }));
+    const db = new DatabaseSync(path);
+    db.exec('CREATE TABLE Players (SteamId, Points)');
+    db.prepare('INSERT INTO Players VALUES (?,0)').run(BigInt(task.steamId!));
+    db.close();
+    const wallet = await readArkShopWallet(root, config.hostId, { instanceId: id, payload: {} });
+    task.kind = 'wallet-notify';
+    task.instanceId = id;
+    task.createdAt = new Date().toISOString();
+    task.payload = { walletSignature: wallet.descriptor.signature, refresh: true };
+    const send = vi.fn(async () => 'ARK_CONTROL_WALLET_REFRESH_V1 refreshed');
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    expect((await runtime.runTask(task)).status).toBe('succeeded');
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      task.instance,
+      'ArkControl.RefreshWallet ' + task.steamId + ' 0',
+      2500,
+    );
+  });
+  async function sampling() {
+    const { root, config, task } = await fixture();
+    const instance = { ...task.instance, status: 'running' as const };
+    const client = new AgentClient(config);
+    const samples: PlayerPresence[] = [];
+    vi.spyOn(client, 'request').mockImplementation(
+      async <T>(path: string, data?: unknown): Promise<T> => {
+        if (path === '/management/presence')
+          samples.push(...(data as { samples: PlayerPresence[] }).samples);
+        return (path === '/management/poll' ? [] : {}) as T;
+      },
+    );
+    const send = vi.fn(async (_instance: unknown, command: string) =>
+      command === 'ListPlayers' ? 'No Players Connected' : 'Player has 5 points',
+    );
+    const snapshot = async (id: string, value: unknown) => {
+      const logs = join(root, 'instances', id, 'ShooterGame', 'Saved', 'Logs');
+      await mkdir(logs, { recursive: true });
+      await writeFile(
+        join(logs, 'ArkControlPlayers.json'),
+        typeof value === 'string' ? value : JSON.stringify(value),
+      );
+    };
+    const runtime = new ManagementRuntime(config, client, new Set(), send);
+    return { root, config, instance, samples, send, snapshot, runtime };
+  }
+
+  it('uses fresh snapshots, reads exact SQLite IDs without repairs, and falls back only for missing accounts', async () => {
+    const { root, config, instance, samples, send, snapshot, runtime } = await sampling();
+    const ids = ['76561198000000001', '76561198000000002', '76561198000000003'];
+    await snapshot(instance.id, {
+      sampledAt: new Date().toISOString(),
+      players: ids.map((steamId) => ({ steamId, name: 'Test', ip: '127.0.0.1', balance: 999 })),
+    });
+    const directory = pluginDirectory(root, instance.id, 'ArkShop');
+    await mkdir(directory, { recursive: true });
+    const path = join(root, 'ArkShop.db');
+    await writeFile(
+      join(directory, 'config.json'),
+      JSON.stringify({ General: { DbPathOverride: path } }),
+    );
+    const wallet = await readArkShopWallet(root, config.hostId, {
+      instanceId: instance.id,
+      payload: {},
+    });
+    const db = new DatabaseSync(path);
+    try {
+      db.exec('CREATE TABLE Players (SteamId, Points)');
+      const insert = db.prepare('INSERT INTO Players VALUES (?, ?)');
+      insert.run(BigInt(ids[0]!), 0);
+      insert.run(ids[0]!, 700);
+      insert.run(ids[1]!, '246.50');
+      await runtime.cycle([instance]);
+      expect(samples[0]).toMatchObject({
+        source: 'bridge',
+        walletSignature: wallet.descriptor.signature,
+      });
+      expect(samples[0]?.players.map((player) => player.balance)).toEqual([0, 246, 5]);
+      expect(send).toHaveBeenCalledExactlyOnceWith(instance, 'GetPlayerPoints ' + ids[2], 2000);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM Players').get()).toEqual({ n: 3 });
+      expect(db.prepare('SELECT name FROM sqlite_master').all()).toEqual([{ name: 'Players' }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reuses the command plugin scan without the tribe bridge and rejects expired scans', async () => {
+    const { root, instance, samples, send, snapshot, runtime } = await sampling();
+    const maps = [instance, { ...instance, id: randomUUID() }, { ...instance, id: randomUUID() }];
+    const player = { steamId: '76561198000000001', name: '角色', tribeId: '12', tribeName: '海岸' };
+    for (const [index, map] of maps.entries()) {
+      const dir = join(root, 'instances', map.id, 'ShooterGame', 'Saved', 'ArkControlQqCommands');
+      await mkdir(dir, { recursive: true });
+      const sampledAt = new Date(Date.now() - (index === 1 ? 16000 : 0)).toISOString();
+      await writeFile(join(dir, 'players.json'), JSON.stringify({ sampledAt, players: [player] }));
+    }
+    await snapshot(maps[2]!.id, {
+      sampledAt: new Date().toISOString(),
+      players: [{ ...player, ip: '127.0.0.1' }],
+    });
+    await runtime.cycle(maps);
+    expect(samples[0]?.players[0]).toMatchObject(player);
+    expect(samples[1]?.source).toBe('rcon');
+    expect(samples[2]?.players[0]).toHaveProperty('ip', '127.0.0.1');
+    expect(send.mock.calls.filter(([, command]) => command === 'ListPlayers')).toEqual([
+      [maps[1], 'ListPlayers'],
+    ]);
+  });
+
+  it('rejects invalid, stale, future and previous-process snapshots and accepts fresh empty lists', async () => {
+    const { instance, samples, send, snapshot, runtime } = await sampling();
+    const at = (age: number) => new Date(Date.now() - age).toISOString();
+    const values = [
+      '{',
+      { sampledAt: at(0), players: [{ name: 'bad ID', steamId: '1' }] },
+      { sampledAt: at(60000), players: [] },
+      { sampledAt: at(-60000), players: [] },
+      { sampledAt: at(15000), players: [] },
+      { sampledAt: at(0), players: [], walletSignature: 'fake' },
+    ];
+    const maps = values.map(() => ({ ...instance, id: randomUUID(), startedAt: at(10000) }));
+    await Promise.all(values.map((value, index) => snapshot(maps[index]!.id, value)));
+    await runtime.cycle(maps);
+    expect(send).toHaveBeenCalledTimes(5);
+    expect(samples.map(({ source }) => source)).toEqual([
+      'rcon',
+      'rcon',
+      'rcon',
+      'rcon',
+      'rcon',
+      'bridge',
+    ]);
+    expect(samples[5]).not.toHaveProperty('walletSignature');
+  });
+
+  it('skips mismatched group bindings and bounds unique fallback requests per round', async () => {
+    const { root, config, instance, samples, send, snapshot, runtime } = await sampling();
+    const directory = pluginDirectory(root, instance.id, 'ArkShop');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'config.json'), '{"Mysql":{"UseMysql":false}}');
+    const other = { ...instance, id: randomUUID() };
+    instance.arkShopGroup = {
+      members: [],
+      binding: { hostId: config.hostId, engine: 'sqlite', signature: 'a'.repeat(64) },
+    };
+    const players = Array.from({ length: 30 }, (_, index) => ({
+      steamId: String(76561198000000001n + BigInt(index)),
+      name: 'Test',
+    }));
+    const sampledAt = new Date().toISOString();
+    await snapshot(instance.id, { sampledAt, players: [players[0]] });
+    await snapshot(other.id, { sampledAt, players: [players[0], ...players] });
+    await runtime.cycle([instance, other]);
+    expect(samples[0]?.players[0]).not.toHaveProperty('balance');
+    expect(send.mock.calls.every(([map]) => map === other)).toBe(true);
+    const commands = send.mock.calls.map(([, command]) => command);
+    expect(commands.length).toBeGreaterThan(0);
+    expect(commands.length).toBeLessThanOrEqual(24);
+    expect(new Set(commands).size).toBe(commands.length);
+  });
+});
+
 describe('ArkShop management execution', () => {
   it('disconnects only the target SteamID and verifies the result via RCON', async () => {
     const { config, task } = await fixture();
@@ -287,12 +463,34 @@ describe('ArkShop management execution', () => {
       samples.find(({ instanceId }) => instanceId === independent.id)?.players[0],
     ).not.toHaveProperty('balance');
   });
-  it.each([true, false])(
+  it.each(['rcon', 'sqlite', 'missing'])(
     'creates a configured VIP group and requires an active readback (%s)',
-    async (confirmed) => {
-      const { config, task } = await fixture();
+    async (source) => {
+      const confirmed = source !== 'missing';
+      const { config, task, root } = await fixture();
       task.kind = 'vip-grant';
       task.payload = { group: 'Viking', hours: 24 };
+      if (source === 'sqlite') {
+        const dir = pluginDirectory(root, task.instance.id, 'Permissions');
+        await mkdir(dir, { recursive: true });
+        const path = join(root, 'permissions.db');
+        await writeFile(
+          join(dir, 'config.json'),
+          JSON.stringify({ UseMysql: false, DbPathOverride: path }),
+        );
+        const db = new DatabaseSync(path);
+        try {
+          db.exec('CREATE TABLE Players (SteamId INTEGER, [Groups] TEXT, TimedGroups TEXT)');
+          const now = Math.floor(Date.now() / 1000);
+          db.prepare('INSERT INTO Players VALUES (?, ?, ?)').run(
+            BigInt(task.steamId!),
+            'Default,',
+            now + ';' + (now + 86400) + ';Viking,',
+          );
+        } finally {
+          db.close();
+        }
+      }
       const send = vi.fn(async (_instance: unknown, command: string) => {
         if (command === 'Permissions.AddGroup Viking') return 'Successfully added group';
         if (command === `Permissions.AddTimed ${task.steamId} Viking 24 0`)
@@ -312,7 +510,7 @@ describe('ArkShop management execution', () => {
       expect(send.mock.calls.map(([, command]) => command)).toEqual([
         'Permissions.AddGroup Viking',
         `Permissions.AddTimed ${task.steamId} Viking 24 0`,
-        `Permissions.PlayerGroups ${task.steamId}`,
+        ...(source === 'sqlite' ? [] : [`Permissions.PlayerGroups ${task.steamId}`]),
       ]);
     },
   );

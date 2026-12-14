@@ -1,8 +1,9 @@
 #include "Guard.h"
+#include "../shared/ConfigWatcher.h"
 
 #include <array>
 #include <cmath>
-#include <fstream>
+#include <stdexcept>
 #include <vector>
 
 namespace Guard::BuildingZones {
@@ -13,52 +14,42 @@ struct Zone {
   std::array<double, 3> max;
 };
 std::vector<Zone> zones;
-std::optional<std::filesystem::file_time_type> loadedAt;
-Clock::time_point nextRead;
+ArkControl::ConfigWatcher<std::vector<Zone>> watcher;
+
+std::vector<Zone> Parse(const std::optional<std::string>& text) {
+  if (!text) return {};
+  const auto data = json::parse(*text);
+  if (!data.is_array() || data.size() > 100) throw std::runtime_error("Invalid zone list");
+  std::vector<Zone> next;
+  for (const auto& entry : data) {
+    if (!entry.at("min").is_array() || entry.at("min").size() != 3 ||
+        !entry.at("max").is_array() || entry.at("max").size() != 3) throw std::runtime_error("Invalid bounds");
+    Zone zone{entry.at("name").get<std::string>(),
+              entry.at("min").get<std::array<double, 3>>(),
+              entry.at("max").get<std::array<double, 3>>()};
+    if (zone.name.empty() || zone.name.size() > 320) throw std::runtime_error("Invalid name");
+    for (size_t axis = 0; axis < zone.min.size(); ++axis)
+      if (!std::isfinite(zone.min[axis]) || !std::isfinite(zone.max[axis]) ||
+          zone.min[axis] > zone.max[axis]) throw std::runtime_error("Invalid range");
+    next.push_back(std::move(zone));
+  }
+  return next;
+}
+}
+
+void Start() {
+  watcher.Start(ArkControl::SavedDirectory(L"ArkControlPlayerGuard") / L"building-zones.json",
+      65536, &Parse, [] { Status("building-zones-config", false); });
 }
 
 bool Refresh() noexcept {
-  const auto now = Clock::now();
-  if (now < nextRead) return !zones.empty();
-  nextRead = now + std::chrono::seconds(3);
-  try {
-    const auto path = ArkControl::SavedDirectory(L"ArkControlPlayerGuard") / L"building-zones.json";
-    if (!std::filesystem::is_regular_file(path)) {
-      zones.clear();
-      loadedAt.reset();
-      return false;
-    }
-    const auto modified = std::filesystem::last_write_time(path);
-    if (loadedAt == modified) return !zones.empty();
-    loadedAt = modified;
-    if (std::filesystem::file_size(path) > 65536) return !zones.empty();
-    std::ifstream file(path, std::ios::binary);
-    const auto data = json::parse(file);
-    if (!data.is_array() || data.size() > 100) return !zones.empty();
-    std::vector<Zone> next;
-    for (const auto& entry : data) {
-      if (!entry.at("min").is_array() || entry.at("min").size() != 3 ||
-          !entry.at("max").is_array() || entry.at("max").size() != 3) return !zones.empty();
-      Zone zone{entry.at("name").get<std::string>(),
-                entry.at("min").get<std::array<double, 3>>(),
-                entry.at("max").get<std::array<double, 3>>()};
-      if (zone.name.empty() || zone.name.size() > 320) return !zones.empty();
-      for (size_t axis = 0; axis < zone.min.size(); ++axis)
-        if (!std::isfinite(zone.min[axis]) || !std::isfinite(zone.max[axis]) ||
-            zone.min[axis] > zone.max[axis]) return !zones.empty();
-      next.push_back(std::move(zone));
-    }
-    zones.swap(next);
-  } catch (...) {
-    Status("building-zones-config", false);
-  }
+  if (auto next = watcher.Take()) zones.swap(*next);
   return !zones.empty();
 }
 
 void Clear() noexcept {
+  watcher.Stop();
   zones.clear();
-  loadedAt.reset();
-  nextRead = {};
 }
 
 void Inspect(APrimalStructure* structure, AShooterPlayerController* player,

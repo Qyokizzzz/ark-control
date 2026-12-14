@@ -66,19 +66,26 @@ AShooterPlayerController* Controller(AController* controller) {
   return type && controller->IsA(type) ? static_cast<AShooterPlayerController*>(controller) : nullptr;
 }
 
-json Identity(AShooterPlayerController* player) {
+std::optional<PlayerIdentity> CaptureIdentity(AShooterPlayerController* player) {
   auto* state = ReadyPlayerState(player);
-  if (!state) return nullptr;
+  if (!state) return {};
   auto* character = player->GetPlayerCharacter();
-  if (!character || character->IsPendingKillPending()) return nullptr;
+  if (!character || character->IsPendingKillPending()) return {};
   auto& api = ArkApi::GetApiUtils();
   const auto steamId = api.GetSteamIdFromController(player);
-  if (!steamId) return nullptr;
-  const auto id = std::to_string(steamId);
-  if (id.size() != 17 || !id.starts_with("765")) return nullptr;
-  return {{"steamId", id},
-      {"steamName", Text(state->PlayerNameField())},
-      {"gameName", Text(api.GetCharacterName(player))}};
+  if (!steamId) return {};
+  auto id = std::to_string(steamId);
+  if (id.size() != 17 || !id.starts_with("765")) return {};
+  return PlayerIdentity{std::move(id), Text(state->PlayerNameField()), Text(api.GetCharacterName(player))};
+}
+
+json PlayerIdentity::ToJson() const {
+  return {{"steamId", steamId}, {"steamName", steamName}, {"gameName", gameName}};
+}
+
+json Identity(AShooterPlayerController* player) {
+  const auto identity = CaptureIdentity(player);
+  return identity ? identity->ToJson() : json(nullptr);
 }
 
 json Entry(std::string_view stream, AShooterPlayerController* player) {

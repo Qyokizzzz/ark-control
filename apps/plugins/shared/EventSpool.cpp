@@ -83,12 +83,16 @@ void Write(std::stop_token stop) {
     if (failed && !fullReported) LogStatus(logName, "outbox-write", false);
     fullReported = failed;
     if (const auto now = Clock::now(); now >= reportAt || stop.stop_requested()) {
-      std::scoped_lock lock(mutex);
       for (auto& queue : queues) {
-        if (queue.dropped) {
-          std::fprintf(stderr, "[%s] %.*s queue full; dropped %zu events\n", logName.c_str(),
-              static_cast<int>(queue.stream.name.size()), queue.stream.name.data(), queue.dropped);
+        size_t dropped;
+        {
+          std::scoped_lock lock(mutex);
+          dropped = queue.dropped;
           queue.dropped = 0;
+        }
+        if (dropped) {
+          std::fprintf(stderr, "[%s] %.*s queue full; dropped %zu events\n", logName.c_str(),
+              static_cast<int>(queue.stream.name.size()), queue.stream.name.data(), dropped);
         }
       }
       reportAt = now + std::chrono::minutes(1);
@@ -111,7 +115,6 @@ void Run(std::stop_token stop) noexcept {
 void Start(std::filesystem::path data, std::span<const Stream> streams, std::string_view plugin) {
   if (writer.joinable() || streams.empty()) return;
   outbox = data / L"outbox";
-  std::filesystem::create_directories(outbox);
   logName = plugin;
   queues.clear();
   for (const auto& stream : streams) queues.push_back({stream});
