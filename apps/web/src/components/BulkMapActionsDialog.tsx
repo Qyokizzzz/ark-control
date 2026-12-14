@@ -18,6 +18,8 @@ import { PlayIcon, StopIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import {
   activeMapStart,
+  canCancelPendingStart,
+  canTerminateStartup,
   commandPermission,
   createOperationId,
   instanceTarget,
@@ -37,9 +39,9 @@ const labels: Record<MapStartJob['status'], string> = {
   cancelled: '已取消',
 };
 
-type Target = { id: string; kind: 'start' | 'restart' | 'stop' };
+type Target = { id: string; kind: 'start' | 'restart' | 'stop' | 'force-stop' };
 const activeStatuses = ['queued', 'leased', 'executing', 'cancelling'];
-const actionLabels = { start: '启动', restart: '重启', stop: '关闭' };
+const actionLabels = { start: '启动', restart: '重启', stop: '关闭', 'force-stop': '终止启动' };
 
 export default function BulkMapActionsDialog({
   mode,
@@ -62,33 +64,43 @@ export default function BulkMapActionsDialog({
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
   const jobs = new Map(data?.mapStarts?.map((job) => [job.id, job]));
   const commands = new Map(data?.commands.map((command) => [command.id, command]));
-  const busyMaps = new Set(
-    data?.commands
-      .filter(({ status }) => activeStatuses.includes(status))
-      .map(({ instanceId }) => instanceId),
+  const activeCommands = (data?.commands ?? []).filter(({ status }) =>
+    activeStatuses.includes(status),
   );
   const candidates = maps.flatMap((map) => {
     const job = jobs.get(map.id);
     const pending = !!job && activeMapStart(job);
     const running = !!map.pid || map.status === 'running';
-    const kind: Target['kind'] = shutdown ? 'stop' : running ? 'restart' : 'start';
+    const active = activeCommands.filter(({ instanceId }) => instanceId === map.id);
+    const cancelPending = shutdown && canCancelPendingStart(map, job, active);
+    const terminate = shutdown && active.length <= 1 && canTerminateStartup(map, active[0]);
+    const kind: Target['kind'] = terminate
+      ? 'force-stop'
+      : shutdown
+        ? 'stop'
+        : running
+          ? 'restart'
+          : 'start';
     if (!can(commandPermission[kind], instanceTarget(map))) return [];
     if (
       shutdown
-        ? !(running || pending || (map.autoRestart && map.desiredState === 'running'))
+        ? !(terminate || running || pending || (map.autoRestart && map.desiredState === 'running'))
         : pending
     )
       return [];
     if (!shutdown && ['starting', 'stopping', 'deleting'].includes(map.status)) return [];
-    return [{ map, kind }];
+    return [{ map, kind, cancelPending, busyMap: active.length > 0 }];
   });
   const [selected, setSelected] = useState(() => candidates.map(({ map }) => map.id));
   const [prepareMissing, setPrepareMissing] = useState(true);
   const [countdown, setCountdown] = useState('30');
   const [stops, setStops] = useState<MapStopBatchResult[]>(() =>
     shutdown
-      ? (data?.commands ?? [])
-          .filter(({ kind, status }) => kind === 'stop' && activeStatuses.includes(status))
+      ? activeCommands
+          .filter(
+            ({ kind, payload }) =>
+              kind === 'stop' || (kind === 'force-stop' && payload.terminateStartup === true),
+          )
           .map((command) => ({ id: command.instanceId, status: 'submitted', command }))
       : [],
   );
@@ -99,26 +111,29 @@ export default function BulkMapActionsDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const attempt = useRef({ fingerprint: '', batchId: '', keys: new Map<string, string>() });
-  const rows = candidates.map(({ map, kind }) => {
+  const rows = candidates.map(({ map, kind, busyMap, cancelPending }) => {
     const host = data?.hosts.find(({ id }) => id === map.hostId);
-    const needsFiles = kind !== 'stop' && !map.installed;
+    const needsFiles = !shutdown && !map.installed;
     const canPrepare =
       kind === 'start' && prepareMissing && can('maps.install', instanceTarget(map));
     const blocked =
-      host?.status !== 'online'
-        ? '主机离线'
-        : busyMaps.has(map.id) || ['starting', 'stopping', 'deleting'].includes(map.status)
-          ? '任务执行中'
-          : needsFiles && !canPrepare
-            ? '请先准备此地图的服务端文件。'
-            : null;
-    return { map, kind, host, needsFiles, blocked };
+      kind === 'force-stop' || cancelPending
+        ? null
+        : host?.status !== 'online'
+          ? '主机离线'
+          : busyMap || ['starting', 'stopping', 'deleting'].includes(map.status)
+            ? '任务执行中'
+            : needsFiles && !canPrepare
+              ? '请先准备此地图的服务端文件。'
+              : null;
+    return { map, kind, host, needsFiles, blocked, cancelPending };
   });
   const eligible = rows.filter(({ blocked }) => !blocked);
-  const chosen = eligible
-    .filter(({ map }) => selected.includes(map.id))
-    .map(({ map, kind }): Target => ({ id: map.id, kind }));
-  const needsCountdown = shutdown || chosen.some(({ kind }) => kind === 'restart');
+  const selection = eligible.filter(({ map }) => selected.includes(map.id));
+  const chosen = selection.map(({ map, kind }): Target => ({ id: map.id, kind }));
+  const needsCountdown = selection.some(
+    ({ kind, cancelPending }) => !cancelPending && (kind === 'stop' || kind === 'restart'),
+  );
   const seconds = Number(countdown);
   const validCountdown =
     !!countdown.trim() && Number.isInteger(seconds) && seconds >= 0 && seconds <= 3600;
@@ -212,8 +227,13 @@ export default function BulkMapActionsDialog({
                       <Typography fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
                         {map?.name ?? item.id}
                       </Typography>
-                      {command?.status === 'succeeded' || item.status === 'skipped' ? (
+                      {command?.result?.startupCancelled === true ? (
+                        <Chip size="small" color="success" label={t('已取消启动')} />
+                      ) : command?.status === 'succeeded' || item.status === 'skipped' ? (
                         <Chip size="small" color="success" label={t('已停服')} />
+                      ) : command?.payload.terminateStartup === true &&
+                        activeStatuses.includes(command.status) ? (
+                        <Chip size="small" label={t('正在终止启动')} />
                       ) : (
                         <Status
                           value={
@@ -348,7 +368,7 @@ export default function BulkMapActionsDialog({
               <Typography variant="body2" color="text.secondary">
                 {t(
                   shutdown
-                    ? '倒计时结束后保存世界，再正常退出并释放进程资源。'
+                    ? '启动中的地图立即终止启动，排队中的地图取消启动。运行中的地图倒计时结束后保存世界并正常关闭。'
                     : '同一台主机逐张启动或重启，多台主机并行。',
                 )}
               </Typography>
@@ -399,7 +419,7 @@ export default function BulkMapActionsDialog({
                 </Stack>
               </Stack>
               <Stack sx={{ maxHeight: 330, overflowY: 'auto', pr: 1 }}>
-                {rows.map(({ map, kind, host, needsFiles, blocked }) => {
+                {rows.map(({ map, kind, host, needsFiles, blocked, cancelPending }) => {
                   return (
                     <FormControlLabel
                       key={map.id}
@@ -425,7 +445,10 @@ export default function BulkMapActionsDialog({
                           <Typography variant="caption" color="text.secondary">
                             {[
                               host?.name,
-                              t(actionLabels[kind]),
+                              t(cancelPending ? '取消启动' : actionLabels[kind]),
+                              kind === 'force-stop' && host?.status !== 'online'
+                                ? t('主机助手当前未连接，恢复连接后会执行终止启动任务。')
+                                : '',
                               needsFiles && !blocked ? t('待准备服务端') : '',
                               blocked ? t(blocked) : '',
                             ]

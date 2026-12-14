@@ -652,7 +652,23 @@ export class GameRuntime {
           return { deleted: true, ...result };
         }
         case 'force-stop': {
-          const pid = this.state[instance.id]?.pid;
+          const state = this.state[instance.id];
+          const pid = state?.pid;
+          // The last heartbeat can predate RCON readiness, especially after reconnecting.
+          if (
+            command.payload.terminateStartup === true &&
+            pid &&
+            (state.startup?.rconReady || this.statuses.get(instance.id) === 'running')
+          ) {
+            output('地图已启动完成，改为保存世界并正常关闭。');
+            await this.stop(
+              instance,
+              Number(command.payload.countdownSeconds ?? 0),
+              signal,
+              output,
+            );
+            return { stopped: true };
+          }
           if (pid && pidInUse(pid)) {
             if (!(await this.alive(instance)) && pidInUse(pid))
               throw new Error('无法核对记录中的游戏进程身份，请查看游戏主机。');

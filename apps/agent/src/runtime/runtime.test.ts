@@ -279,6 +279,29 @@ describe('startup recovery', () => {
       lastError: null,
     });
   });
+  it('saves instead of killing a map that became ready before startup termination arrived', async () => {
+    const item = await recover();
+    const kill = vi.spyOn(processes, 'forceStop').mockResolvedValue(undefined);
+    const rcon = vi
+      .spyOn(rconModule, 'rcon')
+      .mockImplementation(async (_port, _password, action) => {
+        if (action === 'DoExit') vi.mocked(processes.processMatches).mockResolvedValue(false);
+        return 'OK';
+      });
+    expect((await item.runtime.reports([item.instance]))[0]?.status).toBe('running');
+    const result = await item.runtime.execute(
+      {
+        ...item.command,
+        kind: 'force-stop',
+        payload: { terminateStartup: true, countdownSeconds: 0 },
+      },
+      new AbortController().signal,
+      () => undefined,
+    );
+    expect(result).toEqual({ stopped: true });
+    expect(rcon.mock.calls.map((args) => args[2])).toEqual(['ListPlayers', 'SaveWorld', 'DoExit']);
+    expect(kill).not.toHaveBeenCalled();
+  });
   it('terminates a recovered startup without RCON and retains its saves', async () => {
     const item = await recover();
     const rcon = vi.spyOn(rconModule, 'rcon').mockRejectedValue(new Error('RCON 未响应'));

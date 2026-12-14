@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   activeMapStart,
+  canTerminateStartup,
   commandPermission,
   instanceTarget,
   isHostOnline,
@@ -104,7 +105,25 @@ export async function queueMapStops(
           throw new BusinessError('NOT_FOUND', '所选地图已删除，请刷新地图列表。', 404);
         requireAccess(commandPermission.stop, instanceTarget(instance));
         const previous = await db.findIdempotentCommand(idempotencyKey, connection);
-        if (!previous && !instance.pid && ['stopped', 'error'].includes(instance.status)) {
+        // A retry may arrive after the original command has already stopped the map.
+        let terminate =
+          previous?.kind === 'force-stop' && previous.payload.terminateStartup === true;
+        if (!previous && instance.status !== 'running') {
+          const active = (
+            await db.inStates(
+              'commands',
+              ['queued', 'leased', 'executing', 'cancelling'],
+              connection,
+            )
+          ).filter((command) => command.instanceId === id);
+          terminate = active.length <= 1 && canTerminateStartup(instance, active[0]);
+        }
+        if (
+          !previous &&
+          !terminate &&
+          !instance.pid &&
+          ['stopped', 'error'].includes(instance.status)
+        ) {
           const job = await db.get('map-start-jobs', id, connection);
           if (
             !(job && activeMapStart(job)) &&
@@ -114,7 +133,13 @@ export async function queueMapStops(
         }
         const command = await control.enqueue(
           id,
-          { kind: 'stop', countdownSeconds, idempotencyKey, maintenance: false },
+          {
+            kind: terminate ? 'force-stop' : 'stop',
+            terminateStartup: terminate,
+            countdownSeconds,
+            idempotencyKey,
+            maintenance: false,
+          },
           connection,
         );
         return { id, status: 'submitted', command };

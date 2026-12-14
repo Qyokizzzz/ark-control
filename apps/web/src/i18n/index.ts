@@ -245,6 +245,10 @@ const en: Record<string, string> = {
   独立商店订单: 'Independent shop orders',
   返回商品管理: 'Back to products',
   终止启动: 'Terminate startup',
+  取消启动: 'Cancel startup',
+  已取消启动: 'Startup cancelled',
+  '已取消后续启动，服务端文件继续准备。': 'Startup cancelled. Server file preparation continues.',
+  '已取消排队的启动任务。': 'Queued startup cancelled.',
   正在终止启动: 'Terminating startup',
   终止启动任务已提交: 'Startup termination queued',
   拖动排序: 'Reorder',
@@ -593,6 +597,10 @@ const en: Record<string, string> = {
   新建地图: 'New instance',
   '一键启动/重启': 'Start / restart maps',
   一键关闭: 'Shut down maps',
+  '启动中的地图立即终止启动，排队中的地图取消启动。运行中的地图倒计时结束后保存世界并正常关闭。':
+    'Starting maps are terminated immediately. Queued starts are cancelled. Running maps save and shut down after the countdown.',
+  '主机助手当前未连接，恢复连接后会执行终止启动任务。':
+    'The host agent will terminate startup when it reconnects.',
   批量关闭进度: 'Batch shutdown progress',
   '批量启动/重启进度': 'Batch start / restart progress',
   查看操作进度: 'View progress',

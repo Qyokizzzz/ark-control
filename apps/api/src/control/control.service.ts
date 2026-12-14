@@ -32,6 +32,7 @@ import {
   canDeleteStoppedInstance,
   activeMapStart,
   allocateInstancePorts,
+  canCancelPendingStart,
   canTerminateStartup,
   applyClusterPreset,
   clusterGameConfig,
@@ -1089,6 +1090,11 @@ export class ControlService {
     )
       throw new BusinessError('MANAGEMENT_BUSY', '用户或商店操作正在执行，请稍后管理地图。');
     const instanceCommands = commands.filter((item) => item.instanceId === instanceId);
+    const startJob = ['stop', 'force-stop', 'delete'].includes(input.kind)
+      ? await this.db.get('map-start-jobs', instanceId, connection)
+      : null;
+    const cancelPending =
+      input.kind === 'stop' && canCancelPendingStart(instance, startJob, instanceCommands);
     if (terminateStartup) {
       if (instanceCommands.length > 1 || !canTerminateStartup(instance, instanceCommands[0]))
         throw new BusinessError(
@@ -1096,7 +1102,7 @@ export class ControlService {
           '地图启动状态已变化，请刷新后查看当前操作。',
           409,
         );
-    } else if (instanceCommands.length) {
+    } else if (instanceCommands.length && !cancelPending) {
       throw new BusinessError('INSTANCE_BUSY', '该地图已有执行中的任务。');
     }
     const fileId = instance.serverFileId ?? instance.serverFileSource;
@@ -1177,7 +1183,7 @@ export class ControlService {
       );
       return command;
     }
-    if (!host || (!terminateStartup && !isHostOnline(host)))
+    if (!host || (!terminateStartup && !cancelPending && !isHostOnline(host)))
       throw new BusinessError('HOST_OFFLINE', '主机助手未在线，请先接入或恢复连接。');
     if (
       (['install', 'update', 'delete'].includes(input.kind) ||
@@ -1314,20 +1320,27 @@ export class ControlService {
       command.progress = isHostOnline(host)
         ? '等待主机助手终止启动。'
         : '主机助手恢复连接后将终止启动。';
+    } else if (cancelPending) {
+      // The launch is still managed by the API. Preserve the idempotent receipt locally.
+      command.status = 'succeeded';
+      command.completedAt = nowIso();
+      command.progress =
+        startJob?.status === 'preparing'
+          ? '已取消后续启动，服务端文件继续准备。'
+          : '已取消排队的启动任务。';
+      command.result = { startupCancelled: true };
     }
     await this.db.put('commands', command, connection);
-    if (['stop', 'force-stop', 'delete'].includes(input.kind)) {
-      const job = await this.db.get('map-start-jobs', instanceId, connection);
-      if (job && activeMapStart(job))
-        await this.db.put(
-          'map-start-jobs',
-          {
-            ...job,
-            status: 'cancelled',
-            error: '地图已收到停止或删除指令。',
-          },
-          connection,
-        );
+    if (startJob && activeMapStart(startJob)) {
+      await this.db.put(
+        'map-start-jobs',
+        {
+          ...startJob,
+          status: 'cancelled',
+          error: '地图已收到停止或删除指令。',
+        },
+        connection,
+      );
     }
     const desiredState = ['start', 'restart'].includes(input.kind)
       ? 'running'
@@ -1346,9 +1359,13 @@ export class ControlService {
       connection,
     );
     await this.audit(
-      terminateStartup ? '终止地图启动' : `地图操作：${input.kind}`,
+      cancelPending
+        ? '取消排队启动'
+        : terminateStartup
+          ? '终止地图启动'
+          : `地图操作：${input.kind}`,
       instance.name,
-      '任务已排队，完成后更新状态。',
+      cancelPending ? command.progress : '任务已排队，完成后更新状态。',
       connection,
     );
     return command;

@@ -19,6 +19,25 @@ export function isHostOnline(host: Host | null | undefined, now = Date.now()): b
 export function canDeleteStoppedInstance(instance: Instance, busy = false): boolean {
   return !busy && !instance.pid && ['stopped', 'error'].includes(instance.status);
 }
+// A batch start can be withdrawn before launch without stopping SteamCMD or a live map.
+export function canCancelPendingStart(
+  instance: Pick<Instance, 'status' | 'pid'>,
+  job: MapStartJob | null | undefined,
+  active: readonly Pick<Command, 'id' | 'kind'>[],
+): boolean {
+  if (
+    instance.pid ||
+    !job ||
+    !['stopped', 'error', 'installing', 'unknown'].includes(instance.status)
+  )
+    return false;
+  if (job.status === 'queued') return !active.length;
+  return (
+    job.status === 'preparing' &&
+    (!active.length ||
+      (active.length === 1 && active[0]?.kind === 'install' && active[0].id === job.commandId))
+  );
+}
 export function canTerminateStartup(
   instance: Pick<Instance, 'status' | 'pid' | 'startup'>,
   active?: Pick<Command, 'kind' | 'payload'>,

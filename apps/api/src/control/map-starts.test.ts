@@ -275,6 +275,110 @@ it('queues an explicit restart before starting the next map on the same host', a
   });
 });
 
+it('terminates active starts and gracefully stops running maps in one idempotent batch', async () => {
+  const { control, db, addHost, tick } = fixture();
+  const host = await addHost();
+  const add = (port: number) =>
+    control.createInstance(
+      createInstanceSchema.parse({
+        hostId: host.id,
+        map: 'TheIsland',
+        gamePort: port,
+        queryPort: port + 10,
+        rconPort: port + 20,
+      }),
+    );
+  const starting = await add(7777);
+  const running = await add(7781);
+  const recovered = await add(7785);
+  await db.put('instances', { ...starting, installed: true });
+  await queueMapStarts(db as never, startMapBatchSchema.parse({ instanceIds: [starting.id] }));
+  await tick();
+  const [start] = await db.list<Command>('commands');
+  expect(start?.kind).toBe('start');
+  await db.put('commands', { ...start!, status: 'executing' });
+  await db.put('instances', {
+    ...starting,
+    installed: true,
+    status: 'starting',
+    pid: 145,
+    desiredState: 'running',
+  });
+  await db.put('instances', { ...running, installed: true, status: 'running', pid: 146 });
+  await db.put('instances', { ...recovered, status: 'starting', pid: null });
+  const input = stopMapBatchSchema.parse({
+    countdownSeconds: 25,
+    targets: [starting, running, recovered].map(({ id }) => ({
+      instanceId: id,
+      idempotencyKey: randomUUID(),
+    })),
+  });
+  const result = await queueMapStops(db as never, control, input);
+  expect(result).toMatchObject([
+    { status: 'submitted', command: { kind: 'force-stop', payload: { terminateStartup: true } } },
+    { status: 'submitted', command: { kind: 'stop', payload: { countdownSeconds: 25 } } },
+    { status: 'submitted', command: { kind: 'force-stop', payload: { terminateStartup: true } } },
+  ]);
+  expect(await db.get('commands', start!.id)).toMatchObject({ status: 'cancelling' });
+  expect(await db.get('map-start-jobs', starting.id)).toMatchObject({ status: 'cancelled' });
+  expect(await db.get('instances', starting.id)).toMatchObject({
+    status: 'stopping',
+    desiredState: 'stopped',
+  });
+  expect(await queueMapStops(db as never, control, input)).toEqual(result);
+  expect(await db.list('commands')).toHaveLength(4);
+});
+
+it('interrupts a queued start before the first heartbeat but never interrupts an unrelated task', async () => {
+  const { control, db, addHost } = fixture();
+  const host = await addHost();
+  const map = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  const id = randomUUID();
+  const command = { id, instanceId: map.id, hostId: host.id, status: 'queued', payload: {} };
+  const input = stopMapBatchSchema.parse({
+    targets: [{ instanceId: map.id, idempotencyKey: randomUUID() }],
+  });
+  await db.put('instances', { ...map, status: 'starting' });
+  await db.put('commands', { ...command, kind: 'install' });
+  expect(await queueMapStops(db as never, control, input)).toMatchObject([{ status: 'failed' }]);
+  expect(await db.get('commands', id)).toMatchObject({ status: 'queued' });
+  await db.put('commands', { ...command, kind: 'start' });
+  await db.put('instances', { ...map, status: 'stopped', pid: null });
+  expect(await queueMapStops(db as never, control, input)).toMatchObject([
+    { status: 'submitted', command: { kind: 'force-stop', payload: { terminateStartup: true } } },
+  ]);
+  expect(await db.get('commands', id)).toMatchObject({ status: 'cancelled' });
+});
+
+it('withdraws automatic launch during preparation and lets the matching install finish', async () => {
+  const { control, db, addHost, tick } = fixture();
+  const host = await addHost();
+  const map = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  await queueMapStarts(db as never, startMapBatchSchema.parse({ instanceIds: [map.id] }));
+  await tick();
+  const [install] = await db.list<Command>('commands');
+  expect(install?.kind).toBe('install');
+  await db.put('commands', { ...install!, status: 'executing' });
+  await db.put('instances', { ...map, status: 'installing' });
+  const input = stopMapBatchSchema.parse({
+    targets: [{ instanceId: map.id, idempotencyKey: randomUUID() }],
+  });
+  const result = await queueMapStops(db as never, control, input);
+  expect(result).toMatchObject([
+    { status: 'submitted', command: { status: 'succeeded', result: { startupCancelled: true } } },
+  ]);
+  expect(await db.get('commands', install!.id)).toMatchObject({ status: 'executing' });
+  await db.put('commands', { ...install!, status: 'succeeded' });
+  await db.put('instances', { ...map, installed: true });
+  await tick();
+  expect(await db.list<Command>('commands')).toHaveLength(2);
+  expect(await queueMapStops(db as never, control, input)).toEqual(result);
+});
+
 it('queues graceful shutdowns independently, skips stopped maps and cancels a waiting startup', async () => {
   const { control, db, addHost } = fixture();
   const host = await addHost();
