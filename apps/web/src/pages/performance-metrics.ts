@@ -1,6 +1,9 @@
-import type { PerformanceSample } from '@ark-control/common';
-import { PERFORMANCE_FRESH_MS } from '@ark-control/common';
+import type { PerformanceSample, PerformanceCensus } from '@ark-control/common';
+import { PERFORMANCE_FRESH_MS, scopeKeys } from '@ark-control/common';
 
+const gridCenter = (n: number) => n * 5000 + 2500;
+export const coordinates = (cell: PerformanceCensus['cells'][number]) =>
+  'X ' + gridCenter(cell[0]) + ' · Y ' + gridCenter(cell[1]);
 export const metrics = {
   fps: ['服务器帧率', 'FPS'],
   p95Ms: ['P95 帧间隔', 'ms'],
@@ -12,7 +15,29 @@ export const metrics = {
   processCpuPercent: ['地图进程 CPU', '%'],
 } as const;
 
-export type Metric = keyof typeof metrics;
+export const trendMetrics = {
+  ...metrics,
+  dinos: ['活跃恐龙', ''],
+  structures: ['活跃建筑', ''],
+  turrets: ['活跃炮塔', ''],
+  density: ['单格恐龙峰值', ''],
+  dinoTime: ['恐龙更新占比', '%'],
+  aiTime: ['AI 控制器占比', '%'],
+  turretTime: ['炮塔更新占比', '%'],
+} as const;
+function metricValue(sample: PerformanceSample, key: Metric) {
+  if (key === 'dinos' || key === 'structures' || key === 'turrets')
+    return sample.census?.[key] ?? null;
+  if (key === 'density')
+    return sample.census ? Math.max(0, ...sample.census.cells.map((cell) => cell[2])) : null;
+  if (key === 'dinoTime' || key === 'aiTime' || key === 'turretTime') {
+    const ms =
+      sample.scopes?.[key === 'dinoTime' ? 'dino' : key === 'aiTime' ? 'ai' : 'turret']?.selfMs;
+    return ms === undefined ? null : (ms * 100) / sample.windowMs;
+  }
+  return sample[key];
+}
+export type Metric = keyof typeof trendMetrics;
 
 export const clock = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
@@ -48,16 +73,20 @@ export function analyzeWindows(history: PerformanceSample[]) {
 export function trendPoints(history: PerformanceSample[], metric: Metric) {
   const start = history.at(0)?.sampledAtMs ?? 0;
   const duration = (history.at(-1)?.sampledAtMs ?? 0) - start;
-  const top = Math.max(1, Math.ceil(Math.max(...history.map((item) => item[metric] ?? 0)) * 1.1));
+  const top = Math.max(
+    1,
+    Math.ceil(Math.max(...history.map((item) => metricValue(item, metric) ?? 0)) * 1.1),
+  );
   const points = history.flatMap((sample, index) => {
-    const value = sample[metric];
+    const value = metricValue(sample, metric);
     if (value === null) return [];
     const previous = history[index - 1];
     const gap =
       !previous ||
-      previous[metric] === null ||
+      metricValue(previous, metric) === null ||
       previous.pid !== sample.pid ||
-      sample.sampledAtMs - previous.sampledAtMs > PERFORMANCE_FRESH_MS;
+      sample.sampledAtMs - previous.sampledAtMs >
+        Math.max(PERFORMANCE_FRESH_MS, sample.windowMs * 1.5, previous.windowMs * 1.5);
     return [
       {
         value,
@@ -72,7 +101,7 @@ export function trendPoints(history: PerformanceSample[], metric: Metric) {
 }
 
 export function scopeTotals(history: PerformanceSample[]) {
-  return (['gameMode', 'gameState', 'saveWorld'] as const).flatMap((key) => {
+  return scopeKeys.flatMap((key) => {
     const rows = history.flatMap((sample) => sample.scopes?.[key] ?? []);
     if (!rows.length) return [];
     return [

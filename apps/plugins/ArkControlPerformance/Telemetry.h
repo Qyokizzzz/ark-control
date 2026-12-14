@@ -23,17 +23,33 @@ inline std::optional<double> Utilization(std::optional<std::uint64_t> first,
 
 struct Scope {
   std::uint64_t calls{};
-  double totalMs{}, maxMs{};
+  double totalMs{}, maxMs{}, selfMs{};
 
-  void Add(double ms) noexcept {
+  void Add(double ms, double children = 0) noexcept {
     ++calls;
     totalMs += ms;
+    selfMs += std::max(0.0, ms - children);
     maxMs = std::max(maxMs, ms);
   }
 };
 
 struct Timings {
   std::optional<Scope> gameMode, gameState, saveWorld;
+  std::optional<Scope> dino, ai, dinoTarget, turret, door, crop, structureWake;
+  std::optional<Scope> structureNet, movementNet, dinoWake;
+};
+
+struct Cell {
+  int x{}, y{};
+  unsigned dinos{}, structures{}, turrets{};
+};
+
+struct Census {
+  unsigned dinos{}, structures{}, turrets{}, scanned{}, unlocated{};
+  std::array<Cell, 12> cells{};
+  std::size_t count{};
+  std::int64_t finishedAtMs{}, durationMs{};
+  bool truncated{};
 };
 
 struct Sample {
@@ -42,6 +58,7 @@ struct Sample {
   double fps{}, avgMs{}, p95Ms{}, p99Ms{}, maxMs{};
   std::optional<double> threadCpuPercent, processCpuPercent;
   Timings scopes;
+  std::optional<Census> census;
 };
 
 class Window {

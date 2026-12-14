@@ -2,6 +2,7 @@
 #include "Snapshot.h"
 #ifdef ARK_PERFORMANCE_DIAGNOSTIC
 #include "Scopes.h"
+#include "Survey.h"
 #endif
 #include <cstdio>
 #include <stdexcept>
@@ -24,6 +25,9 @@ std::filesystem::path Directory() {
 }
 
 struct Monitor {
+#ifdef ARK_PERFORMANCE_DIAGNOSTIC
+  Survey survey;
+#endif
   Window window;
   History history;
   SnapshotWriter writer{Directory()};
@@ -39,6 +43,9 @@ void OnTick(float) noexcept {
     if (ArkApi::GetApiUtils().GetStatus() != ArkApi::ServerStatus::Ready) {
       active.window.Reset();
       active.history.count = 0;
+#ifdef ARK_PERFORMANCE_DIAGNOSTIC
+      active.survey.Reset();
+#endif
       return;
     }
     if (!active.ready) {
@@ -51,11 +58,15 @@ void OnTick(float) noexcept {
       active.ready = true;
     }
     auto sample = active.window.Tick(Clock::now(), ReadCpu);
+#ifdef ARK_PERFORMANCE_DIAGNOSTIC
+    active.survey.Step();
+#endif
     if (!sample) return;
     sample->sampledAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 #ifdef ARK_PERFORMANCE_DIAGNOSTIC
     sample->scopes = Scopes::Drain();
+    sample->census = active.survey.Latest(sample->sampledAtMs);
 #endif
     active.history.Append(*sample);
     active.writer.Submit(active.history);

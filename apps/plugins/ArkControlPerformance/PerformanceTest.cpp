@@ -1,4 +1,5 @@
 #include "Snapshot.h"
+#include "Density.h"
 #include <json.hpp>
 #include <cmath>
 #include <fstream>
@@ -12,6 +13,19 @@ void Check(bool ok) {
 }
 
 int main() {
+  auto density = std::make_unique<Density>();
+  density->Reset();
+  for (int n = 0; n < 80; ++n) density->Record(true, false, -2, 5050);
+  for (int n = 0; n < 25; ++n) density->Record(false, true, n * 5000, 5050);
+  Check(density->values.cells[0].x == -1 && density->values.cells[0].y == 1);
+  Check(density->values.cells[0].dinos == 80 && density->values.turrets == 25);
+  Check(density->values.count == 12 && density->values.structures == 25);
+  density->Reset();
+  density->Record(true, false, -2, 5050);
+  Check(density->values.cells[0].dinos == 1 && density->values.count == 1);
+  Scope parent;
+  parent.Add(32, 10);
+  Check(parent.selfMs == 22 && parent.totalMs == 32);
   Window window;
   Clock::time_point time{};
   CpuReading cpu{7, 0, 0};
@@ -39,6 +53,7 @@ int main() {
   Check(ReadCpu().threadId == GetCurrentThreadId());
 
   History history;
+  sample->census = density->values;
   sample->scopes.saveWorld.emplace();
   sample->scopes.saveWorld->Add(12.5);
   sample->scopes.saveWorld->Add(21.5);
@@ -61,6 +76,7 @@ int main() {
   Check(row.at("previous").at(0).at("sampledAtMs") == 15000);
   Check(!row.at("previous").at(0).contains("previous"));
   auto save = row.at("scopes").at("saveWorld");
+  Check(row.at("census").at("cells").at(0).at(2) == 1);
   Check(save.at("calls") == 2 && save.at("maxMs") == 21.5 && save.at("totalMs") == 34.0);
   Check(std::filesystem::remove(file) && std::filesystem::remove(path));
 }

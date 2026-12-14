@@ -28,8 +28,8 @@ import { useWorkspaceStore } from '@/store';
 import { useWorkspaceCan } from '@/store/workspace-selection';
 import { http } from '@/api';
 import { Empty, matches, MapArt, PageHeading, Status, Surface } from '@/components';
-import { clock, cpuFrameMs, metrics, scopeTotals } from './performance-metrics';
-import PerformanceTrend from './PerformanceTrend';
+import { clock, cpuFrameMs, metrics } from './performance-metrics';
+import PerformanceDetails from './PerformanceDetails';
 
 function usePerformance(id?: string) {
   const [state, setState] = useState<{ id: string; data?: PerformanceReport; error?: string }>();
@@ -160,68 +160,6 @@ function SampleSummary({ sample }: { sample: PerformanceSample }) {
         )}
       </Typography>
     </>
-  );
-}
-
-function ScopePanel({ history }: { history: PerformanceSample[] }) {
-  const { t } = useTranslation();
-  const rows = scopeTotals(history);
-  const names = { gameMode: t('游戏模式'), gameState: t('游戏状态'), saveWorld: t('存档调用') };
-  return (
-    <Surface sx={{ p: { xs: 2, sm: 3 } }}>
-      <Typography variant="h5" sx={{ mb: 1 }}>
-        {t('任务计时')}
-      </Typography>
-      {rows.length > 0 && (
-        <Box
-          sx={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(4, auto)',
-            overflowX: 'auto',
-            gap: 1.5,
-            py: 1,
-            mb: 1,
-            whiteSpace: 'nowrap',
-            textAlign: 'right',
-          }}
-        >
-          {['任务', '调用次数', '累计耗时', '单次最长'].map((label, i) => (
-            <Typography
-              key={label}
-              color="text.secondary"
-              variant="body2"
-              sx={{ textAlign: i ? 'right' : 'left' }}
-            >
-              {t(label)}
-            </Typography>
-          ))}
-          {rows.flatMap(({ key, calls, totalMs, maxMs }) => [
-            <Box key={key} sx={{ textAlign: 'left' }}>
-              {names[key]}
-              <Typography variant="caption" display="block" color="text.secondary">
-                {
-                  {
-                    gameMode: 'GameMode.Tick',
-                    gameState: 'GameState.Tick',
-                    saveWorld: 'SaveWorld',
-                  }[key]
-                }
-              </Typography>
-            </Box>,
-            <Typography key={key + 'calls'}>{calls}</Typography>,
-            <Typography key={key + 'total'}>{totalMs.toFixed(2)} ms</Typography>,
-            <Typography key={key + 'max'}>{maxMs.toFixed(2)} ms</Typography>,
-          ])}
-        </Box>
-      )}
-      <Typography color="text.secondary" variant="body2">
-        {rows.length
-          ? t(
-              '统计最近 15 分钟收到的诊断样本。各项可能重叠，不能相加作为整帧耗时。存档仅统计函数调用，不含后续异步写盘。',
-            )
-          : t('基础版不记录函数耗时。仅在测试地图安装 Diagnostic 诊断版后查看任务计时。')}
-      </Typography>
-    </Surface>
   );
 }
 
@@ -434,12 +372,12 @@ export default function Performance() {
               )}
             </Stack>
           </Surface>
-          {history.length > 0 && (
-            <>
-              <PerformanceTrend key={selected.id} history={history} />
-              <ScopePanel history={history} />
-            </>
+          {result?.data?.archiveWarning && (
+            <Alert severity="warning">
+              {t('监控文件近期写入或归档失败，历史记录可能不完整，请检查后台磁盘和权限。')}
+            </Alert>
           )}
+          <PerformanceDetails key={selected.id} id={selected.id} live={history} />
         </Stack>
       </Box>
     </>

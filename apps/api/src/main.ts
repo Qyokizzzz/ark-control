@@ -37,6 +37,7 @@ import { AgentBackupsController, BackupsController } from '@/backups';
 import { MaintenanceService } from '@/maintenance.service';
 import { PerformanceController } from '@/performance/controller';
 import { PerformanceHistory } from '@/performance/history';
+import { PerformanceArchive } from '@/performance/archive';
 import { PlayerLinksService } from '@/qq/player-links';
 import { QqCoinCommands } from '@/qq/coin-commands';
 import {
@@ -124,7 +125,11 @@ class HealthController {
     ConnectionRuntimeController,
   ],
   providers: [
-    PerformanceHistory,
+    {
+      provide: PerformanceHistory,
+      useFactory: () =>
+        new PerformanceHistory(new PerformanceArchive(resolve(config.DATA_DIR, 'performance'))),
+    },
     WorkspacesService,
     ManagementService,
     DinoGrantsService,

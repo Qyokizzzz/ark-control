@@ -3,10 +3,18 @@ import { Box, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import type { PerformanceSample } from '@ark-control/common';
 import { Surface } from '@/components';
-import { analyzeWindows, clock, metrics, trendPoints } from './performance-metrics';
+import { analyzeWindows, clock, trendMetrics as metrics, trendPoints } from './performance-metrics';
 import type { Metric } from './performance-metrics';
 
-export default function PerformanceTrend({ history }: { history: PerformanceSample[] }) {
+export default function PerformanceTrend({
+  history,
+  replay = false,
+  focusTime,
+}: {
+  history: PerformanceSample[];
+  replay?: boolean;
+  focusTime?: number;
+}) {
   const { t } = useTranslation();
   const [metric, setMetric] = useState<Metric>('fps');
   const [cursor, setCursor] = useState<number>();
@@ -14,7 +22,7 @@ export default function PerformanceTrend({ history }: { history: PerformanceSamp
   const { busyPercent, slowFrames, worst } = analyzeWindows(history);
   const focus =
     cursor === undefined
-      ? points.at(-1)
+      ? (points.find((item) => item.time === focusTime) ?? points.at(-1))
       : points.reduce(
           (best, item) =>
             !best || Math.abs(item.x - cursor) < Math.abs(best.x - cursor) ? item : best,
@@ -34,7 +42,7 @@ export default function PerformanceTrend({ history }: { history: PerformanceSamp
         justifyContent="space-between"
         gap={2}
       >
-        <Typography variant="h5">{t('最近 15 分钟')}</Typography>
+        <Typography variant="h5">{t(replay ? '历史趋势' : '最近 15 分钟')}</Typography>
         <TextField
           select
           value={metric}
@@ -134,7 +142,7 @@ export default function PerformanceTrend({ history }: { history: PerformanceSamp
               ({ x, y, time, gap }, i) =>
                 (time === focus.time || (gap && points[i + 1]?.gap !== false)) && (
                   <Box
-                    key={time}
+                    key={time + '-' + i}
                     sx={{
                       position: 'absolute',
                       left: x + '%',
@@ -219,7 +227,7 @@ export default function PerformanceTrend({ history }: { history: PerformanceSamp
         )}
       </Stack>
       <Typography variant="body2" color="text.secondary">
-        {t('按主机采样时间绘制，管理服务重启后清空。')}
+        {t('按北京时间绘制。诊断指标只显示有采样的时段。')}
       </Typography>
     </Surface>
   );

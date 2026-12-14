@@ -1,4 +1,5 @@
 import { PERFORMANCE_FRESH_MS, PERFORMANCE_HISTORY_MS } from '@ark-control/common';
+import type { PerformanceArchive } from './archive';
 import type {
   Instance,
   InstanceReport,
@@ -18,6 +19,13 @@ const maxSeries = 512;
 const maxWindows = 180;
 
 export class PerformanceHistory {
+  constructor(readonly archive?: PerformanceArchive) {}
+  onModuleInit() {
+    this.archive?.start();
+  }
+  onModuleDestroy() {
+    return this.archive?.close();
+  }
   private readonly series = new Map<string, Series>();
 
   record(
@@ -56,7 +64,9 @@ export class PerformanceHistory {
         window.sampledAtMs <= (series.samples.at(-1)?.sampledAtMs ?? 0)
       )
         continue;
-      series.samples.push({ ...window, receivedAtMs: now });
+      const sample = { ...window, receivedAtMs: now, recordedAtMs: now - age };
+      series.samples.push(sample);
+      this.archive?.write(key, sample);
       series.liveUntil = now + PERFORMANCE_FRESH_MS - age;
     }
     if (series.samples.at(-1) === before) return;
@@ -79,6 +89,7 @@ export class PerformanceHistory {
     now = Date.now(),
   ): PerformanceReport {
     const result: PerformanceReport = { latest: {}, history: [] };
+    if (this.archive?.warning) result.archiveWarning = true;
     for (const map of maps) {
       const key = [workspaceId, map.hostId, map.id].join('/');
       const series = this.series.get(key);

@@ -24,11 +24,33 @@ Json Encode(const Sample& sample) {
   const auto add = [&](const char* key, const std::optional<Scope>& timing) {
     if (timing)
       row["scopes"][key] = {{"calls", timing->calls}, {"totalMs", timing->totalMs},
-                            {"maxMs", timing->maxMs}};
+                            {"maxMs", timing->maxMs}, {"selfMs", timing->selfMs}};
   };
   add("gameMode", sample.scopes.gameMode);
   add("gameState", sample.scopes.gameState);
   add("saveWorld", sample.scopes.saveWorld);
+  add("dino", sample.scopes.dino);
+  add("ai", sample.scopes.ai);
+  add("dinoTarget", sample.scopes.dinoTarget);
+  add("turret", sample.scopes.turret);
+  add("door", sample.scopes.door);
+  add("crop", sample.scopes.crop);
+  add("structureWake", sample.scopes.structureWake);
+  add("structureNet", sample.scopes.structureNet);
+  add("movementNet", sample.scopes.movementNet);
+  add("dinoWake", sample.scopes.dinoWake);
+  if (sample.census) {
+    const auto& c = *sample.census;
+    Json cells = Json::array();
+    for (std::size_t i = 0; i < c.count; ++i) {
+      const auto& v = c.cells[i];
+      cells.push_back({v.x, v.y, v.dinos, v.structures, v.turrets});
+    }
+    row["census"] = {{"dinos", c.dinos}, {"structures", c.structures},
+        {"turrets", c.turrets}, {"scanned", c.scanned}, {"truncated", c.truncated},
+        {"unlocated", c.unlocated}, {"finishedAtMs", c.finishedAtMs},
+        {"durationMs", c.durationMs}, {"cells", cells}};
+  }
   return row;
 }
 }
@@ -79,7 +101,12 @@ bool SnapshotWriter::Save() const {
   auto& previous = result["previous"] = Json::array();
   for (std::size_t i = 0; i + 1 < copy.count; ++i)
     previous.push_back(Encode(copy.windows[i]));
-  const auto bytes = result.dump();
+  auto bytes = result.dump();
+  // A dense diagnostic window may weigh more than a standard one. Prefer newest data.
+  while (bytes.size() > 16384 && !previous.empty()) {
+    previous.erase(previous.begin());
+    bytes = result.dump();
+  }
   if (bytes.size() > 16384) return false;
   // Never truncate the visible snapshot or follow an existing temporary-file link.
   DeleteFileW(pending.c_str());

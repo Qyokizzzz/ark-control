@@ -53,6 +53,31 @@ describe('map performance', () => {
         ?.gap,
     ).toBe(true);
   });
+  it('keeps summary windows connected, distinguishes missing diagnoses and uses exclusive time', () => {
+    const a = {
+      ...sample,
+      windowMs: 60000,
+      census: {
+        dinos: 47,
+        structures: 18,
+        turrets: 1,
+        scanned: 81,
+        unlocated: 0,
+        truncated: false,
+        durationMs: 123,
+        finishedAtMs: 9000,
+        cells: [[-2, 5, 35, 10, 1] as [number, number, number, number, number]],
+      },
+      scopes: { dino: { calls: 200, totalMs: 9200, selfMs: 6000, maxMs: 100 } },
+    };
+    const b = { ...a, sampledAtMs: 70000 };
+    expect(trendPoints([a, b], 'density').points.map((p) => [p.value, p.gap])).toEqual([
+      [35, true],
+      [35, false],
+    ]);
+    expect(trendPoints([a, b], 'dinoTime').points[1]?.value).toBe(10);
+    expect(trendPoints([a, b], 'aiTime').points).toEqual([]);
+  });
   it('only aggregates reported diagnostic scopes and keeps the maximum call', () => {
     const gameMode = { calls: 10, totalMs: 128, maxMs: 23 };
     expect(scopeTotals([sample])).toEqual([]);

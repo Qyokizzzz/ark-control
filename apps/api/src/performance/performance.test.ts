@@ -150,6 +150,10 @@ it('passes the real heartbeat into scoped queries, excludes unowned reports and 
     expect(Object.keys(data.latest)).toEqual([id]);
     expect(data.history[0]?.scopes?.saveWorld?.totalMs).toBe(54);
     await expect(page.report(other.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(page.replay(other.id, { hour: 10 })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(page.events(other.id, {})).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(page.events(id, { day: '../test' })).rejects.toThrow();
+    await expect(page.events(id, {})).resolves.toEqual({ items: [], total: 0 });
   });
   await workspaceContext.run(
     { workspaceId, workspace: { ...workspace, role: 'owner' } },

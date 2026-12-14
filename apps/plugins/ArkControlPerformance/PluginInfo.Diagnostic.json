@@ -1,7 +1,7 @@
 {
   "FullName": "ArkControlPerformance (Diagnostic)",
-  "Description": "Experimental ASE game mode, game state and save call timers plus standard tick and CPU metrics.",
-  "Version": 1.0,
+  "Description": "ASE tick timings, AI, network, structures, active actors and area density survey.",
+  "Version": 2.0,
   "MinApiVersion": 3.55,
   "Dependencies": []
 }
