@@ -33,6 +33,20 @@ Json Encode(const Sample& sample) {
   add("ai", sample.scopes.ai);
   add("dinoTarget", sample.scopes.dinoTarget);
   add("turret", sample.scopes.turret);
+  const auto& t = sample.scopes;
+  if (t.turret || t.search || t.fire || t.trace) {
+    const auto& w = sample.turretWindow;
+    auto& work = row["turretWork"];
+    work = {{"totalMs", TurretTime(t)}, {"peakMs", w.peakMs},
+            {"busyFrames", w.busyFrames}, {"pausedScans", w.pausedScans}};
+    if (t.fire) work["peakCalls"] = w.peakCalls;
+    const auto part = [&](const char* name, const std::optional<Scope>& s) {
+      if (s) work[name] = {{"calls", s->calls}, {"ms", s->selfMs}};
+    };
+    part("search", t.search);
+    part("fire", t.fire);
+    part("trace", t.trace);
+  }
   add("door", sample.scopes.door);
   add("crop", sample.scopes.crop);
   add("structureWake", sample.scopes.structureWake);

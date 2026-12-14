@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { scopeKeys } from '@ark-control/common';
-import type { EventTag, PerformanceSample, ScopeKey, StallEvent } from '@ark-control/common';
+import type {
+  EventTag,
+  PerformanceSample,
+  ScopeKey,
+  StallEvent,
+  TurretWork,
+} from '@ark-control/common';
 
 export const at = (sample: PerformanceSample) => sample.recordedAtMs ?? sample.receivedAtMs;
 export const localDate = (time: number) => new Date(time + 8 * 3600_000).toISOString().slice(0, 10);
@@ -28,13 +34,19 @@ export function eventFor(key: string, sample: PerformanceSample): StallEvent | u
     dino: 'dino',
     ai: 'ai',
     dinoTarget: 'ai',
-    turret: 'turret',
     door: 'structure',
     crop: 'structure',
     structureWake: 'structure',
     movementNet: 'network',
     structureNet: 'network',
   };
+  const work = sample.turretWork;
+  const turretMs = work?.totalMs ?? sample.scopes?.turret?.selfMs ?? sample.scopes?.turret?.totalMs;
+  if (turretMs !== undefined && turretMs >= sample.windowMs / 10) {
+    tags.push('turret');
+    timing.turret = Math.round((1000 * turretMs) / sample.windowMs) / 10;
+  }
+  if ((work?.peakCalls ?? 0) >= 16) tags.push('turretBurst');
   for (const key of scopeKeys) {
     const stat = sample.scopes?.[key];
     const tag = groups[key];
@@ -65,6 +77,32 @@ export function eventFor(key: string, sample: PerformanceSample): StallEvent | u
     timing,
     savedMs,
     wakes,
+    turretWork: work,
+  };
+}
+
+// A missing hook does not mean zero calls. Never attribute partial coverage to an entire bucket.
+function aggregateTurrets(rows: PerformanceSample[]): TurretWork | undefined {
+  const work = rows.flatMap((row) => row.turretWork ?? []);
+  if (work.length !== rows.length) return;
+  const phase = (key: 'search' | 'fire' | 'trace') => {
+    const parts = work.flatMap((value) => value[key] ?? []);
+    if (parts.length !== rows.length) return;
+    return {
+      calls: parts.reduce((n, p) => n + p.calls, 0),
+      ms: parts.reduce((n, p) => n + p.ms, 0),
+    };
+  };
+  const fire = phase('fire');
+  return {
+    search: phase('search'),
+    fire,
+    trace: phase('trace'),
+    peakCalls: fire ? Math.max(...work.map((w) => w.peakCalls!)) : undefined,
+    peakMs: Math.max(...work.map((w) => w.peakMs)),
+    totalMs: work.reduce((n, w) => n + w.totalMs, 0),
+    busyFrames: work.reduce((n, w) => n + w.busyFrames, 0),
+    pausedScans: work.reduce((n, w) => n + w.pausedScans, 0),
   };
 }
 
@@ -107,6 +145,7 @@ export function aggregate(rows: PerformanceSample[], seconds: number): Performan
       frames,
       windowMs,
       scopes,
+      turretWork: aggregateTurrets(group),
       census: worst.census,
       fps: (1000 * frames) / windowMs,
       avgMs: windowMs / frames,

@@ -14,10 +14,15 @@ class Survey {
     last.reset();
     next = {};
   }
-  void Step() noexcept {
+  void Step(bool pause, SurveyBudget& budget) noexcept {
     if (disabled || !worker.Idle()) return;
     if (auto result = worker.Take(); result && !discard) last = result;
-    if (Clock::now() < next) return;
+    const auto now = Clock::now();
+    if (now < next) return;
+    // Drop partial scans across a long battle. Never catch up missed work in one frame.
+    if (cursor && now - lastSlice > std::chrono::seconds(30)) cursor = 0;
+    if (pause) { budget.Deferred(); return; }
+    lastSlice = now;
     try {
       if (!initialized) Initialize();
       if (disabled) return;
@@ -85,7 +90,7 @@ class Survey {
 
   SurveyWorker worker;
   bool discard{};
-  Clock::time_point start{}, next{};
+  Clock::time_point start{}, next{}, lastSlice{};
   std::optional<Census> last;
   int cursor{}, end{};
   bool initialized{}, disabled{};

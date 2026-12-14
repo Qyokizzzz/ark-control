@@ -42,6 +42,27 @@ int main() {
   Scope parent;
   parent.Add(32, 10);
   Check(parent.selfMs == 22 && parent.totalMs == 32);
+  SurveyBudget budget;
+  Timings artillery;
+  artillery.turret.emplace().Add(3, 2);
+  artillery.search.emplace().Add(1);
+  auto& fire = artillery.fire.emplace();
+  for (int i = 0; i < 16; ++i) fire.Add(0.0625, 0.03125);
+  artillery.trace.emplace().Add(0.5);
+  Check(TurretTime(artillery) == 3);
+  Check(budget.Pause(artillery, begin));
+  budget.Deferred();
+  Check(budget.Pause(artillery, begin + 170ms));
+  const auto volley = budget.Drain();
+  Check(volley.busyFrames == 1 && volley.pausedScans == 1 && volley.peakCalls == 16 && volley.peakMs == 3);
+  Check(budget.Pause({}, begin + 249ms));
+  Check(!budget.Pause({}, begin + 250ms));
+  Check(!budget.Pause({}, begin + 251ms) && budget.Drain().peakCalls == 0);
+  Timings idle;
+  idle.turret.emplace().Add(4);
+  Check(budget.Pause(idle, begin + 260ms));
+  Check(!budget.Pause(idle, begin + 600ms));
+  Check(budget.Drain().busyFrames == 1);
   Window window;
   Clock::time_point time{};
   CpuReading cpu{7, 0, 0};
@@ -78,6 +99,8 @@ int main() {
   Check(ReadCpu().threadId == GetCurrentThreadId());
 
   sample->census = density->values;
+  sample->scopes = artillery;
+  sample->turretWindow = volley;
   sample->scopes.saveWorld.emplace();
   sample->scopes.saveWorld->Add(12.5);
   sample->scopes.saveWorld->Add(21.5);
@@ -104,6 +127,9 @@ int main() {
   Check(row.at("previous").at(0).at("sampledAtMs") == 15000);
   Check(!row.at("previous").at(0).contains("previous"));
   auto save = row.at("scopes").at("saveWorld");
+  auto work = row.at("turretWork");
+  Check(work.at("peakCalls") == 16 && work.at("totalMs") == 3 && work.at("pausedScans") == 1);
+  Check(work.at("fire").at("ms") == 0.5 && work.at("search").at("calls") == 1);
   Check(row.at("census").at("cells").at(0).at(2) == 1);
   Check(save.at("calls") == 2 && save.at("maxMs") == 21.5 && save.at("totalMs") == 34.0);
   Check(std::filesystem::remove(file) && std::filesystem::remove(path));

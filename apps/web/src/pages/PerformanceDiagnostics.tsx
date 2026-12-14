@@ -155,6 +155,99 @@ function Density({ census }: { census: PerformanceCensus }) {
   );
 }
 
+function TurretActivity({ sample }: { sample: PerformanceSample }) {
+  const { t } = useTranslation();
+  const work = sample.turretWork;
+  if (!work) return null;
+  const parts = [
+    ['搜索目标', work.search],
+    ['开火处理', work.fire],
+    ['碰撞检测', work.trace],
+  ] as const;
+  return (
+    <Surface sx={{ p: { xs: 2, sm: 3 } }}>
+      <Stack gap={2}>
+        <Stack
+          direction="row"
+          flexWrap="wrap"
+          gap={1}
+          justifyContent="space-between"
+          alignItems="center"
+        >
+          <Typography variant="h5">{t('炮塔负载')}</Typography>
+          <Typography variant="body2" color="text.secondary">
+            {clock.format(sample.recordedAtMs ?? sample.sampledAtMs)} ·{' '}
+            {(sample.windowMs / 1000).toFixed(1)} s
+          </Typography>
+        </Stack>
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(4,minmax(0,1fr))' },
+            gap: 2,
+            fontVariantNumeric: 'tabular-nums',
+          }}
+        >
+          {[
+            ['炮塔更新占比', ((work.totalMs * 100) / sample.windowMs).toFixed(2) + '%'],
+            ['炮塔单帧峰值', work.peakMs.toFixed(2) + ' ms'],
+            ['单帧开火调用峰值', work.peakCalls?.toLocaleString() ?? '—'],
+            ['暂停扫描帧数', work.pausedScans.toLocaleString()],
+          ].map(([name, value]) => (
+            <Box key={name}>
+              <Typography color="text.secondary" variant="body2">
+                {t(name!)}
+              </Typography>
+              <Typography variant="h6">{value}</Typography>
+            </Box>
+          ))}
+        </Box>
+        <Stack gap={1.25} sx={{ borderTop: 1, borderColor: 'divider', pt: 2 }}>
+          {parts.map(([name, phase]) => (
+            <Stack key={name} gap={0.6}>
+              <Stack
+                direction="row"
+                alignItems="center"
+                justifyContent="space-between"
+                flexWrap="wrap"
+                gap={1}
+              >
+                <Typography variant="body2">{t(name)}</Typography>
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  sx={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {phase
+                    ? phase.calls.toLocaleString() +
+                      ' ' +
+                      t('次') +
+                      ' · ' +
+                      phase.ms.toFixed(2) +
+                      ' ms'
+                    : '—'}
+                </Typography>
+              </Stack>
+              {phase && (
+                <LinearProgress
+                  variant="determinate"
+                  value={work.totalMs ? Math.min(100, (phase.ms * 100) / work.totalMs) : 0}
+                  sx={{ height: 3, borderRadius: 1 }}
+                />
+              )}
+            </Stack>
+          ))}
+        </Stack>
+        <Typography variant="caption" color="text.secondary">
+          {t(
+            '各阶段显示独占耗时和占炮塔总耗时的比例。开火调用次数不等于命中数。高负载时仅暂停区域密度扫描。',
+          )}
+        </Typography>
+      </Stack>
+    </Surface>
+  );
+}
+
 export default function PerformanceDiagnostics({
   history,
   focus,
@@ -179,6 +272,7 @@ export default function PerformanceDiagnostics({
     .sort((a, b) => (b.share ?? -1) - (a.share ?? -1) || b.totalMs - a.totalMs);
   return (
     <>
+      <TurretActivity sample={focus} />
       {focus.census && <Density census={focus.census} />}
       <Surface sx={{ p: { xs: 2, sm: 3 } }}>
         <Stack gap={1.5}>

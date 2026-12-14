@@ -64,6 +64,20 @@ it('reads only fresh windows for this launch and ignores malformed snapshots', a
       }),
     );
     expect(await readPerformance(root, map)).toEqual([older, sample]);
+    const detailed = {
+      ...sample,
+      turretWork: {
+        totalMs: 530,
+        peakMs: 24,
+        peakCalls: 32,
+        busyFrames: 8,
+        pausedScans: 22,
+        fire: { calls: 220, ms: 118 },
+        trace: { calls: 110, ms: 106 },
+      },
+    };
+    await writeFile(file, JSON.stringify({ ...detailed, previous: [older] }));
+    expect(await readPerformance(root, map)).toEqual([older, detailed]);
     expect(await readPerformance(root, { ...map, pid: 41 })).toBeUndefined();
     expect(await readPerformance(root, { ...map, status: 'stopped' })).toBeUndefined();
     for (const raw of [

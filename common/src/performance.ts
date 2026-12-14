@@ -50,6 +50,29 @@ const census = z.object({
 });
 export type PerformanceCensus = z.infer<typeof census>;
 
+const turretPhase = z.object({ calls: z.int().nonnegative().max(100_000_000), ms: duration });
+const turretWorkSchema = z
+  .object({
+    totalMs: duration,
+    peakMs: duration,
+    busyFrames: count,
+    pausedScans: count,
+    peakCalls: count.optional(),
+    search: turretPhase.optional(),
+    fire: turretPhase.optional(),
+    trace: turretPhase.optional(),
+  })
+  .refine(
+    (work) =>
+      work.peakMs <= work.totalMs + 0.00001 &&
+      (work.fire
+        ? work.peakCalls !== undefined && work.peakCalls <= work.fire.calls
+        : work.peakCalls === undefined) &&
+      (work.search?.ms ?? 0) + (work.fire?.ms ?? 0) + (work.trace?.ms ?? 0) <=
+        work.totalMs + 0.00001,
+  );
+export type TurretWork = z.infer<typeof turretWorkSchema>;
+
 export const performanceWindowSchema = z
   .object({
     version: z.literal(1),
@@ -66,6 +89,7 @@ export const performanceWindowSchema = z
     threadCpuPercent: z.number().min(0).max(100).nullable(),
     processCpuPercent: z.number().min(0).max(204800).nullable(),
     scopes: z.partialRecord(z.enum(scopeKeys), scope).optional(),
+    turretWork: turretWorkSchema.optional(),
     census: census.optional(),
   })
   .refine(
@@ -86,6 +110,7 @@ export const eventTags = {
   dino: '恐龙更新耗时高',
   ai: 'AI 耗时高',
   turret: '炮塔耗时高',
+  turretBurst: '炮塔集中开火',
   structure: '建筑耗时高',
   network: '网络同步相关耗时高',
   save: '同期存档',
@@ -109,6 +134,7 @@ export interface StallEvent {
   timing?: Partial<Record<ScopeKey, number>>;
   savedMs?: number;
   wakes?: number;
+  turretWork?: TurretWork;
 }
 export interface StallPage {
   items: StallEvent[];

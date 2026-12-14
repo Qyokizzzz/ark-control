@@ -7,6 +7,7 @@ import type {
   GameCommerceEvent,
   Json,
   ManagementTask,
+  InstanceReport,
   PlayerPresence,
 } from '@ark-control/common';
 import {
@@ -95,6 +96,31 @@ export class ManagementRuntime {
   private outcomes: Record<string, Outcome> | null = null;
   private lastSample = 0;
   private balanceCursor = 0;
+  private readonly busyMaps = new Map<string, { pid: number; until: number }>();
+
+  // Only the optional background RCON balance lookup can be deferred.
+  // Manual commands, grants, economy mutations and presence are unaffected.
+  observePerformance(reports: Pick<InstanceReport, 'id' | 'pid' | 'performance'>[]) {
+    this.busyMaps.clear();
+    const now = Date.now();
+    for (const report of reports) {
+      const sample = report.performance?.at(-1);
+      if (
+        !sample ||
+        sample.pid !== report.pid ||
+        sample.sampledAtMs > now ||
+        now - sample.sampledAtMs >= 10000
+      )
+        continue;
+      const work = sample.turretWork;
+      if (
+        (work && (work.totalMs >= sample.windowMs * 0.1 || work.busyFrames >= 3)) ||
+        ((sample.threadCpuPercent ?? 0) >= 90 && (sample.slowFrames > 0 || sample.p95Ms >= 50))
+      ) {
+        this.busyMaps.set(report.id, { pid: sample.pid, until: sample.sampledAtMs + 10000 });
+      }
+    }
+  }
   private readonly cursors: Record<string, { offset: number; birth: number; remainder: string }> =
     {};
   constructor(
@@ -636,8 +662,11 @@ export class ManagementRuntime {
     this.balanceCursor = start + selected.length;
     const batches = new Map<string, { wallet: Wallet; entries: typeof selected }>();
     const fallback = new Map<string, (typeof selected)[number]>();
-    const queueFallback = (entry: (typeof selected)[number]) =>
+    const queueFallback = (entry: (typeof selected)[number]) => {
+      const busy = this.busyMaps.get(entry.instance.id);
+      if (busy && busy.pid === entry.instance.pid && Date.now() < busy.until) return;
       fallback.set(entry.instance.id + ':' + entry.player.steamId, entry);
+    };
     for (const sample of new Set(selected.map((entry) => entry.sample))) {
       const instance = maps.get(sample.instanceId)!;
       const entries = selected.filter((entry) => entry.sample === sample);

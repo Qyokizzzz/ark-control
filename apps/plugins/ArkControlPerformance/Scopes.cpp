@@ -60,6 +60,18 @@ DECLARE_HOOK(P_turret, void, APrimalStructureTurret* object, float delta) {
   return Measure(current.turret, P_turret_original, object, delta);
 }
 
+DECLARE_HOOK(P_search, AActor*, APrimalStructureTurret* object) {
+  return Measure(current.search, P_search_original, object);
+}
+
+DECLARE_HOOK(P_fire, void, APrimalStructureTurret* object, int seed) {
+  return Measure(current.fire, P_fire_original, object, seed);
+}
+
+DECLARE_HOOK(P_trace, void, APrimalStructureTurret* object, TArray<FHitResult>* hits, FVector* from, FVector* to) {
+  return Measure(current.trace, P_trace_original, object, hits, from, to);
+}
+
 DECLARE_HOOK(P_door, void, APrimalStructureDoor* object, float delta) {
   return Measure(current.door, P_door_original, object, delta);
 }
@@ -124,6 +136,9 @@ void Start() noexcept {
   Attach("AAIController.Tick", Hook_P_ai, &P_ai_original, current.ai);
   Attach("APrimalDinoAIController.FindTarget", Hook_P_dinoTarget, &P_dinoTarget_original, current.dinoTarget);
   Attach("APrimalStructureTurret.Tick", Hook_P_turret, &P_turret_original, current.turret);
+  Attach("APrimalStructureTurret.FindTarget", Hook_P_search, &P_search_original, current.search);
+  Attach("APrimalStructureTurret.DoFire", Hook_P_fire, &P_fire_original, current.fire);
+  Attach("APrimalStructureTurret.WeaponTraceHits", Hook_P_trace, &P_trace_original, current.trace);
   Attach("APrimalStructureDoor.Tick", Hook_P_door, &P_door_original, current.door);
   Attach("APrimalStructureItemContainer_CropPlot.Tick", Hook_P_crop, &P_crop_original, current.crop);
   Attach("APrimalStructure.Unstasis", Hook_P_structureWake, &P_structureWake_original, current.structureWake);
@@ -131,6 +146,8 @@ void Start() noexcept {
   Attach("AActor.GatherCurrentMovement", Hook_P_movementNet, &P_movementNet_original, current.movementNet);
   Attach("APrimalDinoCharacter.Unstasis", Hook_P_dinoWake, &P_dinoWake_original, current.dinoWake);
 }
+
+const Timings& Live() noexcept { return current; }
 
 Timings Drain() noexcept {
   const auto result = current;
@@ -141,6 +158,9 @@ Timings Drain() noexcept {
   if (current.ai) current.ai.emplace();
   if (current.dinoTarget) current.dinoTarget.emplace();
   if (current.turret) current.turret.emplace();
+  if (current.search) current.search.emplace();
+  if (current.fire) current.fire.emplace();
+  if (current.trace) current.trace.emplace();
   if (current.door) current.door.emplace();
   if (current.crop) current.crop.emplace();
   if (current.structureWake) current.structureWake.emplace();
@@ -158,6 +178,9 @@ void Stop() noexcept {
   Detach("APrimalStructure.Unstasis", Hook_P_structureWake, current.structureWake);
   Detach("APrimalStructureItemContainer_CropPlot.Tick", Hook_P_crop, current.crop);
   Detach("APrimalStructureDoor.Tick", Hook_P_door, current.door);
+  Detach("APrimalStructureTurret.WeaponTraceHits", Hook_P_trace, current.trace);
+  Detach("APrimalStructureTurret.DoFire", Hook_P_fire, current.fire);
+  Detach("APrimalStructureTurret.FindTarget", Hook_P_search, current.search);
   Detach("APrimalStructureTurret.Tick", Hook_P_turret, current.turret);
   Detach("APrimalDinoAIController.FindTarget", Hook_P_dinoTarget, current.dinoTarget);
   Detach("AAIController.Tick", Hook_P_ai, current.ai);

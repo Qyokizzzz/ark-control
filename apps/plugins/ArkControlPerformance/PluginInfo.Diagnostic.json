@@ -1,7 +1,7 @@
 {
   "FullName": "ArkControlPerformance (Diagnostic)",
   "Description": "ASE tick timings, AI, network, structures, active actors and area density survey.",
-  "Version": 2.1,
+  "Version": 2.2,
   "MinApiVersion": 3.55,
   "Dependencies": []
 }

@@ -182,6 +182,44 @@ describe('automatic player sampling', () => {
     expect(samples[5]).not.toHaveProperty('walletSignature');
   });
 
+  it('defers only automatic RCON balance reads on a busy instance and expires old pressure readings', async () => {
+    const { instance, samples, send, snapshot, runtime } = await sampling();
+    const now = Date.now();
+    const maps = [1, 2, 3, 4].map((pid) => ({ ...instance, pid, id: randomUUID() }));
+    const players = [{ steamId: '76561198000000001', name: 'Player' }];
+    for (const map of maps)
+      await snapshot(map.id, { sampledAt: new Date(now).toISOString(), players });
+    runtime.observePerformance(
+      maps.slice(0, 3).map((map, index) => ({
+        id: map.id,
+        pid: index === 1 ? 42 : map.pid,
+        performance: [
+          {
+            version: 1,
+            pid: index === 1 ? 42 : map.pid,
+            sampledAtMs: now - (index === 2 ? 12000 : 0),
+            windowMs: 5000,
+            frames: 100,
+            fps: 20,
+            avgMs: 50,
+            p95Ms: 60,
+            p99Ms: 70,
+            maxMs: 80,
+            threadCpuPercent: 50,
+            processCpuPercent: 150,
+            slowFrames: 0,
+            turretWork: { totalMs: 550, peakMs: 25, busyFrames: 5, pausedScans: 4 },
+          },
+        ],
+      })),
+    );
+    await runtime.cycle(maps);
+    expect(samples).toHaveLength(4);
+    expect(samples[0]?.players).toEqual(players);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls.map(([map]) => map)).toEqual(maps.slice(1));
+  });
+
   it('skips mismatched group bindings and bounds unique fallback requests per round', async () => {
     const { root, config, instance, samples, send, snapshot, runtime } = await sampling();
     const directory = pluginDirectory(root, instance.id, 'ArkShop');

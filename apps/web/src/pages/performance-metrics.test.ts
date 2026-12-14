@@ -19,6 +19,24 @@ const sample: PerformanceSample = {
   processCpuPercent: 140,
 };
 describe('map performance', () => {
+  it('shows measured turret phases without double counting nested calls or treating a missing hook as idle', () => {
+    const row = {
+      ...sample,
+      turretWork: {
+        totalMs: 500,
+        peakMs: 30,
+        peakCalls: 23,
+        fire: { calls: 600, ms: 240 },
+        busyFrames: 6,
+        pausedScans: 3,
+      },
+    };
+    expect(trendPoints([row], 'turretTime').points[0]?.value).toBe(10);
+    expect(trendPoints([row], 'firePeak').points[0]?.value).toBe(23);
+    expect(trendPoints([row], 'fireRate').points[0]?.value).toBe(120);
+    expect(trendPoints([row], 'turretPeak').points[0]?.value).toBe(30);
+    expect(trendPoints([sample], 'fireRate').points).toHaveLength(0);
+  });
   it('weights high CPU by observed duration and identifies the worst slow frame window', () => {
     const peak = { ...sample, windowMs: 10000, slowFrames: 2, maxMs: 519, threadCpuPercent: 90 };
     const missing = { ...sample, threadCpuPercent: null, slowFrames: 1, maxMs: 122 };

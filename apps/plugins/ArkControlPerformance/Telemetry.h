@@ -37,6 +37,50 @@ struct Timings {
   std::optional<Scope> gameMode, gameState, saveWorld;
   std::optional<Scope> dino, ai, dinoTarget, turret, door, crop, structureWake;
   std::optional<Scope> structureNet, movementNet, dinoWake;
+  std::optional<Scope> search, fire, trace;
+};
+
+struct TurretWindow {
+  double peakMs{};
+  std::uint64_t peakCalls{}, busyFrames{}, pausedScans{};
+};
+
+// Use exclusive times from the existing timer stack. DoFire can invoke a trace
+// inside Tick. Summing their wall times would count that trace three times.
+inline double TurretTime(const Timings& t) noexcept {
+  const auto self = [](const std::optional<Scope>& v) { return v ? v->selfMs : 0.0; };
+  return self(t.turret) + self(t.search) + self(t.fire) + self(t.trace);
+}
+
+class SurveyBudget {
+  Clock::time_point resume{};
+  double previousMs{};
+  std::uint64_t previousCalls{};
+  TurretWindow window;
+ public:
+  bool Pause(const Timings& t, Clock::time_point now) noexcept {
+    const auto sum = TurretTime(t);
+    const auto calls = t.fire ? t.fire->calls : 0;
+    const auto elapsed = sum - previousMs;
+    const auto fired = calls - previousCalls;
+    previousMs = sum;
+    previousCalls = calls;
+    window.peakMs = std::max(window.peakMs, elapsed);
+    window.peakCalls = std::max(window.peakCalls, fired);
+    if (elapsed >= 4.0 || (fired >= 16 && elapsed >= 2.0)) {
+      ++window.busyFrames;
+      resume = now + std::chrono::milliseconds(250);
+    }
+    return now < resume;
+  }
+  void Deferred() noexcept { ++window.pausedScans; }
+  TurretWindow Drain() noexcept {
+    auto value = window;
+    window = {};
+    previousMs = 0;
+    previousCalls = 0;
+    return value;
+  }
 };
 
 struct Cell {
@@ -58,6 +102,7 @@ struct Sample {
   double fps{}, avgMs{}, p95Ms{}, p99Ms{}, maxMs{};
   std::optional<double> threadCpuPercent, processCpuPercent;
   Timings scopes;
+  TurretWindow turretWindow;
   std::optional<Census> census;
 };
 

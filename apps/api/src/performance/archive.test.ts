@@ -5,7 +5,7 @@ import { it, expect, afterEach, vi } from 'vitest';
 import { performanceWindowSchema } from '@ark-control/common';
 import type { PerformanceSample } from '@ark-control/common';
 import { PerformanceArchive } from './archive';
-import { eventFor, localDate } from './rollup';
+import { aggregate, eventFor, localDate } from './rollup';
 
 const hour = 3600000;
 const now = Date.parse('2026-12-13T16:01:02Z');
@@ -58,6 +58,50 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
+it('distinguishes turret bursts from cost and retains phase totals and per-frame peaks on replay', () => {
+  const turretWork = {
+    totalMs: 540,
+    peakMs: 26,
+    busyFrames: 7,
+    pausedScans: 13,
+    peakCalls: 30,
+    fire: { calls: 500, ms: 120 },
+    search: { calls: 100, ms: 160 },
+    trace: { calls: 900, ms: 180 },
+  };
+  const row = { ...sample, turretWork };
+  expect(performanceWindowSchema.parse(row).turretWork).toEqual(turretWork);
+  expect(
+    performanceWindowSchema.safeParse({ ...row, turretWork: { ...turretWork, totalMs: 340 } })
+      .success,
+  ).toBe(false);
+  expect(eventFor(key, row)?.tags).toEqual(expect.arrayContaining(['turret', 'turretBurst']));
+  expect(eventFor(key, row)?.timing?.turret).toBe(10.8);
+  expect(eventFor(key, { ...row, slowFrames: 0 })).toBeUndefined();
+  const quiet = {
+    ...sample,
+    turretWork: {
+      totalMs: 10,
+      peakMs: 2,
+      busyFrames: 0,
+      pausedScans: 0,
+      peakCalls: 1,
+      fire: { calls: 2, ms: 4 },
+    },
+  };
+  expect(eventFor(key, quiet)?.tags).not.toContain('turretBurst');
+  const combined = aggregate([row, quiet], 60)[0]!.turretWork;
+  expect(combined).toMatchObject({
+    totalMs: 550,
+    peakMs: 26,
+    peakCalls: 30,
+    fire: { calls: 502, ms: 124 },
+    pausedScans: 13,
+  });
+  expect(combined?.trace).toBeUndefined();
+  expect(aggregate([row, sample], 60)[0]?.turretWork).toBeUndefined();
+});
+
 it('marks observations once per slow window and counts only exclusive scope time', () => {
   expect(localDate(now)).toBe(query.day);
   expect(eventFor(key, sample)).toMatchObject({

@@ -24,8 +24,16 @@ export const trendMetrics = {
   dinoTime: ['恐龙更新占比', '%'],
   aiTime: ['AI 控制器占比', '%'],
   turretTime: ['炮塔更新占比', '%'],
+  turretPeak: ['炮塔单帧峰值', 'ms'],
+  fireRate: ['每秒开火调用', ''],
+  firePeak: ['单帧开火调用峰值', ''],
 } as const;
 function metricValue(sample: PerformanceSample, key: Metric) {
+  const work = sample.turretWork;
+  if (key === 'turretPeak') return work?.peakMs ?? null;
+  if (key === 'firePeak') return work?.peakCalls ?? null;
+  if (key === 'fireRate') return work?.fire ? (work.fire.calls * 1000) / sample.windowMs : null;
+  if (key === 'turretTime' && work) return (100 * work.totalMs) / sample.windowMs;
   if (key === 'dinos' || key === 'structures' || key === 'turrets')
     return sample.census?.[key] ?? null;
   if (key === 'density')

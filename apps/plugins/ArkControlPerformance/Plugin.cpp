@@ -27,6 +27,7 @@ std::filesystem::path Directory() {
 struct Monitor {
 #ifdef ARK_PERFORMANCE_DIAGNOSTIC
   Survey survey;
+  SurveyBudget budget;
 #endif
   Window window;
   SnapshotWriter writer{Directory()};
@@ -44,6 +45,8 @@ void OnTick(float) noexcept {
       active.writer.Reset();
 #ifdef ARK_PERFORMANCE_DIAGNOSTIC
       active.survey.Reset();
+      active.budget = {};
+      if (active.ready) Scopes::Drain();
 #endif
       return;
     }
@@ -56,15 +59,18 @@ void OnTick(float) noexcept {
 #endif
       active.ready = true;
     }
-    auto sample = active.window.Tick(Clock::now(), ReadCpu);
+    const auto now = Clock::now();
+    auto sample = active.window.Tick(now, ReadCpu);
 #ifdef ARK_PERFORMANCE_DIAGNOSTIC
-    active.survey.Step();
+    const bool pause = active.budget.Pause(Scopes::Live(), now);
+    active.survey.Step(pause, active.budget);
 #endif
     if (!sample) return;
     sample->sampledAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 #ifdef ARK_PERFORMANCE_DIAGNOSTIC
     sample->scopes = Scopes::Drain();
+    sample->turretWindow = active.budget.Drain();
     sample->census = active.survey.Latest(sample->sampledAtMs);
 #endif
     active.writer.Submit(*sample, active.window.Data());

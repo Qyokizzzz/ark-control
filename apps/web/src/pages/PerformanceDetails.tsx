@@ -68,6 +68,9 @@ function EventRow({ event, open }: { event: StallEvent; open: () => void }) {
     !!event.buildingPeak && t('单格建筑峰值') + ' ' + event.buildingPeak,
     !!event.wakes && t('唤醒次数') + ' ' + event.wakes,
     !!event.savedMs && t('存档调用') + ' ' + event.savedMs.toFixed(1) + ' ms',
+    !!event.turretWork?.peakCalls && t('单帧开火调用峰值') + ' ' + event.turretWork.peakCalls,
+    !!event.turretWork?.peakMs &&
+      t('炮塔单帧峰值') + ' ' + event.turretWork.peakMs.toFixed(2) + ' ms',
     ...scopeKeys.map(
       (key) =>
         event.timing?.[key] !== undefined &&

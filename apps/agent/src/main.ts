@@ -369,6 +369,7 @@ async function main() {
               report.performance = await readPerformance(config.root, report);
             }),
           );
+          management.observePerformance(reports);
         }
         const metrics: ResourceMetrics = {
           cpuPercent: Math.max(0, Math.min(100, load.currentLoad)),
