@@ -23,6 +23,7 @@ import { useWorkspaceCan } from '@/store/workspace-selection';
 import FormField from './FormField';
 import { useMutation } from './common';
 import { useClusterPresets } from './use-cluster-presets';
+import { workspacePresets, presetLabel } from './workspace-presets';
 
 type Mode = 'save' | 'load';
 export type ClusterPresetDraft =
@@ -101,7 +102,7 @@ export default function ClusterPresetActions({
   onError,
   disabled,
   modOverride,
-  allowPublicGamePresets = false,
+  loadOnly = false,
 }: {
   clusterId: string;
   getDraft: (mode: Mode) => ClusterPresetDraft;
@@ -109,7 +110,7 @@ export default function ClusterPresetActions({
   onError: (message: string) => void;
   disabled?: boolean;
   modOverride?: boolean;
-  allowPublicGamePresets?: boolean;
+  loadOnly?: boolean;
 }) {
   const { t } = useTranslation();
   const can = useWorkspaceCan();
@@ -122,29 +123,29 @@ export default function ClusterPresetActions({
     }
   };
   return (
-    <Stack
-      direction="row"
-      flexWrap="wrap"
-      gap={1}
-      title={clusterId || allowPublicGamePresets ? undefined : t('请先加入互通组')}
-    >
+    <Stack direction="row" flexWrap="wrap" gap={1}>
+      {!loadOnly && (
+        <Button
+          title={clusterId ? undefined : t('请先加入互通组')}
+          type="button"
+          size="small"
+          variant="outlined"
+          disabled={
+            disabled || !clusterId || !can('maps.configure', { kind: 'cluster', clusterId })
+          }
+          onClick={() => start('save')}
+        >
+          {t('保存到互通组')}
+        </Button>
+      )}
       <Button
         type="button"
         size="small"
         variant="outlined"
-        disabled={disabled || !clusterId || !can('maps.configure', { kind: 'cluster', clusterId })}
-        onClick={() => start('save')}
-      >
-        {t('保存到互通组')}
-      </Button>
-      <Button
-        type="button"
-        size="small"
-        variant="outlined"
-        disabled={disabled || (!clusterId && !allowPublicGamePresets)}
+        disabled={disabled}
         onClick={() => start('load')}
       >
-        {t('从互通组加载')}
+        {t('从工作区加载')}
       </Button>
       {open && open.clusterId === clusterId && (
         <PresetDialog
@@ -176,9 +177,12 @@ export function PresetDialog({
 }) {
   const { t } = useTranslation();
   const mutate = useMutation();
-  const catalog = useClusterPresets(!!clusterId);
+  const catalog = useClusterPresets();
   const group = catalog.groups.find((item) => item.id === clusterId);
-  const presets = (group?.presets ?? []).filter((item) => item.kind === draft.kind);
+  const presets =
+    mode === 'save'
+      ? (group?.presets ?? []).filter((item) => item.kind === draft.kind)
+      : workspacePresets(catalog.groups, clusterId, draft.kind).presets;
   const [method, setMethod] = useState<'new' | 'overwrite'>('new');
   const [selection, setSelection] = useState('');
   const [name, setName] = useState<string>();
@@ -187,10 +191,14 @@ export function PresetDialog({
   const [error, setError] = useState('');
   const saving = mode === 'save';
   const publicPresets = !saving && draft.kind === 'game' ? publicGamePresets : [];
-  const groupAvailable =
-    !catalog.loading && !catalog.error && !!group && (!saving || group.canSave);
+  const groupAvailable = !catalog.loading && !catalog.error && (!saving || !!group?.canSave);
   const options = [
-    ...(groupAvailable ? presets.map(({ id, name: label }) => ({ value: id, label })) : []),
+    ...(groupAvailable
+      ? presets.map((preset) => ({
+          value: preset.id,
+          label: saving ? preset.name : presetLabel(preset),
+        }))
+      : []),
     ...publicPresets.map(({ id, name }) => ({ value: id, label: `${t('内置预设')} · ${name}` })),
   ];
   const choice =
@@ -253,7 +261,7 @@ export function PresetDialog({
   return (
     <Dialog open fullWidth maxWidth="sm" onClose={busy ? undefined : onClose}>
       <DialogTitle>
-        {t(confirm ? '覆盖组配置' : saving ? '保存到互通组' : '从互通组加载')}
+        {t(confirm ? '覆盖组配置' : saving ? '保存到互通组' : '从工作区加载')}
       </DialogTitle>
       <DialogContent>
         <Stack gap={2} sx={{ pt: 1 }}>
@@ -261,7 +269,7 @@ export function PresetDialog({
             {clusterId ? `${clusterId} · ` : ''}
             {t(draft.kind === 'game' ? '游戏配置' : '模组')}
           </Typography>
-          {catalog.loading && <Typography variant="body2">{t('正在读取互通组配置…')}</Typography>}
+          {catalog.loading && <Typography variant="body2">{t('正在读取工作区配置…')}</Typography>}
           {(error || catalog.error) && <Alert severity="error">{error || catalog.error}</Alert>}
           {!catalog.loading && !catalog.error && !available && (
             <Alert severity="warning">{t('当前账号无法执行此互通组操作。')}</Alert>
@@ -307,7 +315,7 @@ export function PresetDialog({
                 onChange={(value) => setSelection(String(value))}
               />
             ) : (
-              <Alert severity="info">{t('此互通组还没有这一类配置。')}</Alert>
+              <Alert severity="info">{t('当前工作区暂无可加载的此类配置。')}</Alert>
             ))}
           {publicPreset && (
             <Box>

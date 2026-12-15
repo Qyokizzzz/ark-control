@@ -32,19 +32,15 @@ import type { Field, FormValues } from '@/components';
 import ClusterField from './ClusterField';
 import FormField from './FormField';
 import { useClusterPresets } from './use-cluster-presets';
+import {
+  defaultChoice,
+  systemChoice,
+  workspacePresets,
+  presetLabel,
+  presetForCreation,
+} from './workspace-presets';
 
 const defaults = gameConfigSchema.parse({});
-const defaultChoice = 'group-default';
-const systemChoice = 'system-default';
-
-function pickedPreset<T extends { id: string }>(
-  presets: T[],
-  choice: FormValues[string] | undefined,
-) {
-  return choice === systemChoice
-    ? undefined
-    : (presets.find((preset) => preset.id === choice) ?? presets[0]);
-}
 
 type MapOption = (typeof MAPS)[number];
 type PreviewResult = { key: string; rows: InstanceBatchRow[]; error?: string };
@@ -165,9 +161,9 @@ export default function NewInstanceDialog({
       ? String(values.sessionName)
       : defaultSteamServerName(mapNameFor(values), groupFor(values)?.serverNamePrefix);
   const templatesFor = (values: FormValues, kind: ClusterPresetContent['kind']) =>
-    groupFor(values)?.presets.filter((preset) => preset.kind === kind) ?? [];
+    workspacePresets(catalog.groups, String(values.clusterId ?? ''), kind);
   const gamePresetFor = (values: FormValues) =>
-    pickedPreset(templatesFor(values, 'game'), values.gamePreset);
+    presetForCreation(templatesFor(values, 'game'), values.gamePreset);
   const configFor = (values: FormValues) => {
     const base = {
       ...defaults,
@@ -176,23 +172,26 @@ export default function NewInstanceDialog({
       pve: values.pve === true,
     };
     const game = gamePresetFor(values);
-    const mods = pickedPreset(templatesFor(values, 'mods'), values.modsPreset);
+    const mods = presetForCreation(templatesFor(values, 'mods'), values.modsPreset);
     const withGame = game ? applyClusterPreset(base, game) : base;
     return mods ? applyClusterPreset(withGame, mods) : withGame;
   };
   const presetField = (values: FormValues, kind: ClusterPresetContent['kind']): Field => {
-    const presets = templatesFor(values, kind);
+    const { presets, localDefault } = templatesFor(values, kind);
     return {
       key: kind === 'game' ? 'gamePreset' : 'modsPreset',
-      label: kind === 'game' ? '组游戏配置' : '组模组配置',
+      label: kind === 'game' ? '游戏配置' : '模组配置',
       kind: 'select',
-      options: presets.length
-        ? [
-            { value: defaultChoice, label: `${presets[0]!.name}（默认）` },
-            ...presets.slice(1).map(({ id, name }) => ({ value: id, label: name })),
-            { value: systemChoice, label: '使用系统默认' },
-          ]
-        : [{ value: defaultChoice, label: '使用系统默认' }],
+      options: [
+        {
+          value: defaultChoice,
+          label: localDefault ? presetLabel(localDefault) + '（默认）' : '使用系统默认',
+        },
+        ...presets
+          .filter((p) => p !== localDefault)
+          .map((p) => ({ value: p.id, label: presetLabel(p) })),
+        ...(localDefault ? [{ value: systemChoice, label: '使用系统默认' }] : []),
+      ],
     };
   };
   const fields = (values: FormValues): Field[] => {
@@ -259,7 +258,9 @@ export default function NewInstanceDialog({
             ? '默认 Steam 服名超过 80 个字符，请填写较短的服名。'
             : '默认使用组公共前缀和后台地图名称，可单独修改。',
       },
-      ...(values.clusterId ? [presetField(values, 'game'), presetField(values, 'mods')] : []),
+      ...(values.clusterId || catalog.groups.some((group) => group.presets.length)
+        ? [presetField(values, 'game'), presetField(values, 'mods')]
+        : []),
       {
         key: 'hostId',
         label: '主机',
@@ -514,7 +515,7 @@ export default function NewInstanceDialog({
           const effective = effectiveGameConfig(configFor(values));
           return (
             <FormField
-              field={{ ...field, helper: '来自所选组游戏配置。' }}
+              field={{ ...field, helper: '来自所选游戏配置。' }}
               value={field.key === 'maxPlayers' ? String(effective.maxPlayers) : effective.pve}
               onChange={(value) => change({ [field.key]: value })}
               disabled

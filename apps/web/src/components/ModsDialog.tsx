@@ -139,6 +139,7 @@ export default function ModsDialog({
             {clusterId !== undefined && (
               <ClusterPresetActions
                 clusterId={clusterId}
+                loadOnly={stageOnly}
                 disabled={busy}
                 modOverride={presetModOverride}
                 getDraft={(mode) => ({

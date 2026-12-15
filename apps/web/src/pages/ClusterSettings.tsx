@@ -315,6 +315,7 @@ function ClusterPresetEditor({
           </Stack>
           <InstanceConfigPanel
             key={preset?.id ?? 'new-game'}
+            presetClusterId={group.id}
             presetConfig={gameConfigSchema.parse(preset?.kind === 'game' ? preset.config : {})}
             onSavePreset={(config) => setDraft({ kind: 'game', config })}
           />
@@ -324,6 +325,7 @@ function ClusterPresetEditor({
         <ModsDialog
           key={preset?.id ?? 'new-mods'}
           initial={preset?.kind === 'mods' ? preset.modIds : []}
+          clusterId={group.id}
           stageOnly
           onSave={async (modIds) => setDraft({ kind: 'mods', modIds })}
           onClose={() => setEditing(null)}

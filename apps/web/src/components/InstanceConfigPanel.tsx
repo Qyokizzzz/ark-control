@@ -118,6 +118,7 @@ type MapConfigProps = {
   onSaved: (summary: ConfigSaveSummary) => void;
 };
 type PresetConfigProps = {
+  presetClusterId: string;
   presetConfig: GameConfig;
   onSavePreset: (config: GameConfig) => void;
 };
@@ -321,42 +322,42 @@ export default function InstanceConfigPanel(props: MapConfigProps | PresetConfig
           spacing={2.5}
           sx={sectionSpacing}
         >
-          {instance && (
-            <ClusterPresetActions
-              clusterId={instance.clusterId}
-              disabled={blocked}
-              allowPublicGamePresets
-              getDraft={(mode) => ({
-                kind: 'game',
-                config: (mode === 'save' ? saveGameForm : draftConfig)(
-                  instance.config,
-                  draft.basic,
-                  draft.advanced,
-                  draft.manual,
-                ),
-              })}
-              onError={setError}
-              onLoad={(preset) => {
-                if (preset.kind === 'mods') return;
-                setDraft((current) => {
-                  const config = draftConfig(
-                    instance.config,
-                    current.basic,
-                    current.advanced,
-                    current.manual,
-                  );
-                  const next = readGameForm(
-                    preset.kind === 'public-game'
-                      ? applyPublicGamePreset(config, preset.preset)
-                      : applyClusterPreset(config, preset),
-                  );
-                  return { ...next, basic: { ...current.basic, ...next.basic } };
-                });
-                setDirty(true);
-                setError(null);
-              }}
-            />
-          )}
+          <ClusterPresetActions
+            clusterId={
+              'presetClusterId' in props ? props.presetClusterId : props.instance.clusterId
+            }
+            disabled={blocked}
+            loadOnly={!instance}
+            getDraft={(mode) => ({
+              kind: 'game',
+              config: (mode === 'save' ? saveGameForm : draftConfig)(
+                baseConfig,
+                draft.basic,
+                draft.advanced,
+                draft.manual,
+              ),
+            })}
+            onError={setError}
+            onLoad={(preset) => {
+              if (preset.kind === 'mods') return;
+              setDraft((current) => {
+                const config = draftConfig(
+                  baseConfig,
+                  current.basic,
+                  current.advanced,
+                  current.manual,
+                );
+                const next = readGameForm(
+                  preset.kind === 'public-game'
+                    ? applyPublicGamePreset(config, preset.preset)
+                    : applyClusterPreset(config, preset),
+                );
+                return { ...next, basic: { ...current.basic, ...next.basic } };
+              });
+              setDirty(true);
+              setError(null);
+            }}
+          />
           <Stack
             direction={{ xs: 'column', sm: 'row' }}
             gap={1}
