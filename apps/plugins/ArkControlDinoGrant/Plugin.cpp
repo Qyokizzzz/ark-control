@@ -1,6 +1,7 @@
 #include <API/ARK/Ark.h>
 #include <json.hpp>
 #include "GrantIO.h"
+#include "DinoGender.h"
 
 #include <algorithm>
 #include <array>
@@ -412,6 +413,7 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
     return {{"outcome", "species-unavailable"}};
   auto* status = dino->MyCharacterStatusComponentField();
   if (!status) return {{"outcome", "stats-rejected"}};
+  if (!ApplyDinoGender(*dino, request)) return {{"outcome", "stats-rejected"}};
   const int actualCap = profile.mapCapExempt ? profile.cap :
       EffectiveCap(profile.mapCap, dino->DestroyTamesOverLevelClampOffsetField(),
                    profile.speciesMax, false);

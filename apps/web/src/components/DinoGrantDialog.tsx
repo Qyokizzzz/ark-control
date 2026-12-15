@@ -11,6 +11,7 @@ import {
   Link,
   MenuItem,
   Stack,
+  Switch,
   TextField,
   Typography,
   createFilterOptions,
@@ -45,7 +46,7 @@ import { readGrantInspection, useGrantInspection } from './useGrantInspection';
 type Species = (typeof dinoGrantSpecies)[number];
 type DinoPrizeFields = Pick<
   Extract<PlayerLotteryPrize, { kind: 'dino' }>,
-  'speciesId' | 'stats' | 'stryderRigs'
+  'speciesId' | 'stats' | 'female' | 'stryderRigs'
 >;
 type DinoGrantDialogProps = { onClose: () => void } & (
   | {
@@ -98,6 +99,7 @@ export default function DinoGrantDialog({
     () => dinoGrantSpecies.find((entry) => entry.id === initial?.speciesId) ?? null,
   );
   const [stats, setStats] = useState<DinoStats>(() => ({ ...(initial?.stats ?? zero), speed: 0 }));
+  const [female, setFemale] = useState(initial?.female ?? false);
   const [stryderRigs, setStryderRigs] = useState<StryderRigs>(
     initial?.stryderRigs ?? defaultStryderRigs,
   );
@@ -144,7 +146,7 @@ export default function DinoGrantDialog({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (submitting || !species || !profile || !canSubmit) return;
-    const selection = { speciesId: species.id, stats, ...(isStryder && { stryderRigs }) };
+    const selection = { speciesId: species.id, stats, female, ...(isStryder && { stryderRigs }) };
     if (onPrize) {
       onPrize(selection);
       return;
@@ -235,6 +237,7 @@ export default function DinoGrantDialog({
               isOptionEqualToValue={(option, selected) => option.id === selected.id}
               onChange={(_event, option) => {
                 setSpecies(option);
+                setFemale(false);
                 setStryderRigs(defaultStryderRigs);
                 setVerified(undefined);
                 setStats(zero);
@@ -258,6 +261,24 @@ export default function DinoGrantDialog({
               disabled={submitting}
               renderInput={(params) => <TextField {...params} label="恐龙种类" />}
             />
+            <Stack direction="row" alignItems="center" justifyContent="space-between" gap={2}>
+              <Box>
+                <Typography variant="body2">性别</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  无性别生物会忽略此设置
+                </Typography>
+              </Box>
+              <Stack direction="row" alignItems="center">
+                <Typography color={female ? 'text.secondary' : 'primary'}>公</Typography>
+                <Switch
+                  checked={female}
+                  disabled={submitting}
+                  onChange={(event) => setFemale(event.target.checked)}
+                  slotProps={{ input: { 'aria-label': '恐龙性别，关闭为公，开启为母' } }}
+                />
+                <Typography color={female ? 'primary' : 'text.secondary'}>母</Typography>
+              </Stack>
+            </Stack>
             {isStryder && (
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                 <TextField

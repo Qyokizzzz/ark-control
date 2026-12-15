@@ -15,6 +15,7 @@ import { z } from 'zod';
 import {
   DINO_GRANT_PLUGIN,
   DINO_MAP_RULES_FEATURE,
+  DINO_GENDER_FEATURE,
   PLAYER_GRANTS_FEATURE,
   STRYDER_SOUL_GRANTS_FEATURE,
   STRYDER_SPECIES_ID,
@@ -185,6 +186,7 @@ export class DinoGrantsService {
             ...queued,
             kind: 'dino',
             speciesId: prize.speciesId,
+            female: prize.female,
             stats: prize.stats,
             level: species!.fixedLevel || dinoLevel(prize.stats),
             mode: species!.mode,
@@ -238,6 +240,7 @@ export class DinoGrantsService {
           existing.scopeId !== scopeId ||
           existing.steamId !== steamId ||
           existing.speciesId !== speciesId ||
+          existing.female !== input.female ||
           !isDeepStrictEqual(existing.stats, stats) ||
           !isDeepStrictEqual(
             existing.stryderRigs ?? (input.stryderRigs ? undefined : stryderRigs),
@@ -260,6 +263,16 @@ export class DinoGrantsService {
       )
         throw new BusinessError('GRANT_PROFILE_EXPIRED', '请重新读取玩家所在地图的生物规则。', 409);
       const profile = inspection.profile;
+      if (input.female !== undefined) {
+        const map = await this.db.get('instances', inspection.targetMapId, connection);
+        const host = map && (await this.db.get('hosts', map.hostId, connection));
+        if (!host?.features?.includes(DINO_GENDER_FEATURE))
+          throw new BusinessError(
+            'DINO_GRANT_AGENT_OUTDATED',
+            '请更新目标地图所在的主机助手以支持指定恐龙性别。',
+            409,
+          );
+      }
       if (getDinoGrantSpecies(speciesId)?.mode === 'soul' && profile.mode !== 'soul')
         throw new BusinessError(
           'DINO_SOUL_PLUGIN_OUTDATED',
@@ -281,6 +294,7 @@ export class DinoGrantsService {
         kind: 'dino',
         speciesId,
         stats,
+        female: input.female,
         level,
         mode: profile.mode,
         stryderRigs,
@@ -293,7 +307,7 @@ export class DinoGrantsService {
           ' Lv.' +
           level +
           ' · ' +
-          JSON.stringify({ ...stats, stryderRigs }),
+          JSON.stringify({ ...stats, female: input.female, stryderRigs }),
         connection,
       );
       return dinoGrantView(grant);
@@ -535,6 +549,12 @@ export class DinoGrantsService {
             job.mode === 'soul' &&
             needsUpdatedSoulGrant(job.speciesId));
         if (requiresUpdatedAgent && !host.features.includes(DINO_MAP_RULES_FEATURE)) continue;
+        if (
+          job.kind === 'dino' &&
+          job.female !== undefined &&
+          !host.features.includes(DINO_GENDER_FEATURE)
+        )
+          continue;
         const requiresStryderSupport =
           (job.kind === 'dino-info' && job.speciesId === STRYDER_SPECIES_ID) ||
           (job.kind === 'dino' &&
@@ -587,6 +607,7 @@ export class DinoGrantsService {
           ...ticket,
           kind: 'dino',
           speciesId: job.speciesId,
+          female: job.female,
           stats: job.stats,
           stryderRigs: job.stryderRigs,
           mode: job.mode,
@@ -645,7 +666,10 @@ export class DinoGrantsService {
       if (!job || job.hostId !== hostId || job.leaseId !== receipt.leaseId)
         return { accepted: false };
       const { outcome, amounts, profile, mapRules, stacks, mode } = receipt;
-      const preflightOnly = job.status === 'leased' && outcome === 'plugin-unavailable';
+      const preflightOnly =
+        job.status === 'leased' &&
+        (outcome === 'plugin-unavailable' ||
+          (job.kind === 'dino' && outcome === 'gender-plugin-outdated'));
       if (
         !preflightOnly &&
         job.status !== 'executing' &&

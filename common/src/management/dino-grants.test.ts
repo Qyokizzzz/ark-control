@@ -40,6 +40,20 @@ const target = {
 };
 
 describe('Player grants', () => {
+  it.each([false, true])('keeps female=%s through grant validation', (female) => {
+    const input = {
+      ...target,
+      speciesId: 'rex_character_bp',
+      stats: points,
+      inspectionId: target.idempotencyKey,
+    };
+    expect(playerDinoGrantInputSchema.parse({ ...input, female }).female).toBe(female);
+    expect(playerDinoGrantInputSchema.safeParse({ ...input, female: String(female) }).success).toBe(
+      false,
+    );
+    expect(playerDinoGrantInputSchema.parse(input).female).toBeUndefined();
+  });
+
   it('requires a map inspection for dino grants and limits individual attribute points', () => {
     expect(dinoLevel(points)).toBe(412);
     expect(dinoStatsSchema.safeParse({ ...points, health: 255 }).success).toBe(false);

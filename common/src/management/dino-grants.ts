@@ -126,6 +126,7 @@ export const dinoGrantOutcomes = [
   'inventory-full',
   'not-ready',
   'plugin-unavailable',
+  'gender-plugin-outdated',
   'level-limit',
   'species-unavailable',
   'stats-rejected',
@@ -143,6 +144,7 @@ export const dinoGrantOutcomeLabels: Record<DinoGrantOutcome, string> = {
   'inventory-full': '等待玩家腾出背包空间',
   'not-ready': '等待玩家载入游戏角色',
   'plugin-unavailable': '等待目标地图加载恐龙发放插件',
+  'gender-plugin-outdated': '请更新恐龙与物资发放插件至 v9 或更高版本并重启地图',
   'level-limit': '生成等级超过目标地图的驯养等级上限',
   'species-unavailable': '此地图无法生成所选恐龙',
   'stats-rejected': '游戏校验恐龙属性失败',
@@ -181,6 +183,7 @@ export interface DinoGrant extends DinoGrantView {
   kind?: 'dino';
   scopeId: string;
   stats: DinoStats;
+  female?: boolean;
   stryderRigs?: StryderRigs;
   actorId: string;
   hostId: string | null;

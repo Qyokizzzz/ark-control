@@ -29,7 +29,7 @@ const receiptsSchema = z.record(z.uuid(), playerGrantReceiptSchema);
 async function waitForFile(path: string, leaseId: string, timeoutMs: number) {
   const started = performance.now();
   for (let ms = 15; ; ms = Math.min(ms * 2, 250)) {
-    const value = await readJson<{ leaseId?: string } | null>(path, null);
+    const value = await readJson<{ leaseId?: string; supportsGender?: boolean } | null>(path, null);
     if (value) return value.leaseId === leaseId ? value : null;
     if (performance.now() - started >= timeoutMs) return null;
     await delay(ms);
@@ -81,6 +81,7 @@ function nativeRequest(job: PlayerGrantTicket) {
         (stat !== 'speed' || (job.kind === 'dino' && job.stats.speed > 0)),
     ),
     stryderRigs: job.kind === 'dino' ? job.stryderRigs : undefined,
+    female: job.kind === 'dino' ? job.female : undefined,
     expectedMode: job.kind === 'dino' ? job.mode : undefined,
     expectedLevel: job.kind === 'dino' ? job.level : undefined,
     points: job.kind === 'dino' ? dinoStatKeys.map((stat) => job.stats[stat]) : undefined,
@@ -129,6 +130,9 @@ export class DinoGrantRuntime {
         ? DINO_GRANT_RULES_READY
         : PLAYER_GRANTS_READY;
     const staged = await supportsBackgroundIO(this.root, job.instanceId, DINO_GRANT_PLUGIN);
+    const genderRequested = job.kind === 'dino' && job.female !== undefined;
+    const outdated = { leaseId, outcome: 'gender-plugin-outdated' } as const;
+    if (genderRequested && !staged) return outdated;
     if (!staged) {
       const ready = await this.requestRcon(
         job,
@@ -158,9 +162,12 @@ export class DinoGrantRuntime {
           (text) =>
             text.trim() === ack || text.trim() === 'ARK_CONTROL_GRANT_IO_V1 busy ' + leaseId,
         ).catch(() => '');
-        if (answer.trim() !== ack || !(await waitForFile(marker, leaseId, 5000)))
-          return unavailable;
+        if (answer.trim() !== ack) return unavailable;
+        const ready = await waitForFile(marker, leaseId, 5000);
+        if (!ready) return unavailable;
         prepared = true;
+        // v8 accepts the same prepare command but silently ignores the gender field.
+        if (genderRequested && ready.supportsGender !== true) return outdated;
       }
       const { started } = await this.client.request<{ started: boolean }>(
         '/dino-grants/' + job.id + '/start',

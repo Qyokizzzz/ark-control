@@ -14,6 +14,7 @@ import { aseMaterialCatalog } from './material-catalog';
 export const PLAYER_GRANTS_FEATURE = 'player-grants-v2';
 export const TITAN_SOUL_GRANTS_FEATURE = 'titan-soul-grants-v1';
 export const DINO_MAP_RULES_FEATURE = 'dino-map-rules-v1';
+export const DINO_GENDER_FEATURE = 'dino-gender-v1';
 export const PLAYER_GRANTS_READY = 'ARK_CONTROL_PLAYER_GRANTS_V2';
 export const PLAYER_INVENTORY_SLOTS = 299;
 export const GAME_ITEM_QUANTITY_MAX = 2147483647;
@@ -50,6 +51,7 @@ export const playerDinoGrantInputSchema = target
   .extend({
     speciesId,
     stats: dinoStatsSchema,
+    female: z.boolean().optional(),
     stryderRigs: stryderRigsSchema.optional(),
     inspectionId: z.uuid(),
   })
@@ -142,7 +144,15 @@ export type PlayerGrantOutcome = PlayerGrantReceipt['outcome'];
 
 type Job = Omit<
   DinoGrant,
-  'speciesId' | 'level' | 'stats' | 'stryderRigs' | 'mode' | 'levelCap' | 'outcome' | 'kind'
+  | 'speciesId'
+  | 'level'
+  | 'stats'
+  | 'female'
+  | 'stryderRigs'
+  | 'mode'
+  | 'levelCap'
+  | 'outcome'
+  | 'kind'
 >;
 export interface MaterialGrant extends Job {
   kind: 'materials';
@@ -195,6 +205,7 @@ export const playerGrantTicketSchema = z.discriminatedUnion('kind', [
     kind: z.literal('dino'),
     speciesId,
     stats: dinoStatsSchema,
+    female: z.boolean().optional(),
     stryderRigs: stryderRigsSchema.optional(),
     mode: dinoGrantModeSchema.optional(),
     level: z.number().int().positive().optional(),

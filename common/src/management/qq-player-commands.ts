@@ -183,6 +183,7 @@ const dinoPrize = z.object({
   kind: z.literal('dino'),
   speciesId: z.string().min(1).max(180),
   stats: dinoStatsSchema.transform((stats) => ({ ...stats, speed: 0 })),
+  female: z.boolean().optional(),
   stryderRigs: stryderRigsSchema.optional(),
   weight,
 });

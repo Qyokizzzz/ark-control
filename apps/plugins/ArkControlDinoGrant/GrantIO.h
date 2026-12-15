@@ -75,7 +75,7 @@ class GrantIO {
         // Publish the ready flag before the marker becomes visible to the agent.
         // Do not access request or id after handing them off to the game thread.
         const auto marker = folder / (id + ".prepared.json");
-        const Json ready{{"leaseId", id}};
+        const Json ready{{"leaseId", id}, {"supportsGender", true}};
         stage.store(Stage::ready, std::memory_order_release);
         try { Write(marker, ready); } catch (...) {}
         return true;

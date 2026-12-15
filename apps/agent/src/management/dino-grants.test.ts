@@ -26,6 +26,9 @@ it
     'partial materials',
     'background materials',
     'cancelled background materials',
+    'male pod',
+    'female pod',
+    'outdated pod',
     'Titan soul trap',
     'map rules',
     'Stryder soul trap with selected rigs',
@@ -44,10 +47,15 @@ it
     rconPassword: 'fixture',
   };
   const isStryder = operation.includes('Stryder');
-  const staged = operation.includes('background materials');
+  const pod = operation.endsWith(' pod');
+  const staged = operation.includes('background materials') || pod;
   const cancelled = operation === 'cancelled background materials';
   const folder = inside(root, 'instances', instanceId, 'ShooterGame', 'Saved', 'ArkControlGrants');
-  const speciesId = isStryder ? STRYDER_SPECIES_ID : 'forestkaiju_character_bp';
+  const speciesId = pod
+    ? 'rex_character_bp'
+    : isStryder
+      ? STRYDER_SPECIES_ID
+      : 'forestkaiju_character_bp';
   const ticket: PlayerGrantTicket = (() => {
     switch (operation) {
       case 'map rules':
@@ -56,12 +64,16 @@ it
       case 'legacy Stryder spawn':
       case 'outdated Stryder plugin':
       case 'Titan soul trap':
+      case 'male pod':
+      case 'female pod':
+      case 'outdated pod':
         return {
           ...delivery,
           kind: 'dino',
           speciesId,
-          mode: operation === 'legacy Stryder spawn' ? 'spawn' : 'soul',
-          level: isStryder ? 225 : 2250,
+          female: pod ? operation === 'female pod' : undefined,
+          mode: pod ? 'pod' : operation === 'legacy Stryder spawn' ? 'spawn' : 'soul',
+          level: pod ? 1 : isStryder ? 225 : 2250,
           stryderRigs: isStryder ? { head: 3, body: 2 } : undefined,
           stats: {
             health: isStryder ? 224 : 0,
@@ -91,6 +103,8 @@ it
   const receipt: PlayerGrantReceipt = (() => {
     switch (ticket.kind) {
       case 'dino':
+        if (operation === 'outdated pod')
+          return { leaseId: ticket.leaseId, outcome: 'gender-plugin-outdated' };
         return operation === 'outdated Stryder plugin'
           ? { leaseId: ticket.leaseId, outcome: 'plugin-unavailable' }
           : { leaseId: ticket.leaseId, outcome: 'delivered', mode: ticket.mode };
@@ -165,14 +179,15 @@ it
           'ArkControlGrants',
           ticket.leaseId + '.prepared.json',
         ),
-        { leaseId: ticket.leaseId },
+        {
+          leaseId: ticket.leaseId,
+          supportsGender: pod && operation !== 'outdated pod' ? true : undefined,
+        },
       );
       return ack;
     }
     expect(started).toBe(true);
-    expect(command).toBe(
-      DINO_GRANT_RCON + (operation === 'background materials' ? ' commit ' : ' ') + ticket.leaseId,
-    );
+    expect(command).toBe(DINO_GRANT_RCON + (staged ? ' commit ' : ' ') + ticket.leaseId);
     expect(accepts('Server received, But no response!!')).toBe(false);
     expect(accepts(PLAYER_GRANTS_READY + ' ' + randomUUID())).toBe(false);
     const dir = inside(root, 'instances', instanceId, 'ShooterGame', 'Saved', 'ArkControlGrants');
@@ -191,7 +206,9 @@ it
         expectedLevel: ticket.level,
         expectedMode: ticket.mode,
       });
-      if (isStryder) {
+      if (pod) {
+        expect(request).toHaveProperty('female', operation === 'female pod');
+      } else if (isStryder) {
         expect(request).toMatchObject({ mode: ticket.mode, stryderRigs: { head: 3, body: 2 } });
         expect(request).not.toHaveProperty('stats', expect.arrayContaining(['speed']));
       } else {
@@ -204,7 +221,7 @@ it
       });
     }
     deliveries++;
-    if (operation === 'background materials') {
+    if (staged) {
       expect(accepts('ARK_CONTROL_GRANT_IO_V1 submitted ' + ticket.leaseId)).toBe(true);
       setTimeout(() => void atomicJson(inside(dir, ticket.leaseId + '.receipt.json'), receipt), 35);
       throw new Error('Lost RCON response');
@@ -218,7 +235,7 @@ it
   try {
     if (staged) {
       const dir = pluginDirectory(root, instanceId, 'ArkControlDinoGrant');
-      await atomicJson(inside(dir, 'PluginInfo.json'), { Version: 8 });
+      await atomicJson(inside(dir, 'PluginInfo.json'), { Version: pod ? 9 : 8 });
     }
     if (cancelled) {
       await new DinoGrantRuntime(root, client, new Set(), send).cycle([map]);
@@ -232,7 +249,7 @@ it
       'connection dropped after delivery',
     );
     await new DinoGrantRuntime(root, client, new Set(), send).cycle([map]);
-    const expectedDeliveries = operation === 'outdated Stryder plugin' ? 0 : 1;
+    const expectedDeliveries = operation.startsWith('outdated') ? 0 : 1;
     expect(deliveries).toBe(expectedDeliveries);
     expect(started).toBe(Boolean(expectedDeliveries));
     expect(receipts).toEqual([receipt, receipt]);
