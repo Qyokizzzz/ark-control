@@ -1,0 +1,42 @@
+# ArkShop 平台版（ASE Windows x64）
+
+基于 MIT 许可的 ASE ArkShop，保留 ArkShop.dll、ArkShopUI 接口和 General、ShopItems、SellItems、Kits、Messages 结构。许可证见 LICENSE.TXT。
+
+## 部署
+
+1. 备份后台数据库和游戏插件配置。停止互通组全部地图，更新 ark-control API、前端及主机助手。API 启动时需要在自己的 MySQL 库中建表的权限。
+2. 在商店管理选择互通组，切换为「ArkShop · 平台账本」。原版和独立商店仍为可选模式。各模式的余额和礼包次数独立。新玩家从零开始，旧 resources 中的玩家资料不导入，也不会被本次初始化删除。
+3. 保留 ASE ArkApi、Permissions。使用图形界面时保留 ArkShopUI 和它的客户端模组。停服后备份并替换原版 ArkShop，上传安装包时选择 Ark Shop 类型，给组内每张地图安装平台版。勿与 ArkControlShop 或原版 ArkShop 同时运行。安装后确认 ArkShop/PluginInfo.json 含 ArkControlPlatform=1。
+4. 导入配置、保存并发布到组内所有地图。安装包自带两个示例商品，服务器以已读取或已发布的地图配置核对交易价格。建议首次只在测试地图验证。别把数据库口令填入插件。
+5. 启动地图，重新登录。给测试玩家加金币并检查游戏、后台和 QQ 三处余额，购买后观察「用户管理 → 任务与流水」。停服后再调整一次，重新登录核对余额。
+
+## 商品
+
+- 恐龙商品可填 `"RandomBaseStatPoints": 69`。随机抽取物种可用的生命、耐力、氧气、食物、负重、近战之一，指定该项野生点数，余下点数在其他可用属性间分配。总点数等于等级减一。每项上限 254，不分配移速。无法满足时取消本次发货。
+- 物品商品可填 `"ImprintPotion": true`，示例见 Configs/config.json。一次买一瓶，使用带独立标记的药酒物品，不与普通药酒叠放。放入已驯服生物背包使用，不要求幼年，不改变留痕归属。挂接失败时禁止交付此药。正式开服前测试幼龙、成年龙、正常药酒、存档重启后的标记和跨服携带。
+- 未提供按玩家购买永久上传物品的功能，未更改地图全局过期时间。
+
+## 数据与故障处理
+
+- arkshop_players 使用 workspace_id、scope_id、SteamId 联合主键。scope_id 采用 cluster:组名 或 instance:地图ID。Points 为可用余额，Reserved 为购买预扣，TotalSpent 为已完成消费，Kits 保存次数，version 防止旧余额推送覆盖新余额。profile 存放其他玩家信息。
+- 交易由 API 结算。游戏进程通过 ShooterGame/Saved/ArkShopPlatform 文件队列与助手交换请求、结果和回执。游戏内购买需助手和 API 在线。后台与 QQ 的平台金币结算不要求地图启动。在线玩家通过订单响应或 ArkShop.PlatformBalance 同步，上线和传服时载入快照。仅可信游戏主机可接入。
+- 购买在发货前预扣，失败回执撤销预扣，出售在成功回执后入账。超过两分钟无回执或交付不确定时，由有金币写权限的管理员在「用户管理 → 任务与流水」对照玩家背包和游戏日志人工确认。结算操作不会重新发货。处理前不要清理队列文件。
+- 直接同步写入的旧接口 SpendPoints、SetPoints、ChangeKitAmount 不支持。依赖这些接口的其他插件（如收费自杀）需单独适配。VIP 权限仍由 Permissions 管理。平台版未验证所有第三方 UI 和模组。
+
+## 构建与验证
+
+从仓库根目录使用 x64 MSVC、CMake 和对应的 ASE SDK。PERMISSIONS_SDK 指向同时包含 ArkPermissions.h 与 Permissions.lib 的目录。
+
+```powershell
+cmake -S apps/plugins/ArkShop -B build/arkshop -A x64 -DARKAPI_SDK=C:/sdk/ARK-Server-API -DPERMISSIONS_SDK=C:/sdk/Permissions/Public -DBUILD_TESTING=ON
+cmake --build build/arkshop --config Release
+ctest --test-dir build/arkshop -C Release --output-on-failure
+cmake --install build/arkshop --prefix build/arkshop/package --config Release
+Compress-Archive -LiteralPath build/arkshop/package/ArkShop -DestinationPath build/arkshop/ArkShop.zip -Force
+```
+
+运行平台集成测试时将 ARKSHOP_TEST_PORT 和 ARKSHOP_TEST_PASSWORD 设为本机临时 MySQL 实例的端口和 root 密码。测试只在新生成的随机库中执行，结束后删除测试库。未设置端口时跳过 MySQL 用例。
+
+```powershell
+pnpm exec vitest run --configLoader runner platform-shop.test.ts
+```

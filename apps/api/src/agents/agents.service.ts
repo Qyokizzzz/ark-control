@@ -16,6 +16,7 @@ import {
   playerLinkSettingsSchema,
   effectiveGameConfig,
   independentShopFeature,
+  platformShopFeature,
   pluginPlanSchema,
   pluginUninstallPlanSchema,
   pluginReportSchema,
@@ -82,7 +83,7 @@ export class AgentsService {
       const credential = await this.db.get('instance-credentials', instance.id, connection);
       const shopMode = (await this.db.get('shop-modes', scopeId, connection))?.mode;
       let arkShopGroup: AgentInstance['arkShopGroup'];
-      if (instance.clusterId && shopMode !== 'independent') {
+      if (instance.clusterId && (shopMode ?? defaultShopMode) === 'arkshop') {
         const binding = bindings.get(scopeId);
         const mysql = mysqlConnections.get(scopeId);
         let sharedMysql;
@@ -365,18 +366,20 @@ export class AgentsService {
           instance = undefined;
         }
         if (
-          instance?.shopMode === 'independent' &&
+          (instance?.shopMode === 'independent' || instance?.shopMode === 'platform') &&
           (['start', 'restart'].includes(candidate.kind) ||
             candidate.payload.maintenance === true) &&
-          !features.includes(independentShopFeature)
+          !features.includes(
+            instance.shopMode === 'platform' ? platformShopFeature : independentShopFeature,
+          )
         ) {
           await this.db.put(
             'commands',
             {
               ...candidate,
               status: 'failed',
-              error: '请更新并重启主机助手，以使用独立商店。',
-              progress: '旧版主机助手无法启动使用独立商店的地图。',
+              error: '请更新并重启主机助手，以使用当前商店模式。',
+              progress: '旧版主机助手不支持当前商店模式。',
               completedAt: nowIso(),
               leaseUntil: null,
             },

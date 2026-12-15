@@ -23,6 +23,7 @@ import {
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   independentShopFeature,
+  platformShopFeature,
 } from '@ark-control/common';
 import type { AgentConfig } from '@/config';
 import { createReadStream } from 'node:fs';
@@ -85,6 +86,7 @@ export class AgentClient {
           MAP_PERFORMANCE_FEATURE,
           PERFORMANCE_DETAIL_FEATURE,
           independentShopFeature,
+          platformShopFeature,
           SERVER_PLUGINS_FEATURE,
           ARKSHOP_UI_PLUGIN_FEATURE,
           ARKSHOP_WALLET_FEATURE,

@@ -333,7 +333,9 @@ export class ManagementRuntime {
         result.reloaded = true;
       } else result.reloaded = false;
     } else if (task.kind === 'sync') {
-      const reads = await Promise.allSettled([recordBalance(), recordGroups()]);
+      const reads = await Promise.allSettled(
+        task.payload.platform ? [recordGroups()] : [recordBalance(), recordGroups()],
+      );
       const errors = reads.flatMap((read) =>
         read.status === 'rejected'
           ? [String(read.reason instanceof Error ? read.reason.message : read.reason)]
@@ -530,6 +532,21 @@ export class ManagementRuntime {
       result.textQueued = true;
     }
     if (!task.payload.refresh) return;
+    if (task.payload.platform) {
+      const { balance, version } = task.payload;
+      if (!Number.isSafeInteger(balance) || !Number.isSafeInteger(version))
+        throw new Rejected('平台余额通知无效。');
+      const reply = await this.send(
+        task.instance,
+        'ArkShop.PlatformBalance ' + task.steamId + ' ' + balance + ' ' + version,
+        2500,
+      )
+        .then(pluginReply)
+        .catch(() => '');
+      if (reply === 'ARKSHOP_PLATFORM_OK') return;
+      result.retry = true;
+      throw new Rejected('等待平台版 ArkShop 确认余额。');
+    }
     const { wallet, signature } = await walletForMap(
       this.config.root,
       this.config.hostId,
@@ -643,7 +660,7 @@ export class ManagementRuntime {
     const maps = new Map(instances.map((instance) => [instance.id, instance]));
     const candidates = samples.flatMap((sample) => {
       const instance = maps.get(sample.instanceId);
-      if (!instance || instance.shopMode === 'independent') return [];
+      if (!instance || (instance.shopMode ?? 'arkshop') !== 'arkshop') return [];
       if (
         instance.pid &&
         instance.plugins?.pid === instance.pid &&
@@ -724,6 +741,7 @@ export class ManagementRuntime {
     if (!Object.keys(this.cursors).length)
       Object.assign(this.cursors, await readJson(statePath, {}));
     for (const instance of instances) {
+      if (instance.shopMode === 'platform') continue;
       const paths = (await filesBelow(pluginDirectory(this.config.root, instance.id, 'ArkShop')))
         .filter((path) => /\.log$/i.test(path) && /shop|log/i.test(path))
         .slice(-30);

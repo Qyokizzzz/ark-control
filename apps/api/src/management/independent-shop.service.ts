@@ -91,20 +91,24 @@ export class IndependentShopService {
         )
       )
         throw new BusinessError('SHOP_TASKS_ACTIVE', '此互通组还有商店或金币任务正在执行。', 409);
-      if (mode === 'independent') {
+      if (mode === 'independent' || mode === 'platform') {
         const hosts = await Promise.all(
           [...new Set(maps.map(({ hostId }) => hostId))].map((id) =>
             this.db.get('hosts', id, connection),
           ),
         );
         if (hosts.some((host) => host?.platform !== 'windows'))
-          throw new BusinessError('SHOP_WINDOWS_REQUIRED', '独立商店需要 Windows ASE 游戏主机。');
+          throw new BusinessError('SHOP_WINDOWS_REQUIRED', '此商店需要 Windows ASE 游戏主机。');
       }
       await this.db.put('shop-modes', { id: scopeId, mode }, connection);
       await this.control.audit(
         '切换商店模式',
         scopeId,
-        mode === 'independent' ? '独立商店' : 'ArkShop',
+        mode === 'platform'
+          ? 'ArkShop · 平台账本'
+          : mode === 'independent'
+            ? '独立商店'
+            : 'ArkShop',
         connection,
       );
       return { mode };

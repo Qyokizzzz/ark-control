@@ -2,6 +2,8 @@ import { Body, Controller, Get, Inject, Param, Post, Query, Req, UseGuards } fro
 import { z } from 'zod';
 import {
   arkShopUiKeySchema,
+  platformRequestSchema,
+  platformReceiptSchema,
   chatShopReceiptSchema,
   chatShopRequestSchema,
   independentCatalogSchema,
@@ -60,6 +62,10 @@ export class ManagementController {
     @Inject(BranchUpdatesService) private readonly branches: BranchUpdatesService,
     @Inject(IndependentShopService) private readonly independent: IndependentShopService,
   ) {}
+  @Post('platform/:id/review') reviewPlatformOrder(@Param('id') id: string, @Body() body: unknown) {
+    const input = parse(z.object({ scopeId, outcome: z.enum(['delivered', 'failed']) }), body);
+    return this.management.reviewPlatformOrder(parse(z.uuid(), id), input.scopeId, input.outcome);
+  }
   @Get('ledger') ledger(@Query() query: unknown) {
     const input = parse(
       z.object({
@@ -205,6 +211,28 @@ export class AgentManagementController {
   @Get('poll') poll(@Req() request: AgentRequest) {
     const features = String(request.headers['x-ark-agent-features'] ?? '').split(',');
     return this.management.poll(request.agentHostId, features);
+  }
+  @Post('platform/:instanceId/request') platformRequest(
+    @Req() request: AgentRequest,
+    @Param('instanceId') id: string,
+    @Body() body: unknown,
+  ) {
+    return this.management.platformMessage(
+      request.agentHostId,
+      parse(z.uuid(), id),
+      parse(platformRequestSchema, body),
+    );
+  }
+  @Post('platform/:instanceId/receipt') platformReceipt(
+    @Req() request: AgentRequest,
+    @Param('instanceId') id: string,
+    @Body() body: unknown,
+  ) {
+    return this.management.platformMessage(
+      request.agentHostId,
+      parse(z.uuid(), id),
+      parse(platformReceiptSchema, body),
+    );
   }
   @Post('shop/:instanceId/request') shopRequest(
     @Req() request: AgentRequest,

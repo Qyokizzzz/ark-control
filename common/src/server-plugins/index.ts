@@ -145,7 +145,7 @@ export function unsupportedPlugin(ids: readonly PluginKey[], features: readonly 
 }
 
 export const shopPluginIds = (mode: ShopMode): ServerPluginId[] =>
-  mode === 'arkshop' ? ['arkapi', 'permissions', 'arkshop'] : ['arkapi', 'ark-control-shop'];
+  mode !== 'independent' ? ['arkapi', 'permissions', 'arkshop'] : ['arkapi', 'ark-control-shop'];
 
 export function requiredPlugins(selection: readonly ServerPluginId[]) {
   const ids = new Set(selection);

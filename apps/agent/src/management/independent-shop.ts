@@ -1,6 +1,11 @@
 import { lstat, readFile, readdir, realpath, unlink } from 'node:fs/promises';
 import { relative } from 'node:path';
-import { chatShopReceiptSchema, chatShopRequestSchema } from '@ark-control/common';
+import {
+  platformReceiptSchema,
+  platformRequestSchema,
+  chatShopReceiptSchema,
+  chatShopRequestSchema,
+} from '@ark-control/common';
 import type { AgentInstance, ChatShopReply } from '@ark-control/common';
 import { AgentRequestError } from '@/client';
 import type { AgentClient } from '@/client';
@@ -36,7 +41,27 @@ async function readRecord(path: string, size: number) {
 }
 
 export async function checkIndependentShop(root: string, instance: AgentInstance) {
-  if (instance.shopMode !== 'independent') return;
+  if (instance.shopMode !== 'independent') {
+    const folder = pluginDirectory(root, instance.id, 'ArkShop');
+    const manifest = inside(folder, 'PluginInfo.json');
+    const info = await fileInfo(manifest);
+    const metadata = info?.isFile() ? await readRecord(manifest, info.size) : null;
+    const platform =
+      metadata !== null &&
+      typeof metadata === 'object' &&
+      'ArkControlPlatform' in metadata &&
+      metadata.ArkControlPlatform === 1;
+    if (
+      instance.shopMode === 'platform' &&
+      (!platform || !(await fileInfo(inside(folder, 'ArkShop.dll')))?.isFile())
+    )
+      throw new Error(
+        '平台账本需要平台版 ArkShop.dll 和配套 PluginInfo.json，请在服务端插件中安装。',
+      );
+    if (platform && instance.shopMode !== 'platform')
+      throw new Error('已安装平台版 ArkShop，请切换至平台账本模式后再启动。');
+    return;
+  }
   if (process.platform !== 'win32') throw new Error('独立商店需要 Windows ASE 游戏主机。');
   const stock = inside(pluginDirectory(root, instance.id, 'ArkShop'), 'ArkShop.dll');
   if ((await fileInfo(stock)) || (await fileInfo(`${stock}.ArkApi`)))
@@ -73,7 +98,7 @@ export class IndependentShopBridge {
     private readonly client: Pick<AgentClient, 'request'>,
   ) {}
 
-  async cycle(instances: Pick<AgentInstance, 'id'>[]) {
+  async cycle(instances: Pick<AgentInstance, 'id' | 'shopMode'>[]) {
     if (this.busy) return;
     this.busy = true;
     try {
@@ -81,7 +106,9 @@ export class IndependentShopBridge {
       // Each map owns its files. A blocked map does not delay the other maps indefinitely.
       for (let offset = 0; offset < instances.length; offset += 4) {
         const results = await Promise.allSettled(
-          instances.slice(offset, offset + 4).map((instance) => this.sync(instance.id)),
+          instances
+            .slice(offset, offset + 4)
+            .map((instance) => this.sync(instance.id, instance.shopMode === 'platform')),
         );
         for (const result of results)
           if (result.status === 'rejected') {
@@ -92,21 +119,21 @@ export class IndependentShopBridge {
           }
       }
       const message = [...errors].join('\n');
-      if (message && this.lastError !== message) console.error('独立商店', message);
+      if (message && this.lastError !== message) console.error('商店队列', message);
       this.lastError = message;
     } finally {
       this.busy = false;
     }
   }
 
-  private async sync(instanceId: string) {
+  private async sync(instanceId: string, platform: boolean) {
     const directory = inside(
       this.root,
       'instances',
       instanceId,
       'ShooterGame',
       'Saved',
-      'ArkControlShop',
+      platform ? 'ArkShopPlatform' : 'ArkControlShop',
     );
     if (
       !(await fileInfo(directory))?.isDirectory() ||
@@ -116,12 +143,14 @@ export class IndependentShopBridge {
     const files = (await readdir(directory, { withFileTypes: true })).filter(
       (file) => file.isFile() && filename.test(file.name),
     );
-    const endpoint = `/management/shop/${instanceId}`;
+    const endpoint = `/management/${platform ? 'platform' : 'shop'}/${instanceId}`;
     for (const file of files.filter(({ name }) => name.endsWith('.receipt.json')).slice(0, 30)) {
       const path = inside(directory, file.name);
       const info = await fileInfo(path);
       if (!info?.isFile()) continue;
-      const receipt = chatShopReceiptSchema.safeParse(await readRecord(path, info.size));
+      const receipt = (platform ? platformReceiptSchema : chatShopReceiptSchema).safeParse(
+        await readRecord(path, info.size),
+      );
       if (receipt.success && file.name === `${receipt.data.id}.receipt.json`) {
         await this.client.request(`${endpoint}/receipt`, receipt.data).catch((error: unknown) => {
           if (error instanceof AgentRequestError && error.code === 'SHOP_ORDER_NOT_FOUND') return;
@@ -134,9 +163,21 @@ export class IndependentShopBridge {
       const path = inside(directory, file.name);
       const info = await fileInfo(path);
       if (!info?.isFile()) continue;
-      const request = chatShopRequestSchema.safeParse(await readRecord(path, info.size));
+      const request = (platform ? platformRequestSchema : chatShopRequestSchema).safeParse(
+        await readRecord(path, info.size),
+      );
       if (request.success && file.name === `${request.data.id}.request.json`) {
-        const reply = await this.client.request<ChatShopReply>(`${endpoint}/request`, request.data);
+        const reply = await this.client
+          .request<ChatShopReply>(`${endpoint}/request`, request.data)
+          .catch((error: unknown) => {
+            if (
+              platform &&
+              error instanceof AgentRequestError &&
+              error.code === 'PLATFORM_SHOP_REJECTED'
+            )
+              return { ok: false, message: error.message };
+            throw error;
+          });
         await atomicJson(inside(directory, `${request.data.id}.reply.json`), reply);
       }
       await remove(path);

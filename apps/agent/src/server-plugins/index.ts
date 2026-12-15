@@ -407,7 +407,7 @@ export class PluginRuntime {
       if (selection.includes(QQ_COMMANDS_PLUGIN) && (await combinedPlayerGuard(win64)))
         throw new Error('请先卸载该地图上的旧版玩家防护插件，再安装 QQ 群指令插件。');
       const shop =
-        (instance.shopMode ?? defaultShopMode) === 'arkshop' ? 'arkshop' : 'ark-control-shop';
+        (instance.shopMode ?? defaultShopMode) !== 'independent' ? 'arkshop' : 'ark-control-shop';
       const opposite = dllPath(win64, shop === 'arkshop' ? 'ark-control-shop' : 'arkshop');
       if (
         selection.includes(shop) &&

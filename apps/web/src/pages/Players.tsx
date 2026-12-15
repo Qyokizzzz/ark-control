@@ -58,8 +58,16 @@ const taskLabels: Record<string, string> = {
   'shop-read': '读取插件配置',
   'shop-publish': '发布商店',
   'independent-shop-purchase': '独立商店购买',
+  'platform-buy': '购买商品',
+  'platform-transfer': '转账',
+  'platform-sell': '出售物资',
+  'platform-kit': '领取礼包',
+  'platform-buy-kit': '购买礼包',
+  'platform-reward': '在线奖励',
+  'platform-adjust': '插件调整金币',
 };
 const states: Record<string, string> = {
+  pending: '等待交付',
   queued: '等待执行',
   leased: '已领取',
   executing: '正在执行',
@@ -144,6 +152,10 @@ export default function Players() {
   );
   const [exporting, setExporting] = useState(false);
   const independentShop = data?.shopMode === 'independent';
+  const [review, setReview] = useState<{
+    entry: LedgerEntry;
+    outcome: 'delivered' | 'failed';
+  } | null>(null);
   const latestDinoGrants = new Map(data?.dinoGrants?.map((grant) => [grant.steamId, grant]));
   const latestMaterialGrants = new Map(
     data?.materialGrants?.map((grant) => [grant.steamId, grant]),
@@ -602,7 +614,7 @@ export default function Players() {
                             </Typography>
                           </Typography>
                           <Typography variant="caption" color="text.secondary">
-                            {t(independentShop ? '余额更新' : '余额采样')}{' '}
+                            {t(data.shopMode === 'arkshop' ? '余额采样' : '余额更新')}{' '}
                             {formatDate(player.balanceUpdatedAt)}
                           </Typography>
                         </Box>
@@ -771,9 +783,39 @@ export default function Players() {
             {t(
               independentShop
                 ? '消费流水记录独立商店的扣款和发货结果。发货结果未知时，可在商店管理中核实订单。'
-                : '操作超时会标记为结果未知，核实前不会自动重发。消费流水来自 ArkShop 实际日志，未记录的事件无法凭余额恢复。',
+                : data?.shopMode === 'platform'
+                  ? '等待交付超过 2 分钟或结果未知的订单可以人工核实。先检查游戏背包和日志，确认后不会再次发货。'
+                  : '操作超时会标记为结果未知，核实前不会自动重发。消费流水来自 ArkShop 实际日志，未记录的事件无法凭余额恢复。',
             )}
           </Alert>
+          {data?.platformReview?.map((entry) => (
+            <Alert key={entry.id} severity="warning">
+              <Stack gap={1}>
+                <Typography>
+                  {t('待核实')} · {t(taskLabels[entry.kind] ?? entry.kind)} ·{' '}
+                  {String(entry.detail.product)} × {String(entry.detail.quantity)} ·{' '}
+                  {Math.abs(Number(entry.detail.price))} {t('金币')}
+                </Typography>
+                <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+                  {formatDate(entry.createdAt)} · SteamID {entry.steamId} · {entry.id}
+                </Typography>
+                <Stack direction="row" flexWrap="wrap">
+                  <Button onClick={() => setReview({ entry, outcome: 'delivered' })}>
+                    {t(
+                      entry.kind === 'platform-sell' ? '已收回物资，发放金币' : '已发货，完成结算',
+                    )}
+                  </Button>
+                  <Button color="error" onClick={() => setReview({ entry, outcome: 'failed' })}>
+                    {t(
+                      entry.kind === 'platform-sell'
+                        ? '未收回物资，取消出售'
+                        : '未发货，退回金币或次数',
+                    )}
+                  </Button>
+                </Stack>
+              </Stack>
+            </Alert>
+          ))}
           <Surface>
             <Box sx={{ p: 3 }}>
               <Typography variant="h5" sx={{ mb: 2 }}>
@@ -937,6 +979,29 @@ export default function Players() {
           onClose={close}
           onSubmit={save}
           submitLabel="提交"
+        />
+      )}
+      {review && (
+        <ConfirmDialog
+          title={review.outcome === 'delivered' ? '确认交付并结算' : '确认取消订单'}
+          destructive
+          message={
+            t('请核对游戏日志，确认后无法重复处理。') +
+            ' ' +
+            String(review.entry.detail.product) +
+            ' · SteamID ' +
+            review.entry.steamId
+          }
+          onClose={() => setReview(null)}
+          onConfirm={async () => {
+            await request('/management/platform/' + review.entry.id + '/review', 'POST', {
+              scopeId: review.entry.scopeId,
+              outcome: review.outcome,
+            });
+            setReview(null);
+            await load();
+            notify(t('已处理订单。'));
+          }}
         />
       )}
       {unlinking && (

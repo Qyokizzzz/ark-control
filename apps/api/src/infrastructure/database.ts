@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import mysql from 'mysql2/promise';
+import { playerTable, saveProfile, readProfiles } from './arkshop-players';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import type {
   AuditEntry,
@@ -116,6 +117,18 @@ export interface RecordMap {
     zones: import('@ark-control/common').GuardBuildingZone[];
   };
   'managed-players': ManagedPlayer;
+  'platform-requests': {
+    id: string;
+    instanceId: string;
+    steamId: string;
+    scopeId: string;
+    fingerprint: string;
+    reply: Record<string, import('@ark-control/common').Json>;
+    status: 'completed' | 'pending' | 'delivered' | 'failed' | 'uncertain';
+    debit: number;
+    kit?: string;
+    createdAt: string;
+  };
   'player-links': PlayerLink;
   'player-link-settings': PlayerLinkSettings & { id: string };
   'player-command-replies': {
@@ -276,6 +289,7 @@ export class Database implements OnModuleInit, OnModuleDestroy {
       INDEX idx_workspace_updated(workspace_id,kind,updated_at), INDEX idx_public_resource(kind,id)
     ) ENGINE=InnoDB`);
     await ensureResourceSchema(this.pool);
+    await this.pool.execute(playerTable);
     await this.pool.execute(`CREATE TABLE IF NOT EXISTS player_guard_events (
       workspace_id CHAR(36) NOT NULL, id CHAR(36) NOT NULL, scope_id VARCHAR(112) NOT NULL,
       stream VARCHAR(12) NOT NULL, steam_id CHAR(17) NOT NULL, observed_at BIGINT NOT NULL,
@@ -345,6 +359,10 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     limit = 10000,
   ): Promise<RecordMap[K][]> {
     await this.ready;
+    if (kind === 'managed-players')
+      return (await readProfiles(connection ?? this.pool, this.workspaceId, {
+        limit,
+      })) as RecordMap[K][];
     const [rows] = await (connection ?? this.pool).query<RowDataPacket[]>(
       'SELECT body FROM resources WHERE workspace_id=? AND kind=? ORDER BY updated_at DESC LIMIT ?',
       [this.scope(kind), kind, Math.min(limit, 100000)],
@@ -359,6 +377,12 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     connection?: Connection,
   ): Promise<RecordMap[K] | null> {
     await this.ready;
+    if (kind === 'managed-players')
+      return (
+        ((
+          await readProfiles(connection ?? this.pool, this.workspaceId, { id })
+        )[0] as RecordMap[K]) ?? null
+      );
     const [rows] = await (connection ?? this.pool).execute<RowDataPacket[]>(
       'SELECT body FROM resources WHERE workspace_id=? AND kind=? AND id=?',
       [this.scope(kind), kind, id],
@@ -375,6 +399,11 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     connection?: Connection,
   ) {
     await this.ready;
+    if (kind === 'managed-players')
+      return (await readProfiles(connection ?? this.pool, this.workspaceId, {
+        field,
+        value,
+      })) as RecordMap[K][];
     const [rows] = await (connection ?? this.pool).execute<RowDataPacket[]>(
       'SELECT body FROM resources WHERE workspace_id=? AND kind=? AND JSON_UNQUOTE(JSON_EXTRACT(body,?))=?',
       [this.scope(kind), kind, `$.${field}`, value],
@@ -601,6 +630,10 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     connection?: Connection,
   ): Promise<RecordMap[K]> {
     await this.ready;
+    if (kind === 'managed-players') {
+      await saveProfile(connection ?? this.pool, this.workspaceId, item as ManagedPlayer);
+      return item;
+    }
     await (connection ?? this.pool).execute(
       'INSERT INTO resources(workspace_id,kind,id,body) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE body=VALUES(body), revision=revision+1, updated_at=CURRENT_TIMESTAMP(3)',
       [this.scope(kind), kind, item.id, JSON.stringify(item)],
@@ -609,6 +642,13 @@ export class Database implements OnModuleInit, OnModuleDestroy {
   }
   async remove(kind: Kind, id: string, connection?: Connection) {
     await this.ready;
+    if (kind === 'managed-players') {
+      await (connection ?? this.pool).execute(
+        'DELETE FROM arkshop_players WHERE workspace_id=? AND player_id=?',
+        [this.workspaceId, id],
+      );
+      return;
+    }
     await (connection ?? this.pool).execute(
       'DELETE FROM resources WHERE workspace_id=? AND kind=? AND id=?',
       [this.scope(kind), kind, id],

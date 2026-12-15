@@ -105,7 +105,11 @@ export async function requireGameAccess(
     const clusterId = scope.slice('cluster:'.length);
     if (!clusterId) throw new BusinessError('NOT_FOUND', '当前工作空间没有这个互通组。', 404);
     const maps = await db.listBy('instances', 'clusterId', clusterId, connection);
-    if (!maps.length && !(await db.get('arkshop-wallets', scope, connection))?.groupWallet)
+    if (
+      !maps.length &&
+      !(await db.get('arkshop-wallets', scope, connection))?.groupWallet &&
+      (await db.get('shop-modes', scope, connection))?.mode !== 'platform'
+    )
       throw new BusinessError('NOT_FOUND', '当前工作空间没有这个互通组。', 404);
     requireAccess(action, { kind: 'cluster', clusterId });
     return;

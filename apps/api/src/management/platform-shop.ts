@@ -1,0 +1,267 @@
+import { createHash } from 'node:crypto';
+import type { PlatformRequest as Request, PlatformReceipt as Receipt } from '@ark-control/common';
+import {
+  arkShopTimedPoints,
+  emptyPlayer,
+  playerKey,
+  playerScope,
+  maxCoinChange,
+} from '@ark-control/common';
+import type { Json, LedgerEntry } from '@ark-control/common';
+import { BusinessError } from '@/infrastructure';
+import type { Connection, Database } from '@/infrastructure';
+import { account, applyChange, invalid } from './platform-wallet';
+
+const object = (v?: Json): Record<string, Json> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+function quote(config: Record<string, Json>, req: Request) {
+  const { product, kind, quantity } = req;
+  if (!product || ['__proto__', 'prototype', 'constructor'].includes(product))
+    return invalid('商品编号无效。');
+  const section = kind === 'buy' ? 'ShopItems' : kind === 'sell' ? 'SellItems' : 'Kits';
+  const catalog = object(config[section]);
+  if (!Object.hasOwn(catalog, product)) return invalid('请发布当前地图的商店配置。');
+  const item = object(catalog[product]);
+  if (
+    typeof item.Permissions === 'string' &&
+    item.Permissions &&
+    !item.Permissions.split(',').some((group) => req.groups.includes(group.trim()))
+  )
+    return invalid('缺少商品所需权限。');
+  if (
+    (kind === 'kit' || (kind === 'buy' && (item.Type !== 'item' || item.ImprintPotion === true))) &&
+    quantity !== 1
+  )
+    return invalid('此商品只能逐个购买。');
+  const total = kind === 'kit' ? 0 : Number(item.Price) * quantity;
+  if (
+    !Number.isSafeInteger(total) ||
+    total < 0 ||
+    total > maxCoinChange ||
+    req.amount !== total ||
+    (!total && kind !== 'kit')
+  )
+    return invalid('价格不一致或超限，请重新发布商店。');
+  return {
+    total,
+    kit:
+      section === 'Kits'
+        ? {
+            id: product,
+            initial: Number(item.DefaultAmount ?? 0),
+            delta: kind === 'kit' ? -1 : quantity,
+          }
+        : undefined,
+  };
+}
+
+export type PushBalance = (
+  scope: string,
+  steamId: string,
+  balance: number,
+  version: number,
+  connection: Connection,
+) => Promise<void>;
+
+export async function platformMessage(
+  db: Database,
+  hostId: string,
+  mapId: string,
+  req: Request | Receipt,
+  push: PushBalance,
+) {
+  return db.transaction(async (c) => {
+    const map = await db.get('instances', mapId, c);
+    if (!map || map.hostId !== hostId)
+      throw new BusinessError('MAP_NOT_FOUND', '未找到地图。', 404);
+    const scope = playerScope(map);
+    if ((await db.get('shop-modes', scope, c))?.mode !== 'platform')
+      return invalid('请启用 ArkShop 平台账本。');
+    const { id, steamId } = req;
+    const saved = await db.get('platform-requests', id, c);
+    const fingerprint = createHash('sha256').update(JSON.stringify(req)).digest('hex');
+    const key = [c, db.workspaceId, scope, steamId] as const;
+    const at = new Date().toISOString();
+    if (
+      saved &&
+      (saved.instanceId !== mapId || saved.scopeId !== scope || saved.steamId !== steamId)
+    )
+      return invalid('交易归属不匹配。');
+    if ('outcome' in req) {
+      if (!saved) return { ok: false, message: '未找到已受理订单。' };
+      return finishPlatformOrder(db, c, req, push);
+    }
+    if (saved) {
+      if (saved.fingerprint !== fingerprint) return invalid('交易编号已使用。');
+      return saved.status === 'completed' || saved.status === 'pending'
+        ? saved.reply
+        : { ok: false, message: '该订单已经处理。' };
+    }
+    if (
+      map.status !== 'running' ||
+      req.expiresAt < Date.now() ||
+      req.expiresAt > Date.now() + 90000
+    )
+      return invalid('请求已过期或地图尚未就绪。');
+    const pid = playerKey(scope, steamId);
+    const player = await db.get('managed-players', pid, c);
+    if (req.kind === 'login') {
+      await db.put(
+        'managed-players',
+        {
+          ...(player ?? emptyPlayer(scope, steamId, steamId)),
+          permissionGroups: req.groups,
+          lastMapId: mapId,
+          lastSeenAt: at,
+        },
+        c,
+      );
+      const row = await account(...key);
+      return { ok: true, balance: row.points, version: row.version, kits: row.kits };
+    }
+    if (!player) return invalid('正在同步玩家，请稍后重试。');
+    const link = await db.get('economy-links', mapId, c);
+    let debit = 0;
+    const kind = req.kind;
+    const pending = ['buy', 'sell', 'kit'].includes(kind);
+    let result;
+    if (kind === 'reward') {
+      const config = link?.config ?? {};
+      const reward = object(object(config.General).TimedPointsReward);
+      if (
+        !reward.Enabled ||
+        !reward.Groups ||
+        !Number.isFinite(Number(reward.Interval)) ||
+        Number(reward.Interval) <= 0
+      )
+        return invalid('未开启在线奖励。');
+      const amount = arkShopTimedPoints(config, req.groups);
+      if (amount <= 0) return invalid('此权限组未设置在线奖励。');
+      const stamp = createHash('sha256')
+        .update('platform-reward:' + pid)
+        .digest('hex');
+      const last = await db.get('player-reward-claims', stamp, c);
+      if (last && Date.parse(last.at) + Number(reward.Interval) * 60000 > Date.now() + 1000)
+        return invalid('在线奖励尚未到期。');
+      result = await applyChange(...key, { kind: 'adjust', amount });
+      await db.put(
+        'player-reward-claims',
+        { id: stamp, scopeId: scope, steamId, amount, at, taskId: null },
+        c,
+      );
+    } else if (kind === 'adjust') {
+      result = await applyChange(...key, { kind: 'adjust', amount: req.amount });
+    } else if (kind === 'transfer') {
+      if (!req.target || req.amount <= 0) return invalid('转账参数错误。');
+      result = await applyChange(...key, {
+        kind: 'transfer',
+        amount: req.amount,
+        target: req.target,
+        targetName: req.target,
+      });
+      await push(scope, req.target, result.targetBalance!, result.targetVersion!, c);
+    } else {
+      const { total, kit } = quote(link?.config ?? {}, req);
+      debit = kind === 'sell' ? -total : total;
+      result = await applyChange(...key, debit > 0 ? { kind: 'adjust', amount: -total } : null, {
+        kit,
+        reserve: kind === 'buy' ? total : 0,
+        spent: kind === 'buy-kit' ? total : 0,
+      });
+    }
+    const { kits, ...detail } = result;
+    const reply = { ok: true, ...detail, kits };
+    const entry: LedgerEntry = {
+      id,
+      scopeId: scope,
+      instanceId: mapId,
+      steamId,
+      kind: 'platform-' + kind,
+      operationId: id,
+      source: 'game',
+      createdAt: at,
+      status: pending ? 'pending' : 'succeeded',
+      detail: {
+        ...detail,
+        product: req.product ?? null,
+        target: req.target ?? null,
+        quantity: req.quantity,
+        price: debit,
+      },
+    };
+    await db.put('ledger', entry, c);
+    await db.put(
+      'platform-requests',
+      {
+        id,
+        scopeId: scope,
+        instanceId: mapId,
+        steamId,
+        reply,
+        status: pending ? 'pending' : 'completed',
+        createdAt: at,
+        fingerprint,
+        debit,
+        kit: kind === 'kit' ? req.product : undefined,
+      },
+      c,
+    );
+    return reply;
+  });
+}
+
+export async function finishPlatformOrder(
+  db: Database,
+  c: Connection,
+  req: Receipt,
+  push: PushBalance,
+  actorId?: string,
+) {
+  const { id, steamId } = req;
+  const saved = await db.get('platform-requests', id, c);
+  if (!saved || saved.steamId !== steamId) return invalid('未找到对应订单。');
+  const scope = saved.scopeId;
+  const key = [c, db.workspaceId, scope, steamId] as const;
+  const at = new Date().toISOString();
+
+  if (actorId) {
+    if (
+      saved.status !== 'uncertain' &&
+      (saved.status !== 'pending' || Date.now() - Date.parse(saved.createdAt) < 120000)
+    )
+      return invalid('订单已结算或仍在等待插件回执。');
+    if (req.outcome === 'uncertain') return invalid('请选择处理结果。');
+  } else if (saved.status !== 'pending') return { ok: true, status: saved.status };
+  const ledger = await db.get('ledger', id, c);
+  if (!ledger) return invalid('流水不存在。');
+  const { outcome } = req;
+  if (outcome !== 'uncertain') {
+    const refund = outcome === 'failed';
+    const amount = refund ? Math.max(0, saved.debit) : Math.max(0, -saved.debit);
+    if (saved.debit > 0 || amount || (refund && saved.kit)) {
+      const updated = await applyChange(...key, amount ? { kind: 'adjust', amount } : null, {
+        release: Math.max(0, saved.debit),
+        spent: refund ? 0 : Math.max(0, saved.debit),
+        kit: refund && saved.kit ? { id: saved.kit, initial: 0, delta: 1 } : undefined,
+      });
+      ledger.detail.finalBalance = updated.balance;
+      ledger.detail.finalVersion = updated.version;
+      if (amount || refund) await push(scope, steamId, updated.balance, updated.version, c);
+    }
+  }
+  await db.put('platform-requests', { ...saved, status: outcome }, c);
+  await db.put(
+    'ledger',
+    {
+      ...ledger,
+      status: outcome === 'delivered' ? 'succeeded' : outcome,
+      detail: {
+        ...ledger.detail,
+        ...(actorId ? { reviewedBy: actorId, reviewNote: req.reason } : { reason: req.reason }),
+        finishedAt: at,
+      },
+    },
+    c,
+  );
+  return { ok: true, status: outcome };
+}

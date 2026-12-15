@@ -66,7 +66,7 @@ export default function Shop() {
   }, [load]);
   const handleModeChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const value = event.target.value;
-    if (value === 'arkshop' || value === 'independent') setNext(value);
+    if (value === 'platform' || value === 'arkshop' || value === 'independent') setNext(value);
   }, []);
   const handleCloseMode = useCallback(() => setNext(null), []);
   const handleSwitchMode = useCallback(async () => {
@@ -96,7 +96,8 @@ export default function Shop() {
                   : undefined
               }
             >
-              <MenuItem value="arkshop">ArkShop</MenuItem>
+              <MenuItem value="platform">ArkShop · 平台账本</MenuItem>
+              <MenuItem value="arkshop">ArkShop · 原版</MenuItem>
               <MenuItem value="independent">{t('独立商店')}</MenuItem>
             </TextField>
           )
@@ -135,9 +136,11 @@ export default function Shop() {
               }
             >
               {t(
-                mode === 'arkshop'
-                  ? '发布前，请在目标地图安装 ASE ArkApi、Permissions 和 ArkShop。'
-                  : '使用游戏内商店前，请在目标地图安装 ASE ArkApi 和独立商店插件。',
+                mode === 'platform'
+                  ? '金币存储在管理后台。请为每张地图安装 ASE ArkApi、Permissions 和平台版 ArkShop，发布商品后再开放购买。'
+                  : mode === 'arkshop'
+                    ? '发布前，请在目标地图安装 ASE ArkApi、Permissions 和 ArkShop。'
+                    : '使用游戏内商店前，请在目标地图安装 ASE ArkApi 和独立商店插件。',
               )}
             </Alert>
           )}
@@ -147,7 +150,7 @@ export default function Shop() {
             <IndependentCatalogEditor key={scopeId} scopeId={scopeId} canEdit={canEdit} />
           ) : (
             <>
-              <ArkShopWalletSettings key={scopeId} canEdit={canEdit} />
+              {mode === 'arkshop' && <ArkShopWalletSettings key={scopeId} canEdit={canEdit} />}
               <ArkShopEditor key={scopeId} canEdit={canEdit} />
             </>
           )}
@@ -157,9 +160,11 @@ export default function Shop() {
         <ConfirmDialog
           title="切换商店模式"
           message={
-            next === 'independent'
-              ? '切换后独立商店使用后台的商品、金币和 VIP。请在组内每张地图安装独立商店插件，并将 ArkShop 插件移出 Plugins 目录。'
-              : '切换后玩家使用 ArkShop 的购买指令、商品和金币。请确认组内地图已配置 ArkShop。'
+            next === 'platform'
+              ? '本组将使用平台玩家表，首次启用余额为零。请替换原版 ArkShop 插件并发布商店配置。'
+              : next === 'independent'
+                ? '切换后独立商店使用后台的商品、金币和 VIP。请在组内每张地图安装独立商店插件，并将 ArkShop 插件移出 Plugins 目录。'
+                : '切换后玩家使用 ArkShop 的购买指令、商品和金币。请确认组内地图已配置 ArkShop。'
           }
           onClose={handleCloseMode}
           onConfirm={handleSwitchMode}
@@ -479,8 +484,14 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
           }
         >
           {workspace?.instances.find((instance) => instance.id === link.id)?.name ?? link.id} ·{' '}
-          {t(link.shopDatabase ? '已读取共享数据库配置' : '未确认共享数据库')} ·{' '}
-          {formatDate(link.checkedAt)}
+          {t(
+            data?.shopMode === 'platform'
+              ? '平台共享玩家表'
+              : link.shopDatabase
+                ? '已读取共享数据库配置'
+                : '未确认共享数据库',
+          )}{' '}
+          · {formatDate(link.checkedAt)}
           {link.shopUi?.key && ` · ${t('商店热键 {{key}}', { key: link.shopUi.key })}`}
         </Alert>
       ))}

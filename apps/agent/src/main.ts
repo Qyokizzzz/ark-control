@@ -29,6 +29,7 @@ import {
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   independentShopFeature,
+  platformShopFeature,
 } from '@ark-control/common';
 import type {
   AgentCommand,
@@ -414,6 +415,7 @@ async function main() {
             STRYDER_SOUL_GRANTS_FEATURE,
             TITAN_SOUL_GRANTS_FEATURE,
             independentShopFeature,
+            platformShopFeature,
             'steam-branches-v1',
           ],
           branchBuilds,

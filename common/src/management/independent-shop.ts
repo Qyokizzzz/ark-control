@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ManagedPlayer } from '@common/types';
 
-export const shopModeSchema = z.enum(['arkshop', 'independent']);
+export const shopModeSchema = z.enum(['platform', 'arkshop', 'independent']);
 export type ShopMode = z.infer<typeof shopModeSchema>;
 export const defaultShopMode: ShopMode = 'arkshop';
 export const independentShopFeature = 'independent-shop-v1';

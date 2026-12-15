@@ -648,6 +648,7 @@ export interface ManagementState {
   bans: PlayerBan[];
   tasks: ManagementTask[];
   ledger: LedgerEntry[];
+  platformReview?: LedgerEntry[];
   shop: ShopDraft | null;
   shopMode: import('@common/management').ShopMode | null;
   independentCatalog: import('@common/management').IndependentCatalog | null;

@@ -480,7 +480,10 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const balance = player.balance === null ? '待同步' : player.balance.toString();
     const result = `VIP ${vip}\n金币余额 ${balance}`;
     const stale = (value: string | null) => !value || now - Date.parse(value) > 120000;
-    if (mode === 'independent' || (!stale(player.vipUpdatedAt) && !stale(player.balanceUpdatedAt)))
+    if (
+      mode === 'independent' ||
+      (!stale(player.vipUpdatedAt) && (mode === 'platform' || !stale(player.balanceUpdatedAt)))
+    )
       return result;
     try {
       await this.management.enqueue(
