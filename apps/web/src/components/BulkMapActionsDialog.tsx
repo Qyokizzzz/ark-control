@@ -24,7 +24,7 @@ import {
   createOperationId,
   instanceTarget,
 } from '@ark-control/common';
-import type { MapStartJob, MapStopBatchResult } from '@ark-control/common';
+import type { Instance, MapStartJob, MapStopBatchResult } from '@ark-control/common';
 import { request } from '@/api';
 import { useWorkspaceStore } from '@/store';
 import { useWorkspaceCan } from '@/store/workspace-selection';
@@ -45,9 +45,13 @@ const actionLabels = { start: '启动', restart: '重启', stop: '关闭', 'forc
 
 export default function BulkMapActionsDialog({
   mode,
+  instances,
+  groupName,
   onClose,
 }: {
   mode: 'start' | 'stop';
+  instances: readonly Instance[];
+  groupName: string;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -55,16 +59,21 @@ export default function BulkMapActionsDialog({
   const load = useWorkspaceStore((state) => state.load);
   const can = useWorkspaceCan();
   const shutdown = mode === 'stop';
-  const maps = (data?.instances ?? [])
-    .filter((map) =>
-      shutdown
-        ? can('maps.stop', instanceTarget(map))
-        : can('maps.start', instanceTarget(map)) || can('maps.restart', instanceTarget(map)),
-    )
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
-  const jobs = new Map(data?.mapStarts?.map((job) => [job.id, job]));
-  const commands = new Map(data?.commands.map((command) => [command.id, command]));
-  const activeCommands = (data?.commands ?? []).filter(({ status }) =>
+  const maps = instances.filter((map) =>
+    shutdown
+      ? can('maps.stop', instanceTarget(map))
+      : can('maps.start', instanceTarget(map)) || can('maps.restart', instanceTarget(map)),
+  );
+  const mapIds = new Set(maps.map((map) => map.id));
+  const jobs = new Map(
+    data?.mapStarts?.filter((job) => mapIds.has(job.id)).map((job) => [job.id, job]),
+  );
+  const commands = new Map(
+    data?.commands
+      .filter((command) => mapIds.has(command.instanceId))
+      .map((command) => [command.id, command]),
+  );
+  const activeCommands = [...commands.values()].filter(({ status }) =>
     activeStatuses.includes(status),
   );
   const candidates = maps.flatMap((map) => {
@@ -198,66 +207,69 @@ export default function BulkMapActionsDialog({
         {shutdown
           ? t(showProgress ? '批量关闭进度' : '一键关闭')
           : t(showProgress ? '批量启动/重启进度' : '一键启动/重启')}
+        · {groupName}
       </DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 0.5 }}>
           {error && <Alert severity="error">{error}</Alert>}
           {showProgress && shutdown ? (
             <Stack spacing={1} sx={{ maxHeight: 400, overflowY: 'auto', pr: 1 }} aria-live="polite">
-              {stops.map((item) => {
-                const map = maps.find(({ id }) => id === item.id);
-                const command =
-                  item.status === 'submitted'
-                    ? (commands.get(item.command.id) ?? item.command)
-                    : null;
-                const progress =
-                  item.status === 'failed' ? item.error : (command?.error ?? command?.progress);
-                return (
-                  <Stack
-                    key={item.id}
-                    gap={0.5}
-                    sx={{ borderBottom: 1, borderColor: 'divider', pb: 1 }}
-                  >
+              {stops
+                .filter((item) => mapIds.has(item.id))
+                .map((item) => {
+                  const map = maps.find(({ id }) => id === item.id);
+                  const command =
+                    item.status === 'submitted'
+                      ? (commands.get(item.command.id) ?? item.command)
+                      : null;
+                  const progress =
+                    item.status === 'failed' ? item.error : (command?.error ?? command?.progress);
+                  return (
                     <Stack
-                      direction="row"
-                      justifyContent="space-between"
-                      alignItems="center"
-                      gap={1}
+                      key={item.id}
+                      gap={0.5}
+                      sx={{ borderBottom: 1, borderColor: 'divider', pb: 1 }}
                     >
-                      <Typography fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
-                        {map?.name ?? item.id}
-                      </Typography>
-                      {command?.result?.startupCancelled === true ? (
-                        <Chip size="small" color="success" label={t('已取消启动')} />
-                      ) : command?.status === 'succeeded' || item.status === 'skipped' ? (
-                        <Chip size="small" color="success" label={t('已停服')} />
-                      ) : command?.payload.terminateStartup === true &&
-                        activeStatuses.includes(command.status) ? (
-                        <Chip size="small" label={t('正在终止启动')} />
-                      ) : (
-                        <Status
-                          value={
-                            item.status === 'failed' ? 'failed' : (command?.status ?? 'queued')
+                      <Stack
+                        direction="row"
+                        justifyContent="space-between"
+                        alignItems="center"
+                        gap={1}
+                      >
+                        <Typography fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
+                          {map?.name ?? item.id}
+                        </Typography>
+                        {command?.result?.startupCancelled === true ? (
+                          <Chip size="small" color="success" label={t('已取消启动')} />
+                        ) : command?.status === 'succeeded' || item.status === 'skipped' ? (
+                          <Chip size="small" color="success" label={t('已停服')} />
+                        ) : command?.payload.terminateStartup === true &&
+                          activeStatuses.includes(command.status) ? (
+                          <Chip size="small" label={t('正在终止启动')} />
+                        ) : (
+                          <Status
+                            value={
+                              item.status === 'failed' ? 'failed' : (command?.status ?? 'queued')
+                            }
+                          />
+                        )}
+                      </Stack>
+                      {progress && (
+                        <Typography
+                          variant="body2"
+                          color={
+                            item.status === 'failed' || command?.error
+                              ? 'error.main'
+                              : 'text.secondary'
                           }
-                        />
+                          sx={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}
+                        >
+                          {t(progress)}
+                        </Typography>
                       )}
                     </Stack>
-                    {progress && (
-                      <Typography
-                        variant="body2"
-                        color={
-                          item.status === 'failed' || command?.error
-                            ? 'error.main'
-                            : 'text.secondary'
-                        }
-                        sx={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}
-                      >
-                        {t(progress)}
-                      </Typography>
-                    )}
-                  </Stack>
-                );
-              })}
+                  );
+                })}
             </Stack>
           ) : showProgress ? (
             <>

@@ -8,9 +8,11 @@ import { useClusterPresets } from './use-cluster-presets';
 
 export default function ChangeClusterDialog({
   instance,
+  onChanged,
   onClose,
 }: {
   instance: Instance;
+  onChanged: (id: string) => void;
   onClose: () => void;
 }) {
   const mutate = useMutation();
@@ -18,7 +20,7 @@ export default function ChangeClusterDialog({
   return (
     <FormDialog
       title="变更互通组"
-      description="换组沿用这张地图当前的游戏配置和模组。可在编辑页手动加载新组的配置。"
+      description="换组沿用这张地图当前的游戏配置和模组。可在编辑页从工作区加载其他配置。"
       fields={[{ key: 'clusterId', label: '互通组' }]}
       initial={{ clusterId: instance.clusterId }}
       onClose={onClose}
@@ -28,7 +30,7 @@ export default function ChangeClusterDialog({
           : mutate(
               () => request(`/instances/${instance.id}`, 'PATCH', { clusterId }),
               '互通组已更新',
-            )
+            ).then(() => onChanged(String(clusterId)))
       }
       renderField={(_field, values, change, busy) => (
         <ClusterField

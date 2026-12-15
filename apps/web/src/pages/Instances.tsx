@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { Link } from 'react-router';
 import {
   Alert,
@@ -10,6 +10,8 @@ import {
   DialogContent,
   DialogTitle,
   Stack,
+  MenuItem,
+  TextField,
   Typography,
 } from '@mui/material';
 import {
@@ -36,6 +38,7 @@ import {
 } from '@/components';
 import { NewInstanceDialog } from '@/components';
 import ChangeClusterDialog from '@/components/ChangeClusterDialog';
+import { groupInstances, selectedGroup } from './instance-groups';
 import BulkMapActionsDialog from '@/components/BulkMapActionsDialog';
 
 function publicEndpoint(address: string, queryPort: number) {
@@ -73,19 +76,46 @@ export default function Instances() {
     can('maps.create', { kind: 'host', hostId: host.id }),
   );
   const [create, setCreate] = useState(false);
-  const [bulkMode, setBulkMode] = useState<'start' | 'stop' | null>(null);
-  const canStart = data?.instances.some(
+  const [bulk, setBulk] = useState<{ mode: 'start' | 'stop'; group: string } | null>(null);
+  const accountId = useWorkspaceSelection((state) => state.accountId);
+  const preferenceKey = 'ark-map-group:' + accountId + ':' + space?.id;
+  const groups = groupInstances(data?.instances ?? []);
+  const [preferred, selectGroup] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(preferenceKey) ?? groups[0]?.id ?? null;
+    } catch {
+      return groups[0]?.id ?? null;
+    }
+  });
+  const active = selectedGroup(groups, preferred);
+  const groupId = active?.id;
+  // Pin the first available group when the initial snapshot arrives or a group disappears.
+  if (groupId !== undefined && preferred !== groupId) selectGroup(groupId);
+  const groupName = groupId || t('独立地图');
+  const ordered = active?.maps ?? [];
+  const showDestination = (id: string) => {
+    useWorkspaceStore.getState().setQuery('');
+    selectGroup(id);
+  };
+  useEffect(() => {
+    if (groupId === undefined) return;
+    try {
+      sessionStorage.setItem(preferenceKey, groupId);
+    } catch {
+      /* Storage may be disabled. */
+    }
+  }, [groupId, preferenceKey]);
+  const setBulkMode = (mode: 'start' | 'stop') => {
+    if (active) setBulk({ mode, group: active.id });
+  };
+  const canStart = ordered.some(
     (map) => can('maps.start', instanceTarget(map)) || can('maps.restart', instanceTarget(map)),
   );
-  const canStop = data?.instances.some((map) => can('maps.stop', instanceTarget(map)));
+  const canStop = ordered.some((map) => can('maps.stop', instanceTarget(map)));
   const startJobs = new Map(data?.mapStarts?.filter(activeMapStart).map((job) => [job.id, job]));
   const [changingCluster, setChangingCluster] = useState<string | null>(null);
-  const [addressesOpen, setAddressesOpen] = useState(false);
+  const [addressGroup, setAddressGroup] = useState<string | null>(null);
   const handleCreateClick = useCallback(() => setCreate(true), []);
-  const ordered = [...(data?.instances ?? [])].sort(
-    (left, right) =>
-      right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id),
-  );
   const instances = ordered.filter((item) =>
     matches(query, item.name, item.mapLabel, item.clusterId),
   );
@@ -95,13 +125,17 @@ export default function Instances() {
     <>
       <PageHeading
         title={t('地图管理')}
-        description="每个地图拥有独立的配置、端口、进程和存档。"
+        description="按互通组查看地图、查询地址和批量管理启停。"
         action={
           <Stack direction="row" gap={1} flexWrap="wrap">
             {canConfigureClusters && (
               <Button
                 component={Link}
-                to="/instances/clusters"
+                to={
+                  groupId
+                    ? '/instances/clusters?group=' + encodeURIComponent(groupId)
+                    : '/instances/clusters'
+                }
                 variant="outlined"
                 color="inherit"
                 startIcon={<GearSixIcon size={18} />}
@@ -111,18 +145,73 @@ export default function Instances() {
             )}
             <Button
               component={Link}
-              to="/instances/plugins"
+              to={
+                groupId
+                  ? '/instances/plugins?scopeId=' + encodeURIComponent('cluster:' + groupId)
+                  : '/instances/plugins'
+              }
               variant="outlined"
               color="inherit"
               startIcon={<PlugIcon size={18} />}
             >
               {t('服务端插件')}
             </Button>
+            {canCreate && (
+              <Button
+                variant="contained"
+                startIcon={<PlusIcon size={18} />}
+                onClick={handleCreateClick}
+                disabled={!data?.hosts.length}
+              >
+                {t('新建地图')}
+              </Button>
+            )}
+          </Stack>
+        }
+      />
+      {active && (
+        <Stack
+          direction="row"
+          alignItems="center"
+          gap={2}
+          justifyContent="space-between"
+          flexWrap="wrap"
+          sx={{ mb: 3 }}
+        >
+          <Stack
+            direction="row"
+            alignItems="center"
+            gap={2}
+            sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: 0 }}
+          >
+            <TextField
+              select
+              size="small"
+              label={t('互通组')}
+              value={'group:' + active.id}
+              onChange={(event) => selectGroup(event.target.value.slice(6))}
+              sx={{ width: { xs: 'auto', sm: 260 }, flex: { xs: 1, sm: 'none' }, minWidth: 0 }}
+            >
+              {groups.map((group) => (
+                <MenuItem key={'group:' + group.id} value={'group:' + group.id}>
+                  {group.id || t('独立地图')} ·{' '}
+                  {t('{{count}} 张地图', { count: group.maps.length })}
+                </MenuItem>
+              ))}
+            </TextField>
+            <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+              {t('运行中 {{count}} / {{total}}', {
+                count: runningInstances.length,
+                total: ordered.length,
+              })}
+            </Typography>
+          </Stack>
+          <Stack direction="row" flexWrap="wrap" gap={1}>
             <Button
               variant="outlined"
               color="inherit"
               startIcon={<LinkIcon size={18} />}
-              onClick={() => setAddressesOpen(true)}
+              onClick={() => setAddressGroup(active.id)}
             >
               {t('查看地址')}
             </Button>
@@ -145,19 +234,9 @@ export default function Instances() {
                 {t('一键关闭')}
               </Button>
             )}
-            {canCreate && (
-              <Button
-                variant="contained"
-                startIcon={<PlusIcon size={18} />}
-                onClick={handleCreateClick}
-                disabled={!data?.hosts.length}
-              >
-                {t('新建地图')}
-              </Button>
-            )}
           </Stack>
-        }
-      />
+        </Stack>
+      )}
       {instances.length ? (
         <Box
           sx={{
@@ -253,28 +332,62 @@ export default function Instances() {
         <Surface>
           <Empty
             title={t(query ? '未找到匹配结果' : '尚无地图实例')}
-            description={t('选择在线主机，创建你的第一张地图。')}
+            description={
+              query && active
+                ? t('请更换搜索词或切换互通组。')
+                : t('选择在线主机，创建你的第一张地图。')
+            }
             action={
-              !data?.hosts.length ? (
+              query && active ? (
+                <Button onClick={() => useWorkspaceStore.getState().setQuery('')}>
+                  {t('清除搜索')}
+                </Button>
+              ) : !data?.hosts.length ? (
                 <Button component={Link} to="/hosts" variant="contained">
                   {t('添加主机')}
                 </Button>
               ) : (
-                <Button variant="contained" onClick={handleCreateClick}>
-                  {t('新建地图')}
-                </Button>
+                canCreate && (
+                  <Button variant="contained" onClick={handleCreateClick}>
+                    {t('新建地图')}
+                  </Button>
+                )
               )
             }
           />
         </Surface>
       )}
-      {create && <NewInstanceDialog onClose={() => setCreate(false)} />}
-      {bulkMode && <BulkMapActionsDialog mode={bulkMode} onClose={() => setBulkMode(null)} />}
-      {clusterMap && (
-        <ChangeClusterDialog instance={clusterMap} onClose={() => setChangingCluster(null)} />
+      {create && (
+        <NewInstanceDialog
+          initialClusterId={groupId}
+          onCreated={showDestination}
+          onClose={() => setCreate(false)}
+        />
       )}
-      <Dialog open={addressesOpen} onClose={() => setAddressesOpen(false)} fullWidth maxWidth="sm">
-        <DialogTitle>{t('已启动地图地址')}</DialogTitle>
+      {bulk && bulk.group === groupId && (
+        <BulkMapActionsDialog
+          mode={bulk.mode}
+          instances={ordered}
+          groupName={groupName}
+          onClose={() => setBulk(null)}
+        />
+      )}
+      {clusterMap && (
+        <ChangeClusterDialog
+          instance={clusterMap}
+          onChanged={showDestination}
+          onClose={() => setChangingCluster(null)}
+        />
+      )}
+      <Dialog
+        open={addressGroup !== null && addressGroup === groupId}
+        onClose={() => setAddressGroup(null)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>
+          {t('已启动地图地址')} · {groupName}
+        </DialogTitle>
         <DialogContent>
           <Stack spacing={2}>
             <Typography color="text.secondary">
@@ -312,7 +425,7 @@ export default function Instances() {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setAddressesOpen(false)}>{t('关闭')}</Button>
+          <Button onClick={() => setAddressGroup(null)}>{t('关闭')}</Button>
         </DialogActions>
       </Dialog>
     </>

@@ -548,6 +548,16 @@ const en: Record<string, string> = {
   方舟控制台: 'ARK Control',
   总览: 'Overview',
   地图管理: 'Instances',
+  '按互通组查看地图、查询地址和批量管理启停。':
+    'View maps and addresses and manage startup and shutdown by cluster.',
+  独立地图: 'Standalone maps',
+  '{{count}} 张地图': '{{count}} maps',
+  '运行中 {{count}} / {{total}}': 'Running {{count}} / {{total}}',
+  '请更换搜索词或切换互通组。': 'Try another search or switch clusters.',
+  清除搜索: 'Clear search',
+  '换组沿用这张地图当前的游戏配置和模组。可在编辑页从工作区加载其他配置。':
+    'Changing clusters keeps this map’s current settings and mods. Load other presets from the workspace in the editor.',
+  '正在读取工作区配置…': 'Loading workspace presets…',
   主机管理: 'Hosts',
   部落订阅: 'Subscriptions',
   'QQ 机器人': 'QQ bots',

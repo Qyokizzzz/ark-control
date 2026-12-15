@@ -5,6 +5,9 @@ import {
   Box,
   Button,
   Checkbox,
+  Dialog,
+  DialogContent,
+  LinearProgress,
   Stack,
   TextField,
   Typography,
@@ -127,10 +130,14 @@ export default function NewInstanceDialog({
   onClose,
   initialHostId,
   initialFileSource,
+  initialClusterId,
+  onCreated,
 }: {
   onClose: () => void;
   initialHostId?: string;
   initialFileSource?: string;
+  initialClusterId?: string;
+  onCreated?: (clusterId: string) => void;
 }) {
   const data = useWorkspaceStore((state) => state.data);
   const catalog = useClusterPresets();
@@ -322,6 +329,9 @@ export default function NewInstanceDialog({
         ]
       : form;
   };
+  const initialGroup = catalog.groups.find(
+    (group) => group.id === initialClusterId && group.canJoin,
+  );
   const handleSubmit = (values: FormValues) => {
     const draft = configFor(values);
     if (batch) {
@@ -373,6 +383,17 @@ export default function NewInstanceDialog({
       }),
     );
   };
+  if (initialClusterId && catalog.loading)
+    return (
+      <Dialog open onClose={onClose} fullWidth maxWidth="sm">
+        <DialogContent>
+          <Stack gap={2}>
+            {t('正在读取工作区配置…')}
+            <LinearProgress />
+          </Stack>
+        </DialogContent>
+      </Dialog>
+    );
   return (
     <FormDialog
       title="新建地图"
@@ -384,9 +405,11 @@ export default function NewInstanceDialog({
         customMapName: false,
         customSteamName: false,
         branch:
-          data?.serverFiles?.find((file) => file.id === initialFileSource)?.branch === 'preaquatica'
+          initialGroup?.branch ??
+          (data?.serverFiles?.find((file) => file.id === initialFileSource)?.branch ===
+          'preaquatica'
             ? 'preaquatica'
-            : 'public',
+            : 'public'),
         autoBranchUpdate: true,
         hostId: hosts.find((item) => item.id === initialHostId)?.id ?? hosts[0]?.id ?? '',
         serverFileSource: initialFileSource ?? 'auto',
@@ -394,14 +417,17 @@ export default function NewInstanceDialog({
         gamePort: String(7777 + count * 2),
         queryPort: String(27015 + count),
         rconPort: String(27020 + count),
-        clusterId: '',
+        clusterId: initialGroup?.id ?? '',
         gamePreset: defaultChoice,
         modsPreset: defaultChoice,
         pve: true,
         autoRestart: true,
       }}
       onClose={onClose}
-      onSubmit={handleSubmit}
+      onSubmit={async (values) => {
+        await handleSubmit(values);
+        onCreated?.(String(values.clusterId));
+      }}
       renderField={(field, values, change, busy) => {
         if (field.key === 'maps') {
           return (
