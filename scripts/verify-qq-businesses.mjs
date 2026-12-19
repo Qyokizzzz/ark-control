@@ -144,7 +144,6 @@ export async function verifyQqBusinesses({
     );
     assert.deepEqual(current.instances.find((map) => map.id === instance.id).qqCommands.suicide, {
       ...suicide,
-      shopMode: 'arkshop',
     });
     passed('后台插件清单未上报时仍下发别名，轮询缺少特性头时回退到主机心跳');
     passed('后台保存自杀别名和三档收费，并把配置下发到本组地图');

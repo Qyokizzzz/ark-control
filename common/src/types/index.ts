@@ -325,7 +325,6 @@ export interface Dashboard {
   summary: { running: number; total: number; sentToday: number; pending: number; errors: number };
 }
 export interface AgentInstance extends Instance {
-  shopMode?: import('@common/management').ShopMode;
   platformPublication?: string;
   qqCommands?: import('@common/management').GamePlayerCommands;
   guardBuildingZones?: import('@common/management').GuardBuildingZone[];
@@ -333,14 +332,6 @@ export interface AgentInstance extends Instance {
   useClusterAdminPassword?: boolean;
   clusterAdminRevision?: string;
   runtimeClusterId?: string;
-  arkShopGroup?: {
-    members: Pick<Instance, 'id' | 'hostId' | 'name' | 'status' | 'pid'>[];
-    binding?: Pick<
-      import('@common/management').ArkShopWalletBinding,
-      'hostId' | 'signature' | 'engine'
-    >;
-    mysql?: import('@common/management').ArkShopMysqlConnection;
-  };
   credentialError?: string;
 }
 export interface AgentCommand extends Command {
@@ -500,7 +491,6 @@ export interface PlayerPresence {
   instanceId: string;
   sampledAt: string;
   source: 'rcon' | 'bridge';
-  walletSignature?: string;
   players: {
     steamId: string;
     name: string;
@@ -511,13 +501,13 @@ export interface PlayerPresence {
   }[];
 }
 export interface PlayerMapProfile {
+  character?: { value: { id: string; level: number }; observedAt: string };
   gameName?: { value: string; observedAt: string };
   tribe?: { value: { id: string; name: string } | null; observedAt: string };
 }
 export interface ManagedPlayer {
   steamName?: string;
   gameName?: string;
-  permissionGroups?: string[];
   id: string;
   scopeId: string;
   steamId: string;
@@ -536,7 +526,6 @@ export interface ManagedPlayer {
   note: string;
   balance: number | null;
   balanceUpdatedAt: string | null;
-  balanceWalletSignature?: string;
   balanceVersion?: number;
   vip: { group: string; expiresAt: string | null }[];
   vipUpdatedAt: string | null;
@@ -552,17 +541,7 @@ export interface PlayerBan {
   createdAt: string;
 }
 export type ManagementKind =
-  | 'sync'
-  | 'coins'
-  | 'vip-grant'
-  | 'vip-revoke'
-  | 'ban'
-  | 'unban'
-  | 'logout'
-  | 'shop-read'
-  | 'shop-publish'
-  | 'wallet-bind'
-  | 'wallet-notify';
+  'coins' | 'vip-grant' | 'vip-revoke' | 'ban' | 'unban' | 'logout' | 'wallet-notify';
 export interface ManagementTask {
   id: string;
   scopeId: string;
@@ -659,10 +638,7 @@ export interface ManagementState {
   platformReview?: LedgerEntry[];
   shop: ShopDraft | null;
   platformPublication?: string;
-  shopMode: import('@common/management').ShopMode | null;
-  independentCatalog: import('@common/management').IndependentCatalog | null;
-  links: EconomyLink[];
-  arkShopWallet?: import('@common/management').ArkShopWalletBinding | null;
+  links: ShopSyncStatus[];
   settings: ManagementSettings | null;
   rollouts: BranchRollout[];
 }
@@ -670,22 +646,16 @@ export interface ManagementSettings {
   id: string;
   vipGroups: string[];
 }
-export interface EconomyLink {
+export interface ShopSyncStatus {
   platformPublication?: string;
   syncError?: string;
   id: string;
-  shopDatabase: string | null;
-  permissionsDatabase: string | null;
-  shopHash: string;
   checkedAt: string;
-  config: Record<string, Json>;
-  shopUi?: import('@common/management').ArkShopUiSnapshot;
 }
 export interface AgentManagementTask extends ManagementTask {
   instance: AgentInstance;
 }
-export type AgentManagementJob =
-  AgentManagementTask | (ManagementTask & { walletOnly: true; instance?: never });
+export type AgentManagementJob = AgentManagementTask;
 
 export interface BranchRollout {
   id: string;

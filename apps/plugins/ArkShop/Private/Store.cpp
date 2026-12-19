@@ -1,7 +1,6 @@
 #include <Store.h>
 
 #include <Points.h>
-#include <ArkPermissions.h>
 
 #include "ArkShop.h"
 #include "DBHelper.h"
@@ -356,35 +355,6 @@ namespace ArkShop::Store
 			auto item_entry = item_entry_iter.value();
 
 			const std::string type = item_entry.value("Type", "");
-
-			// Check if player has permisson to buy this
-
-			const std::string permissions = item_entry.value("Permissions", "");
-			if (!permissions.empty())
-			{
-				const FString fpermissions(permissions);
-
-				TArray<FString> groups;
-				fpermissions.ParseIntoArray(groups, L",", true);
-
-				bool has_permissions = false;
-
-				for (const auto& group : groups)
-				{
-					if (ArkApi::Tools::IsPluginLoaded("Permissions") && Permissions::IsPlayerInGroup(steam_id, group))
-					{
-						has_permissions = true;
-						break;
-					}
-				}
-
-				if (!has_permissions)
-				{
-					ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
-						*GetText("NoPermissionsStore"), type);
-					return false;
-				}
-			}
 
 			const int min_level = item_entry.value("MinLevel", 1);
 			const int max_level = item_entry.value("MaxLevel", 999);

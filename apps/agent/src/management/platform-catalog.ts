@@ -10,8 +10,8 @@ import {
 import type { AgentClient } from '@/client';
 import { ensureSafeParent, inside } from '@/files';
 import { rcon } from '@/rcon';
-import { checkIndependentShop } from './independent-shop';
-import { permissionsSignature, pluginDirectory, readShopUi } from './shop';
+import { checkPlatformShop } from './platform-bridge';
+import { pluginDirectory, readShopUi } from './shop';
 
 type Snapshot = { file: string; key: ShopDraft['uiKey']; scope: string };
 function endpoint(map: AgentInstance) {
@@ -72,7 +72,7 @@ export class PlatformCatalogs {
     return { file, key, scope: result.scopeId };
   }
   private async apply(map: AgentInstance, id: string) {
-    await checkIndependentShop(this.root, map);
+    await checkPlatformShop(this.root, map);
     let saved = this.snapshots.get(id);
     if (!saved) {
       saved = this.download(map, id).catch((e: unknown) => {
@@ -106,14 +106,13 @@ export class PlatformCatalogs {
       await replace(ui.path, JSON.stringify({ ...ui.config, UiKey: key }, null, 2));
   }
   async prepare(map: AgentInstance) {
-    if (map.shopMode !== 'platform' || !map.platformPublication) return;
+    if (!map.platformPublication || !map.plugins?.installed.includes('arkshop')) return;
     await this.pending.get(map.id);
     this.attempts.delete(map.id);
     await this.apply(map, map.platformPublication);
   }
   private async sync(map: AgentInstance, publication: string, signature: string, loaded: boolean) {
     let error: string | undefined;
-    let permissionsDatabase: string | null = null;
     try {
       if (!loaded) {
         await this.apply(map, publication);
@@ -122,12 +121,11 @@ export class PlatformCatalogs {
           throw new Error('ArkShop 未确认重载，请检查 DLL 和启动日志。');
         loaded = true;
       }
-      permissionsDatabase = await permissionsSignature(this.root, map.id, this.hostId);
     } catch (e) {
       error = (e instanceof Error ? e.message : '商店同步失败。').slice(0, 500);
     }
     try {
-      await this.client.request(endpoint(map) + '/status', { permissionsDatabase, error });
+      await this.client.request(endpoint(map) + '/status', { error });
     } catch {
       error = '商店同步状态上报失败。';
     }
@@ -149,7 +147,7 @@ export class PlatformCatalogs {
       maps.map(async (map) => {
         const id = map.platformPublication;
         if (
-          map.shopMode !== 'platform' ||
+          !map.plugins?.installed.includes('arkshop') ||
           !id ||
           map.status !== 'running' ||
           busy.has(map.id) ||

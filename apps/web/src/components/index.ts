@@ -18,5 +18,3 @@ export { default as ManagementScope } from './ManagementScope';
 export { default as ArkShopEntryList } from './ArkShopEntryList';
 export { default as ShopPublishDialog } from './ShopPublishDialog';
 export { default as ModsDialog } from './ModsDialog';
-export { default as IndependentCatalogEditor } from './IndependentCatalogEditor';
-export { default as IndependentOrders } from './IndependentOrders';

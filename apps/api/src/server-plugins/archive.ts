@@ -49,6 +49,8 @@ async function readManifest(
   entry: yauzl.Entry,
 ): Promise<{
   FullName?: unknown;
+  ArkControlPlatform?: unknown;
+  Version?: unknown;
   Dependencies?: unknown;
 }> {
   if (entry.uncompressedSize > manifestSizeLimit) throw new Error('PluginInfo.json 最多 64 KiB。');
@@ -84,6 +86,8 @@ export async function inspectPluginPackage(path: string, selection: ServerPlugin
     const entries = await readIndex(zip);
     const { id, folder, manifest } = pluginEntryPoint([...entries.keys()], selection);
     const data = manifest ? await readManifest(zip, entries.get(manifest)!) : {};
+    if (id === 'arkshop' && (data.ArkControlPlatform !== 1 || !(Number(data.Version) >= 4.03)))
+      throw new Error('请上传平台版 ArkShop 4.03 或更高版本。');
     const dependencies = pluginManifestDependencies(id, data.Dependencies);
     const title =
       typeof data.FullName === 'string'

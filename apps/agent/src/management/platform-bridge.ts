@@ -1,12 +1,7 @@
 import { lstat, readFile, readdir, realpath, unlink } from 'node:fs/promises';
 import { relative } from 'node:path';
-import {
-  platformReceiptSchema,
-  platformRequestSchema,
-  chatShopReceiptSchema,
-  chatShopRequestSchema,
-} from '@ark-control/common';
-import type { AgentInstance, ChatShopReply } from '@ark-control/common';
+import { platformReceiptSchema, platformRequestSchema } from '@ark-control/common';
+import type { AgentInstance } from '@ark-control/common';
 import { AgentRequestError } from '@/client';
 import type { AgentClient } from '@/client';
 import { atomicJson, inside } from '@/files';
@@ -40,62 +35,28 @@ async function readRecord(path: string, size: number) {
   }
 }
 
-export async function checkIndependentShop(root: string, instance: AgentInstance) {
-  if (instance.shopMode !== 'independent') {
-    const folder = pluginDirectory(root, instance.id, 'ArkShop');
-    const manifest = inside(folder, 'PluginInfo.json');
-    const info = await fileInfo(manifest);
-    const metadata = info?.isFile() ? await readRecord(manifest, info.size) : null;
-    const platform =
-      metadata !== null &&
-      typeof metadata === 'object' &&
-      'ArkControlPlatform' in metadata &&
-      metadata.ArkControlPlatform === 1;
-    if (
-      instance.shopMode === 'platform' &&
-      (!platform || !(await fileInfo(inside(folder, 'ArkShop.dll')))?.isFile())
-    )
-      throw new Error(
-        '平台账本需要平台版 ArkShop.dll 和配套 PluginInfo.json，请在服务端插件中安装。',
-      );
-    if (
-      platform &&
-      instance.platformPublication &&
-      (!('Version' in metadata) || !(Number(metadata.Version) >= 4.02))
-    )
-      throw new Error('共享商店配置需要平台版 ArkShop 4.02 或更高版本。');
-    if (platform && instance.shopMode !== 'platform')
-      throw new Error('已安装平台版 ArkShop，请切换至平台账本模式后再启动。');
-    return;
-  }
-  if (process.platform !== 'win32') throw new Error('独立商店需要 Windows ASE 游戏主机。');
-  const stock = inside(pluginDirectory(root, instance.id, 'ArkShop'), 'ArkShop.dll');
-  if ((await fileInfo(stock)) || (await fileInfo(`${stock}.ArkApi`)))
+export async function checkPlatformShop(root: string, instance: AgentInstance) {
+  const folder = pluginDirectory(root, instance.id, 'ArkShop');
+  const manifest = inside(folder, 'PluginInfo.json');
+  const info = await fileInfo(manifest);
+  const metadata = info?.isFile() ? await readRecord(manifest, info.size) : null;
+  const platform =
+    metadata !== null &&
+    typeof metadata === 'object' &&
+    'ArkControlPlatform' in metadata &&
+    metadata.ArkControlPlatform === 1;
+  if (!platform || !(await fileInfo(inside(folder, 'ArkShop.dll')))?.isFile())
     throw new Error(
-      '此地图仍安装了 ArkShop。请先将 ArkShop 插件目录移出 ArkApi/Plugins，再启动独立商店。',
-    );
-  const directory = pluginDirectory(root, instance.id, 'ArkControlShop');
-  const loader = inside(
-    root,
-    'instances',
-    instance.id,
-    'ShooterGame',
-    'Binaries',
-    'Win64',
-    'version.dll',
-  );
-  if (!(await fileInfo(loader))?.isFile())
-    throw new Error(
-      '此地图尚未安装 Windows ASE ArkApi，请在 ShooterGame\\Binaries\\Win64 安装对应分支的 ArkApi。',
+      '平台账本需要平台版 ArkShop.dll 和配套 PluginInfo.json，请在服务端插件中安装。',
     );
   if (
-    !(await fileInfo(inside(directory, 'ArkControlShop.dll')))?.isFile() ||
-    !(await fileInfo(inside(directory, 'PluginInfo.json')))?.isFile()
+    platform &&
+    instance.platformPublication &&
+    (!('Version' in metadata) || !(Number(metadata.Version) >= 4.03))
   )
-    throw new Error(`请安装 ASE ArkApi，并将独立商店插件解压到 ${directory} 后重新启动。`);
+    throw new Error('共享商店配置需要平台版 ArkShop 4.03 或更高版本。');
 }
-
-export class IndependentShopBridge {
+export class PlatformBridge {
   private busy = false;
   private lastError = '';
 
@@ -104,7 +65,7 @@ export class IndependentShopBridge {
     private readonly client: Pick<AgentClient, 'request'>,
   ) {}
 
-  async cycle(instances: Pick<AgentInstance, 'id' | 'shopMode'>[]) {
+  async cycle(instances: Pick<AgentInstance, 'id'>[]) {
     if (this.busy) return;
     this.busy = true;
     try {
@@ -114,7 +75,10 @@ export class IndependentShopBridge {
         const results = await Promise.allSettled(
           instances
             .slice(offset, offset + 4)
-            .map((instance) => this.sync(instance.id, instance.shopMode === 'platform')),
+            .flatMap((instance) => [
+              this.sync(instance.id, 'ArkShopPlatform'),
+              this.sync(instance.id, 'ArkControlPayments'),
+            ]),
         );
         for (const result of results)
           if (result.status === 'rejected') {
@@ -132,15 +96,8 @@ export class IndependentShopBridge {
     }
   }
 
-  private async sync(instanceId: string, platform: boolean) {
-    const directory = inside(
-      this.root,
-      'instances',
-      instanceId,
-      'ShooterGame',
-      'Saved',
-      platform ? 'ArkShopPlatform' : 'ArkControlShop',
-    );
+  private async sync(instanceId: string, folder: 'ArkShopPlatform' | 'ArkControlPayments') {
+    const directory = inside(this.root, 'instances', instanceId, 'ShooterGame', 'Saved', folder);
     if (
       !(await fileInfo(directory))?.isDirectory() ||
       relative(directory, await realpath(directory))
@@ -149,14 +106,12 @@ export class IndependentShopBridge {
     const files = (await readdir(directory, { withFileTypes: true })).filter(
       (file) => file.isFile() && filename.test(file.name),
     );
-    const endpoint = `/management/${platform ? 'platform' : 'shop'}/${instanceId}`;
+    const endpoint = '/management/platform/' + instanceId;
     for (const file of files.filter(({ name }) => name.endsWith('.receipt.json')).slice(0, 30)) {
       const path = inside(directory, file.name);
       const info = await fileInfo(path);
       if (!info?.isFile()) continue;
-      const receipt = (platform ? platformReceiptSchema : chatShopReceiptSchema).safeParse(
-        await readRecord(path, info.size),
-      );
+      const receipt = platformReceiptSchema.safeParse(await readRecord(path, info.size));
       if (receipt.success && file.name === `${receipt.data.id}.receipt.json`) {
         await this.client.request(`${endpoint}/receipt`, receipt.data).catch((error: unknown) => {
           if (error instanceof AgentRequestError && error.code === 'SHOP_ORDER_NOT_FOUND') return;
@@ -169,18 +124,12 @@ export class IndependentShopBridge {
       const path = inside(directory, file.name);
       const info = await fileInfo(path);
       if (!info?.isFile()) continue;
-      const request = (platform ? platformRequestSchema : chatShopRequestSchema).safeParse(
-        await readRecord(path, info.size),
-      );
+      const request = platformRequestSchema.safeParse(await readRecord(path, info.size));
       if (request.success && file.name === `${request.data.id}.request.json`) {
         const reply = await this.client
-          .request<ChatShopReply>(`${endpoint}/request`, request.data)
+          .request<unknown>(endpoint + '/request', request.data)
           .catch((error: unknown) => {
-            if (
-              platform &&
-              error instanceof AgentRequestError &&
-              error.code === 'PLATFORM_SHOP_REJECTED'
-            )
+            if (error instanceof AgentRequestError && error.code === 'PLATFORM_SHOP_REJECTED')
               return { ok: false, message: error.message };
             throw error;
           });

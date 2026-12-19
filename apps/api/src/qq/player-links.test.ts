@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 import type { Bot, Instance, NativePlayerCommand, PlayerPresenceEvent } from '@ark-control/common';
 import {
   defaultPlayerCommandAliases,
+  gameConfigSchema,
+  gamePlayerCommands,
+  defaultPlayerSuicideSettings,
   playerCommandAliasesSchema,
   playerKey,
   playerLinkSettingsSchema,
@@ -172,15 +175,108 @@ describe('QQ player link and economy', () => {
     await env.observe();
   });
   async function link(member = 'MEMBER-1', id = steamId) {
-    await env.message('@机器人 /绑定 ' + id, member);
+    await env.message('@机器人 绑定 ' + id, member);
   }
 
+  it('sends a full offline profile and preserves the latest character on this map', async () => {
+    await link();
+    const key = playerKey(scopeId, steamId);
+    const binding = await env.db.get('player-links', key);
+    await env.db.put('player-links', { ...binding!, boundAt: '2026-12-11T12:04:02Z' });
+    const at = new Date(Date.now() + 500).toISOString();
+    await env.service.recordPresence(instance, [
+      {
+        id: randomUUID(),
+        at,
+        stream: 'presence',
+        player: { steamId, steamName: 'a', gameName: '小小' },
+        character: { level: 105, id: '437366667' },
+        tribe: { id: 1836534521, name: '走走是我儿' },
+      },
+    ]);
+    const player = await env.db.get('managed-players', key);
+    await env.db.put('managed-players', {
+      ...player!,
+      vip: [],
+      vipUpdatedAt: at,
+      balance: 121094,
+      balanceUpdatedAt: at,
+    });
+    await env.message('我的信息');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toBe(
+      [
+        '[会员等级] Default',
+        '[VIP时长] 永久',
+        '[金币余额] 121094',
+        '[角色名字] 小小',
+        '[角色等级] 105',
+        '[部落名称] 走走是我儿',
+        '[所在地图] [孤岛]（离线）',
+        '[角色ID] 437366667',
+        '[部落ID] 1836534521',
+        '[SteamID] ' + steamId,
+        '[累计在线] 暂无记录（上线后开始记录）',
+        '[绑定时间] 2026-12-11 20:04:02',
+      ].join('\n'),
+    );
+    await env.db.put('managed-players', {
+      ...player!,
+      onlineSeconds: 3661,
+      vip: [{ group: 'vip1', expiresAt: new Date(Date.now() + 3500000).toISOString() }],
+      vipUpdatedAt: at,
+      balance: 0,
+      balanceUpdatedAt: at,
+    });
+    await env.message('我的信息');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[VIP时长] 59分钟');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[累计在线] 1小时1分钟1秒');
+  });
+  it('returns public running map addresses in map management order without a Steam binding', async () => {
+    await env.db.put('hosts', { id: instance.hostId, address: '103.45.134.51:7777' });
+    const first = {
+      ...instance,
+      queryPort: 27025,
+      createdAt: '2026-01-01',
+      config: gameConfigSchema.parse({ sessionName: '微爽-失落之岛' }),
+    };
+    await env.db.put('instances', first);
+    await env.db.put('instances', {
+      ...first,
+      id: randomUUID(),
+      createdAt: '2026-02-01',
+      queryPort: 27026,
+      config: gameConfigSchema.parse({ sessionName: '微爽-维京湾' }),
+    });
+    await env.db.put('instances', { ...first, id: randomUUID(), clusterId: 'other' });
+    await env.db.put('instances', { ...first, id: randomUUID(), status: 'stopped' });
+    await env.message('<@BOT> 直连');
+    expect(env.reply.mock.calls.at(-1)?.slice(3)).toEqual([
+      '【本服直连】\n微爽-维京湾\n103.45.134.51:27026\n微爽-失落之岛\n103.45.134.51:27025',
+      'MEMBER-1',
+    ]);
+    expect(env.enqueue).not.toHaveBeenCalled();
+  });
+  it('normalizes stored aliases and adds slashes only to game commands', () => {
+    const previous: Partial<typeof defaultPlayerCommandAliases> = {
+      ...defaultPlayerCommandAliases,
+      lottery: ['/CJ', '抽奖'],
+    };
+    delete previous.direct;
+    const names = playerCommandAliasesSchema.parse(previous);
+    expect(names.direct).toEqual(['直连']);
+    expect(names.lottery).toEqual(['CJ', '抽奖']);
+    const game = gamePlayerCommands(names, defaultPlayerSuicideSettings);
+    expect(game.lottery).toEqual(['/CJ', '/抽奖']);
+    expect(game.suicide?.aliases).toContain('/kill');
+    for (const key of ['profile', 'logout', 'coin-transfer', 'bind', 'direct'])
+      expect(game).not.toHaveProperty(key);
+  });
+
   it('allows game rewards without a link and requires binding for QQ player commands', async () => {
-    expect(await env.game('bind')).toContain('在 QQ 群');
     expect(await env.db.get('player-links', playerKey(scopeId, steamId))).toBeNull();
     for (const command of ['/下线', '/新手礼包', '/打卡', '/我的信息', '/抢红包', '/金币翻倍 500'])
       await env.message(command, 'UNBOUND', 'owner');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('/绑定 你的SteamID');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('绑定 你的SteamID');
     expect(env.enqueue).not.toHaveBeenCalled();
     expect(await env.game('welcome')).toBe('获得 50000 金币。');
   });
@@ -219,7 +315,7 @@ describe('QQ player link and economy', () => {
     ]);
   });
 
-  it('keeps self information private and includes all sampled map tribes in administrator lookup', async () => {
+  it('uses the same profile and current map for self and administrator lookup', async () => {
     await link();
     await link('OWNER', ownerSteamId);
     const second = { ...instance, id: randomUUID(), name: '焦土' };
@@ -257,30 +353,27 @@ describe('QQ player link and economy', () => {
       balanceUpdatedAt: at,
     });
 
-    await env.message('/我的信息 <@OWNER>');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toBe('VIP vip3\n金币余额 1250');
-    expect(await env.game('profile', '/我的信息')).toBe('VIP vip3\n金币余额 1250');
-    await env.message('/查询资料 ' + steamId);
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要 QQ 群主或管理员');
-    await env.message('/查询资料 <@MEMBER-1>', 'OWNER', 'owner');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toBe(
-      [
-        'SteamID ' + steamId,
-        '游戏名称 孤岛角色',
-        '当前地图 孤岛',
-        '各地图部落',
-        '孤岛 · 云边',
-        '焦土 · 沙海',
-        'VIP vip3',
-        '金币余额 1250',
-      ].join('\n'),
+    await env.message('我的信息 <@OWNER>');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain(
+      '[会员等级] vip3\n[VIP时长] 永久\n[金币余额] 1250',
     );
-
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[所在地图] [孤岛]（在线）');
+    expect(env.reply.mock.calls.at(-1)?.[4]).toBe('MEMBER-1');
+    const own = env.reply.mock.calls.at(-1)?.[3];
+    await env.message('查询资料 ' + steamId);
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要 QQ 群主或管理员');
+    await env.message('查询资料 <@MEMBER-1>', 'ADMIN', 'admin');
+    expect(env.reply.mock.calls.at(-1)?.slice(3)).toEqual([own, 'ADMIN']);
+    expect(own).toContain('[部落名称] 云边');
+    expect(own).not.toContain('沙海');
     await env.db.remove('player-presence', instance.id);
     await env.observe(second, '焦土角色', null, new Date(now + 1000).toISOString());
     await env.message('/查询资料 ' + steamId, 'OWNER', 'owner');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('下线前地图 焦土');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('焦土 · 无部落');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[所在地图] [焦土]（离线）');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[部落名称] 无部落');
+    await env.db.remove('player-links', key);
+    await env.message('资料 ' + steamId, 'ADMIN', 'admin');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[绑定时间] 未绑定');
   });
 
   it('refreshes the received QQ group card and releases the SteamID on management unlink', async () => {
@@ -321,8 +414,6 @@ describe('QQ player link and economy', () => {
       expect.objectContaining({ kind: 'logout', steamId, scopeId }),
       expect.anything(),
     );
-    expect(await env.game('logout', '/offline')).toContain('已提交下线请求');
-    expect(env.enqueue.mock.calls.at(-1)?.[0]).toMatchObject({ instanceId: instance.id, steamId });
   });
 
   it('issues the same reward once across game and QQ during the lottery interval', async () => {
@@ -453,7 +544,7 @@ describe('QQ player link and economy', () => {
     );
   });
 
-  it('submits one transfer for the same recipient and amount across QQ and game', async () => {
+  it('debounces QQ transfers across aliases and target formats', async () => {
     const stored = (await env.db.get('player-link-settings', scopeId))!;
     await env.db.put('player-link-settings', {
       ...stored,
@@ -468,8 +559,8 @@ describe('QQ player link and economy', () => {
       scopeId,
     });
     await env.message('/转账 <@MEMBER-2> 0500');
-    await env.game('coin-transfer', '/transfer', ownerSteamId + ' 500');
-    await env.game('coin-transfer', '/transfer', ownerSteamId + ' 600');
+    await env.message('transfer ' + ownerSteamId + ' 500');
+    await env.message('transfer ' + ownerSteamId + ' 600');
     expect(env.enqueue).toHaveBeenCalledTimes(2);
     expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({
       kind: 'coins',
@@ -479,15 +570,13 @@ describe('QQ player link and economy', () => {
     });
     expect(env.enqueue.mock.calls[1]?.[0]).toMatchObject({
       steamId,
-      replyInGame: true,
-      instanceId: instance.id,
       coinActivity: { kind: 'transfer', target: ownerSteamId, amount: 600 },
     });
   });
 
   it('blocks QQ transfers without binding and rejects self and out-of-scope transfers', async () => {
     await env.message(`/转账 ${ownerSteamId} 500`, 'UNBOUND');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('/绑定');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('绑定');
     await link();
     await env.message(`/转账 ${steamId} 500`);
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain('请选择其他玩家');
@@ -497,8 +586,10 @@ describe('QQ player link and economy', () => {
       steamId: ownerSteamId,
       name: '其他组玩家',
     });
-    expect(await env.game('coin-transfer', '/转账', ownerSteamId + ' 500')).toContain('未同步');
-    expect(await env.game('coin-transfer', '/转账', ownerSteamId + ' -500')).toContain('用法');
+    await env.message('转账 ' + ownerSteamId + ' 500');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('未同步');
+    await env.message('转账 ' + ownerSteamId + ' -500');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('用法');
     expect(env.enqueue).not.toHaveBeenCalled();
   });
 
@@ -526,9 +617,9 @@ describe('QQ player link and economy', () => {
         checkInIntervalMinutes: 20,
         aliases: { ...defaultPlayerCommandAliases, 'check-in': ['/dk', '/签到'] },
       });
-      env.enqueue.mockResolvedValue([{ id: 'task', status: 'queued' }]);
+      env.enqueue.mockResolvedValue([{ id: 'task', status: 'succeeded', result: { amount: 37 } }]);
       const reply = await env.game('check-in', '/DK');
-      expect(reply).toContain('打卡已提交');
+      expect(reply).toContain('打卡成功，获得 37 金币');
       expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({
         kind: 'coins',
         shopRewardMultiplier: 2.5,
@@ -611,8 +702,8 @@ describe('QQ player link and economy', () => {
     };
     delete before.logout;
     expect(playerCommandAliasesSchema.parse(before)).toMatchObject({
-      lottery: ['/抽奖', '/下线'],
-      logout: ['/下线2'],
+      lottery: ['抽奖', '下线'],
+      logout: ['下线2'],
     });
   });
 
@@ -628,7 +719,7 @@ describe('QQ player link and economy', () => {
           prices: { normal: 0, handcuffed: 0, noglin: 0 },
         },
       }).aliases['coin-transfer'],
-    ).toEqual(['/转账2']);
+    ).toEqual(['转账2']);
   });
 
   it('migrates a custom old profile alias to administrator lookup and keeps ordinary info separate', () => {
@@ -638,8 +729,8 @@ describe('QQ player link and economy', () => {
       playerCommandAliasesSchema.parse({ ...before, profile: ['/info'], nickname: ['/昵称'] }),
     ).toEqual({
       ...before,
-      profile: ['/我的信息'],
-      lookup: ['/查询资料', '/info'],
+      profile: ['我的信息'],
+      lookup: ['查询资料', 'info'],
     });
   });
 });

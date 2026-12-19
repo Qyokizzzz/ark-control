@@ -222,3 +222,5 @@ export function validatePortAllocation(
   }
   return null;
 }
+
+export * from './map-addresses';

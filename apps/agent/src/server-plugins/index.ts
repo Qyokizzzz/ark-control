@@ -19,7 +19,6 @@ import {
   PLUGIN_REPORT_LIMIT,
   QQ_COMMANDS_PLUGIN,
   defaultPluginDependencies,
-  defaultShopMode,
   gameBranch,
   pluginDependents,
   pluginEntryPoint,
@@ -406,16 +405,6 @@ export class PluginRuntime {
         throw new Error('此地图的游戏服务端文件不存在，请先安装地图。');
       if (selection.includes(QQ_COMMANDS_PLUGIN) && (await combinedPlayerGuard(win64)))
         throw new Error('请先卸载该地图上的旧版玩家防护插件，再安装 QQ 群指令插件。');
-      const shop =
-        (instance.shopMode ?? defaultShopMode) !== 'independent' ? 'arkshop' : 'ark-control-shop';
-      const opposite = dllPath(win64, shop === 'arkshop' ? 'ark-control-shop' : 'arkshop');
-      if (
-        selection.includes(shop) &&
-        ((await info(opposite)) || (await info(`${opposite}.ArkApi`)))
-      )
-        throw new Error('地图仍装有另一种商店插件。请先备份原配置并将旧插件移出 Plugins 目录。');
-      if (selection.some((id) => ['arkshop', 'ark-control-shop'].includes(id) && id !== shop))
-        throw new Error('地图的商店模式已更换，请刷新后重新安装。');
       const installed = await installedPlugins(win64);
       const missing = dependencies?.filter((id) => !installed.has(id)) ?? [];
       if (missing.length)

@@ -1,14 +1,13 @@
 import { z } from 'zod';
 import type { GameBranch, Instance, Json, PlayerScope } from '@common/types';
 
-export * from './independent-shop';
 export * from './dino-grants';
 export * from './player-grants';
 export * from './player-guard';
 export * from './player-events';
 export * from './qq-player-commands';
 export * from './qq-coin-activities';
-export * from './arkshop-wallet';
+export const ARKSHOP_WALLET_NOTICE_TTL_MS = 120000;
 
 export const arkShopUiKeys = [
   'F1',
@@ -26,16 +25,6 @@ export const arkShopUiKeys = [
 ] as const;
 export const arkShopUiKeySchema = z.enum(arkShopUiKeys);
 export type ArkShopUiKey = z.infer<typeof arkShopUiKeySchema>;
-export const arkShopUiSnapshotSchema = z.object({
-  installed: z.boolean(),
-  key: arkShopUiKeySchema.nullable(),
-  hash: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .nullable(),
-  error: z.string().optional(),
-});
-export type ArkShopUiSnapshot = z.infer<typeof arkShopUiSnapshotSchema>;
 
 export const GAME_BRANCHES = [
   { value: 'public', label: '公开分支（361 系列，跟随 Steam 更新）' },

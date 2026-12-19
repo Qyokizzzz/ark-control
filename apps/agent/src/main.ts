@@ -4,9 +4,6 @@ import { parse, resolve } from 'node:path';
 import si from 'systeminformation';
 import {
   ARKSHOP_UI_PLUGIN_FEATURE,
-  ARKSHOP_WALLET_FEATURE,
-  ARKSHOP_GROUP_WALLET_FEATURE,
-  ARKSHOP_SHARED_WALLET_FEATURE,
   CLUSTER_ADMIN_PASSWORD_FEATURE,
   CONFIG_SYNC_FEATURE,
   MAP_PERFORMANCE_FEATURE,
@@ -28,7 +25,6 @@ import {
   SERVER_PLUGIN_LIBRARY_FEATURE,
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
-  independentShopFeature,
   platformShopFeature,
 } from '@ark-control/common';
 import type {
@@ -54,7 +50,7 @@ import { GameRuntime, delay } from '@/runtime';
 import { LogReader } from '@/logs';
 import { ConnectionRuntime } from '@/connections';
 import { FileLibrary } from '@/server-files';
-import { IndependentShopBridge, ManagementRuntime } from '@/management';
+import { PlatformBridge, ManagementRuntime } from '@/management';
 import { DinoGrantRuntime } from '@/management/dino-grants';
 import { nativePlayerRelays } from '@/management/native-player-events';
 import { queryBranchBuilds } from '@/runtime/branches';
@@ -150,7 +146,7 @@ async function main() {
   const management = new ManagementRuntime(config, client, activeMaps);
   const dinoGrants = new DinoGrantRuntime(config.root, client, activeMaps);
   const relays = nativePlayerRelays(config.root, client);
-  const independentShop = new IndependentShopBridge(config.root, client);
+  const platformBridge = new PlatformBridge(config.root, client);
   await runtime.initialize();
   const reader = new LogReader(
     config.root,
@@ -283,7 +279,7 @@ async function main() {
       if (!data.disconnectRequested) {
         void relays.guard.cycle(instances);
         void relays.qq.cycle(instances);
-        void independentShop.cycle(instances);
+        void platformBridge.cycle(instances);
         void dinoGrants
           .cycle(instances)
           .catch((error: unknown) =>
@@ -374,7 +370,6 @@ async function main() {
               report.performance = await readPerformance(config.root, report);
             }),
           );
-          management.observePerformance(reports);
         }
         const metrics: ResourceMetrics = {
           cpuPercent: Math.max(0, Math.min(100, load.currentLoad)),
@@ -397,9 +392,6 @@ async function main() {
             PERFORMANCE_DETAIL_FEATURE,
             SERVER_PLUGINS_FEATURE,
             ARKSHOP_UI_PLUGIN_FEATURE,
-            ARKSHOP_WALLET_FEATURE,
-            ARKSHOP_GROUP_WALLET_FEATURE,
-            ARKSHOP_SHARED_WALLET_FEATURE,
             IMPROVED_COMMANDS_PLUGIN_FEATURE,
             SERVER_PLUGIN_LIBRARY_FEATURE,
             SERVER_PLUGIN_MANAGEMENT_FEATURE,
@@ -417,7 +409,6 @@ async function main() {
             DINO_GENDER_FEATURE,
             STRYDER_SOUL_GRANTS_FEATURE,
             TITAN_SOUL_GRANTS_FEATURE,
-            independentShopFeature,
             platformShopFeature,
             'steam-branches-v1',
           ],

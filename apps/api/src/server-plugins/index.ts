@@ -14,7 +14,6 @@ import {
 import {
   ARKSHOP_UI_PLUGIN_FEATURE,
   IMPROVED_COMMANDS_PLUGIN_FEATURE,
-  defaultShopMode,
   gameBranch,
   instanceTarget,
   isHostOnline,
@@ -44,7 +43,6 @@ import type {
   GameBranch,
   Host,
   Instance,
-  PluginArchive,
   PluginBatchUninstallRequest,
   PluginBatchUninstallResult,
   PluginInstallRequest,
@@ -57,9 +55,9 @@ import type {
   ServerPluginsView,
 } from '@ark-control/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, open, stat, unlink } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { createWriteStream } from 'node:fs';
+import { mkdir, open, unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
@@ -77,7 +75,6 @@ import { pluginUninstallCommands, uninstallStopState } from './uninstall';
 import type { UninstallBatchRecord } from './uninstall';
 
 const activeStates = ['queued', 'leased', 'executing', 'cancelling'];
-const builtinName = 'ArkControlShop-Windows-x64.zip';
 const packageKey = (branch: GameBranch, pluginId: PluginKey) => `${branch}:${pluginId}`;
 const archiveAction = 'plugins.install';
 
@@ -137,8 +134,6 @@ function uninstallAvailability(
 
 @Injectable()
 export class ServerPluginsService {
-  private builtin: { path: string; mtime: number; archive: PluginArchive } | null = null;
-
   constructor(
     @Inject(Database) private readonly db: Database,
     @Inject(ControlService) private readonly control: ControlService,
@@ -151,31 +146,6 @@ export class ServerPluginsService {
       this.db.workspaceId,
       `${parse(z.uuid(), archiveId)}.zip`,
     );
-  }
-
-  private async builtinPackage() {
-    for (const path of [
-      resolve('../../artifacts', builtinName),
-      resolve('artifacts', builtinName),
-    ]) {
-      const info = await stat(path).catch(() => null);
-      if (!info?.isFile() || info.size < 4 || info.size > PLUGIN_ARCHIVE_LIMIT) continue;
-      if (
-        this.builtin?.path === path &&
-        this.builtin.mtime === info.mtimeMs &&
-        this.builtin.archive.size === info.size
-      )
-        return this.builtin;
-      const hash = createHash('sha256');
-      for await (const bytes of createReadStream(path)) hash.update(bytes as Buffer);
-      this.builtin = {
-        path,
-        mtime: info.mtimeMs,
-        archive: { id: 'builtin', size: info.size, sha256: hash.digest('hex') },
-      };
-      return this.builtin;
-    }
-    return null;
   }
 
   private async snapshot(connection?: Connection) {
@@ -201,13 +171,11 @@ export class ServerPluginsService {
   }
 
   async view(): Promise<ServerPluginsView> {
-    const [snapshot, modes, installs, uninstalls, packages, builtin] = await Promise.all([
+    const [snapshot, installs, uninstalls, packages] = await Promise.all([
       this.snapshot(),
-      this.db.list('shop-modes'),
       this.db.listBy('commands', 'kind', 'install-plugins'),
       this.db.listBy('commands', 'kind', 'uninstall-plugin'),
       this.db.list('plugin-packages'),
-      this.builtinPackage(),
     ]);
     const visible = snapshot.instances
       .filter(
@@ -283,13 +251,9 @@ export class ServerPluginsService {
           null,
       };
     });
-    const byScope = new Map(modes.map(({ id, mode }) => [id, mode]));
     return {
       maps,
-      scopes: playerScopes(visible).map((scope) => ({
-        ...scope,
-        mode: byScope.get(scope.id) ?? defaultShopMode,
-      })),
+      scopes: playerScopes(visible),
       packages: packages.map(
         ({ pluginId, pluginName, dependencies, branch, name, uploadedAt }) => ({
           pluginId,
@@ -300,7 +264,6 @@ export class ServerPluginsService {
           uploadedAt,
         }),
       ),
-      builtinShop: !!builtin,
       canUpload: allowed(archiveAction),
     };
   }
@@ -431,17 +394,10 @@ export class ServerPluginsService {
         return { commandIds: previous.commandIds };
       }
 
-      const [shop, snapshot, packages] = await Promise.all([
-        this.db.get('shop-modes', input.scopeId, connection),
+      const [snapshot, packages] = await Promise.all([
         this.snapshot(connection),
         this.db.list('plugin-packages', connection),
       ]);
-      const mode = shop?.mode ?? defaultShopMode;
-      const oppositeShop = mode === 'independent' ? 'arkshop' : 'ark-control-shop';
-      const wantsBuiltin =
-        legacyPlugins.includes('ark-control-shop') ||
-        targets.some(({ pluginId }) => pluginId === 'ark-control-shop');
-      const builtin = wantsBuiltin ? await this.builtinPackage() : null;
       const byPackage = new Map(packages.map((item) => [item.id, item]));
       const commands: Command[] = [];
       const names = new Set<string>();
@@ -472,8 +428,6 @@ export class ServerPluginsService {
             `「${map.name}」已安装选中的插件，请刷新选择。`,
             409,
           );
-        if (plugins.includes(oppositeShop))
-          throw new BusinessError('PLUGIN_SHOP_MODE', '请选择当前商店模式对应的插件。', 409);
         if (
           unsupportedPlugin(plugins, features) ||
           (targets.length && !features.includes(SERVER_PLUGIN_LIBRARY_FEATURE)) ||
@@ -489,10 +443,7 @@ export class ServerPluginsService {
 
         const items = plugins.map((pluginId) => {
           const item = byPackage.get(packageKey(branch, pluginId));
-          const archive =
-            item?.archive ??
-            (pluginId === 'ark-control-shop' ? builtin?.archive : undefined) ??
-            null;
+          const archive = item?.archive ?? null;
           if (!archive && (targets.length || !installed.includes(pluginId)))
             throw new BusinessError(
               'PLUGIN_PACKAGE_MISSING',
@@ -753,13 +704,7 @@ export class ServerPluginsService {
     const plan = parse(pluginPlanSchema, task.payload);
     const archive = plan.items.find((item) => item.pluginId === pluginId)?.archive;
     if (!archive) throw new BusinessError('PLUGIN_PACKAGE_MISSING', '任务没有此安装包。', 404);
-    const builtin = archive.id === 'builtin' ? await this.builtinPackage() : null;
-    const path =
-      archive.id === 'builtin'
-        ? builtin?.archive.sha256 === archive.sha256
-          ? builtin.path
-          : null
-        : this.archivePath(archive.id);
+    const path = this.archivePath(archive.id);
     const file = path ? await open(path, 'r').catch(() => null) : null;
     if (!file)
       throw new BusinessError(

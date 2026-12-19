@@ -110,7 +110,8 @@ export class QqCoinCommands {
   ) {
     if (!settings.coinDouble.enabled) return '此互通组尚未启用金币翻倍。';
     const stake = parseCoins(args);
-    if (!stake) return '用法 ' + settings.aliases['coin-double'][0] + ' 金额。';
+    if (!stake)
+      return '用法 ' + (instanceId ? '/' : '') + settings.aliases['coin-double'][0] + ' 金额。';
     return this.play(
       player,
       {

@@ -1,7 +1,6 @@
 #include <Kits.h>
 
 #include <DBHelper.h>
-#include <ArkPermissions.h>
 #include <Points.h>
 
 #include "ArkShop.h"
@@ -105,26 +104,8 @@ namespace ArkShop::Kits
 			return false;
 		}
 
-		const std::string permissions = kit_entry.value("Permissions", "");
-		if (permissions.empty())
-		{
-			return true;
-		}
-
-		const FString fpermissions(permissions);
-
-		TArray<FString> groups;
-		fpermissions.ParseIntoArray(groups, L",", true);
-
-		for (const auto& group : groups)
-		{
-			if (ArkApi::Tools::IsPluginLoaded("Permissions") && Permissions::IsPlayerInGroup(steam_id, group))
-			{
-				return true;
-			}
-		}
-
-		return false;
+// The platform validates membership before reserving a kit.
+return true;
 	}
 
 	/**

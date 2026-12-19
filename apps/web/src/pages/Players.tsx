@@ -48,16 +48,13 @@ import DinoGrantDialog from '@/components/DinoGrantDialog';
 import MaterialGrantDialog from '@/components/MaterialGrantDialog';
 
 const taskLabels: Record<string, string> = {
-  sync: '同步余额与权限',
   coins: '调整金币',
   'vip-grant': '发放 / 续期 VIP',
   'vip-revoke': '撤销 VIP',
   ban: '封禁用户',
   unban: '解除封禁',
   logout: '玩家自助下线',
-  'shop-read': '读取插件配置',
-  'shop-publish': '发布商店',
-  'independent-shop-purchase': '独立商店购买',
+  'platform-suicide': '自杀扣费',
   'platform-buy': '购买商品',
   'platform-transfer': '转账',
   'platform-sell': '出售物资',
@@ -163,10 +160,7 @@ export default function Players() {
     (player) => playerKey(player.scopeId, player.steamId) === materialTarget,
   );
   const [exporting, setExporting] = useState(false);
-  const independentShop = data?.shopMode === 'independent';
-  const platformShop = data?.shopMode === 'platform';
-  const taskLabel = (kind: string) =>
-    platformShop && kind === 'sync' ? '同步 VIP 权限' : taskLabels[kind]!;
+  const taskLabel = (kind: string) => taskLabels[kind]!;
   const [review, setReview] = useState<{
     entry: LedgerEntry;
     outcome: 'delivered' | 'failed';
@@ -194,7 +188,7 @@ export default function Players() {
     return () => clearInterval(timer);
   }, [load, tab]);
   useEffect(() => {
-    if (!platformShop || tab !== 0) return;
+    if (tab !== 0) return;
     let pending = false;
     const refresh = async () => {
       if (pending || document.hidden) return;
@@ -213,10 +207,9 @@ export default function Players() {
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [refreshBalances, platformShop, scopeId, tab]);
+  }, [refreshBalances, scopeId, tab]);
   const close = useCallback(() => setDialog(null), []);
   const add = useCallback(() => setDialog({ kind: 'add' }), []);
-  const configure = useCallback(() => setDialog({ kind: 'settings' }), []);
   const handleQuery = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => search(event.target.value),
     [search],
@@ -318,7 +311,7 @@ export default function Players() {
           steamId: player?.steamId,
           kind: dialog.kind,
           idempotencyKey: dialog.requestId,
-          reason: String(values.reason || '管理员主动同步'),
+          reason: String(values.reason || '管理员操作'),
           ...(dialog.kind === 'coins' ? { amount: Number(values.amount) } : {}),
           ...(dialog.kind.startsWith('vip-')
             ? { group: values.group, hours: Number(values.hours) || 24 }
@@ -340,6 +333,11 @@ export default function Players() {
             : {}),
           ...(dialog.kind === 'unban' ? { banId: dialog.ban?.id } : {}),
         });
+        if (task?.status === 'succeeded' && dialog.kind.startsWith('vip-')) {
+          await load();
+          notify(t(dialog.kind === 'vip-revoke' ? 'VIP 已撤销。' : 'VIP 已更新。'));
+          return;
+        }
         const balance = task && applySettlement(task);
         if (typeof balance === 'number') {
           notify(t('金币已调整，结算后余额 {{balance}}。', { balance }));
@@ -351,11 +349,9 @@ export default function Players() {
     },
     [dialog, scopeId, load, applySettlement, notify, t],
   );
-  const groups = data?.settings?.vipGroups ?? (independentShop ? ['VIP'] : []);
+  const groups = data?.settings?.vipGroups ?? [];
   const vipOptions =
-    dialog?.kind === 'vip-revoke' && !independentShop
-      ? [...new Set([...(dialog.player?.vip ?? []).map(({ group }) => group), ...groups])]
-      : groups;
+    dialog?.kind === 'vip-revoke' ? (dialog.player?.vip ?? []).map(({ group }) => group) : groups;
   const fields: Field[] = !dialog
     ? []
     : dialog.kind === 'add'
@@ -376,7 +372,7 @@ export default function Players() {
                 label: '允许发放的 VIP 组',
                 kind: 'textarea',
                 required: true,
-                helper: '每行一个 VIP 组。有效 VIP 可享受独立商店的会员价。',
+                helper: '每行一个 VIP 等级。优先使用商店定时奖励中的等级。',
               },
             ]
           : dialog.kind === 'resolve'
@@ -410,11 +406,7 @@ export default function Players() {
                         min: -100000000,
                         max: 100000000,
                         step: '1',
-                        helper: independentShop
-                          ? '正数发放，负数扣除。直接更新本互通组的独立商店余额。'
-                          : platformShop
-                            ? '正数发放，负数扣除。提交后直接更新平台余额。'
-                            : '正数发放，负数扣除；以 ArkShop 实际余额为准。',
+                        helper: '正数发放，负数扣除。提交后直接更新平台余额。',
                       },
                     ]
                   : []),
@@ -422,7 +414,7 @@ export default function Players() {
                   ? [
                       {
                         key: 'group',
-                        label: independentShop ? 'VIP 组' : 'VIP 权限组',
+                        label: 'VIP 等级',
                         kind: 'select' as const,
                         required: true,
                         options: vipOptions.map((group) => ({ value: group, label: group })),
@@ -474,7 +466,7 @@ export default function Players() {
                   : []),
                 {
                   key: 'reason',
-                  label: dialog.kind === 'sync' ? '同步说明' : '操作原因',
+                  label: '操作原因',
                   required: true,
                   kind: 'textarea' as const,
                 },
@@ -496,7 +488,7 @@ export default function Players() {
                 ip: false,
                 device: false,
                 shared: false,
-                reason: dialog?.kind === 'sync' ? '管理员主动同步' : '',
+                reason: '',
               };
   return (
     <>
@@ -505,11 +497,6 @@ export default function Players() {
         description="按互通组管理玩家、金币、VIP 与封禁，保留每次操作的结果。"
         action={
           <Stack direction="row" gap={1}>
-            {independentShop && (
-              <Button onClick={configure} disabled={!scopeId}>
-                {t('VIP 设置')}
-              </Button>
-            )}
             <Button variant="contained" startIcon={<PlusIcon />} onClick={add} disabled={!scopeId}>
               {t('添加玩家')}
             </Button>
@@ -556,23 +543,12 @@ export default function Players() {
               ))}
             </TextField>
           </Stack>
-          {data?.shopMode && (
-            <Alert severity="info" sx={{ mb: 3 }}>
-              {t(
-                platformShop
-                  ? '金币由平台统一结算。主机助手离线时仍可查询和调整余额，VIP 权限需单独同步。'
-                  : independentShop
-                    ? '金币和 VIP 来自当前互通组的独立商店。已采集的 IP 与玩家绑定的设备会显示在档案中。'
-                    : '在线玩家的金币会定期从 ArkShop 读取。离线玩家可手动同步余额与权限。',
-              )}
-            </Alert>
-          )}
-          {platformShop && balanceError && (
+          {balanceError && (
             <Alert severity="warning" sx={{ mb: 2 }}>
               {t('余额刷新失败，显示上次查询结果。')} {balanceError}
             </Alert>
           )}
-          {(platformShop || data?.shopMode === 'arkshop') && !groups.length && (
+          {!groups.length && (
             <Alert severity="info" sx={{ mb: 3 }}>
               {t('请在商店管理的定时奖励配置中添加可发放的 VIP 权限组。')}
             </Alert>
@@ -595,8 +571,7 @@ export default function Players() {
                 const card =
                   binding &&
                   [
-                    vip.map(({ group }) => group).join('、') ||
-                      (player.vipUpdatedAt || independentShop ? '普通玩家' : 'VIP 待同步'),
+                    vip.map(({ group }) => group).join('、') || '普通玩家',
                     currentMap?.name,
                     mapProfile?.tribe?.value?.name ?? (mapProfile?.tribe ? '无部落' : undefined),
                     mapProfile?.gameName?.value ?? player.gameName,
@@ -611,7 +586,7 @@ export default function Players() {
                 const economyTask = data.tasks.find(
                   (task) =>
                     task.steamId === player.steamId &&
-                    ['sync', 'coins', 'vip-grant', 'vip-revoke'].includes(task.kind),
+                    ['coins', 'vip-grant', 'vip-revoke'].includes(task.kind),
                 );
                 return (
                   <Surface key={player.id}>
@@ -664,14 +639,13 @@ export default function Players() {
                         </Box>
                         <Box sx={{ minWidth: 140 }}>
                           <Typography variant="h4">
-                            {player.balance ?? t(data.shopMode === 'arkshop' ? '未同步' : '—')}{' '}
+                            {player.balance ?? '—'}{' '}
                             <Typography component="span" variant="body2">
                               {t('金币')}
                             </Typography>
                           </Typography>
                           <Typography variant="caption" color="text.secondary">
-                            {t(data.shopMode === 'arkshop' ? '余额采样' : '余额更新')}{' '}
-                            {formatDate(player.balanceUpdatedAt)}
+                            {t('余额更新')} {formatDate(player.balanceUpdatedAt)}
                           </Typography>
                         </Box>
                       </Stack>
@@ -717,16 +691,13 @@ export default function Players() {
                       )}
                       <Divider sx={{ my: 2 }} />
                       <Stack direction="row" gap={1} flexWrap="wrap">
-                        {(independentShop
-                          ? ['coins', 'vip-grant', 'vip-revoke']
-                          : ['sync', 'coins', 'vip-grant', 'vip-revoke']
-                        ).map((kind) => (
+                        {['coins', 'vip-grant', 'vip-revoke'].map((kind) => (
                           <Button
                             size="small"
                             key={kind}
                             disabled={
                               (kind === 'vip-grant' && !groups.length) ||
-                              (kind === 'vip-revoke' && !groups.length && !player.vip.length)
+                              (kind === 'vip-revoke' && !player.vip.length)
                             }
                             onClick={() => action(kind, player)}
                           >
@@ -836,13 +807,7 @@ export default function Players() {
             {t(exporting ? '正在导出…' : '导出本组完整流水')}
           </Button>
           <Alert severity="info">
-            {t(
-              independentShop
-                ? '消费流水记录独立商店的扣款和发货结果。发货结果未知时，可在商店管理中核实订单。'
-                : data?.shopMode === 'platform'
-                  ? '等待交付超过 2 分钟或结果未知的订单可以人工核实。先检查游戏背包和日志，确认后不会再次发货。'
-                  : '操作超时会标记为结果未知，核实前不会自动重发。消费流水来自 ArkShop 实际日志，未记录的事件无法凭余额恢复。',
-            )}
+            {t('等待交付超过 2 分钟或结果未知的订单可以人工核实。请先核对游戏日志。')}
           </Alert>
           {data?.platformReview?.map((entry) => (
             <Alert key={entry.id} severity="warning">
@@ -1032,8 +997,7 @@ export default function Players() {
               ? [
                   dialog.player.name,
                   dialog.player.steamId,
-                  platformShop &&
-                    dialog.kind === 'coins' &&
+                  dialog.kind === 'coins' &&
                     t('当前余额 {{balance}}', {
                       balance:
                         data?.players.find((p) => p.id === dialog.player!.id)?.balance ?? '—',

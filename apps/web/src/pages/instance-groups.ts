@@ -1,4 +1,4 @@
-import type { Instance } from '@ark-control/common';
+import { mapDisplayOrder, type Instance } from '@ark-control/common';
 
 type MapIdentity = Pick<Instance, 'clusterId' | 'id' | 'createdAt'>;
 
@@ -13,7 +13,7 @@ export function groupInstances<T extends MapIdentity>(instances: readonly T[]) {
   return [...byCluster]
     .map(([id, maps]) => ({
       id,
-      maps: maps.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)),
+      maps: maps.sort(mapDisplayOrder),
     }))
     .sort(
       (a, b) =>

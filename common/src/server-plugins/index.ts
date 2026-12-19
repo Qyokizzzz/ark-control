@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import type { ShopMode } from '@common/management';
 import { DINO_GRANT_PLUGIN } from '@common/management/dino-grants';
 import { PLAYER_GRANTS_FEATURE } from '@common/management/player-grants';
 import { PLAYER_GUARD_FEATURE, PLAYER_GUARD_PLUGIN } from '@common/management/player-guard';
@@ -23,7 +22,6 @@ export const pluginIdSchema = z.enum([
   'permissions',
   'arkshop',
   'arkshop-ui',
-  'ark-control-shop',
   'improved-commands',
   DINO_GRANT_PLUGIN,
   PLAYER_GUARD_PLUGIN,
@@ -53,18 +51,13 @@ export const serverPlugins: Record<
     name: 'ArkShop',
     folder: 'ArkShop',
     dll: 'ArkShop.dll',
-    officialUrl: 'https://ark-server-api.com/resources/ase-arkshop.36/',
+    officialUrl: '',
   },
   'arkshop-ui': {
     name: 'ArkShopUI',
     folder: 'ArkShopUI',
     dll: 'ArkShopUI.dll',
     officialUrl: 'https://ark-server-api.com/resources/arkshopui.28/',
-  },
-  'ark-control-shop': {
-    name: '独立商店插件',
-    folder: 'ArkControlShop',
-    dll: 'ArkControlShop.dll',
   },
   [DINO_GRANT_PLUGIN]: {
     name: '恐龙与物资发放插件',
@@ -144,13 +137,10 @@ export function unsupportedPlugin(ids: readonly PluginKey[], features: readonly 
   });
 }
 
-export const shopPluginIds = (mode: ShopMode): ServerPluginId[] =>
-  mode !== 'independent' ? ['arkapi', 'permissions', 'arkshop'] : ['arkapi', 'ark-control-shop'];
-
 export function requiredPlugins(selection: readonly ServerPluginId[]) {
   const ids = new Set(selection);
   if (ids.has('arkshop-ui') || ids.has('improved-commands')) ids.add('arkshop');
-  if (ids.has('arkshop')) ids.add('permissions');
+  if (ids.has('improved-commands')) ids.add('permissions');
   if (ids.size) ids.add('arkapi');
   return pluginIdSchema.options.filter((id) => ids.has(id));
 }
@@ -257,7 +247,7 @@ export function pluginDependents(
 }
 
 export const pluginArchiveSchema = z.object({
-  id: z.union([z.uuid(), z.literal('builtin')]),
+  id: z.uuid(),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   size: z.number().int().positive().max(PLUGIN_ARCHIVE_LIMIT),
 });
@@ -445,9 +435,8 @@ export interface PluginMap {
 }
 
 export interface ServerPluginsView {
-  scopes: (PlayerScope & { mode: ShopMode })[];
+  scopes: PlayerScope[];
   maps: PluginMap[];
   packages: Omit<PluginPackage, 'id' | 'archive'>[];
-  builtinShop: boolean;
   canUpload: boolean;
 }

@@ -1,6 +1,5 @@
 #include "ArkShop.h"
 #include <Tools.h>
-#include <ArkPermissions.h>
 #include <ArkShopUIHelper.h>
 #include <Kits.h>
 #include <Orders.h>
@@ -184,19 +183,13 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
     }
     auto id=RequestId();
     json request={{"id",id},{"steamId",std::to_string(steam)},{"kind",kind},{"amount",amount},
-      {"quantity",quantity},{"groups",json::array({"Default"})},
+{"quantity",quantity},
       {"expiresAt",std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()+25s).count()}};
     if(config.contains("ArkControlPublication") && config.at("ArkControlPublication").is_string())
       request["publicationId"]=config.at("ArkControlPublication");
     if(!product.empty())request["product"]=product;
     if(target)request["target"]=std::to_string(target);
-    if (!ArkApi::Tools::IsPluginLoaded("Permissions")) {
-      if (kind != "login") Whisper(pc,"Permissions 未加载，平台商店暂不可用。");
-      return false;
-    }
-    auto groups=Permissions::GetPlayerGroups(steam);
-    for(const auto& group:groups) request["groups"].push_back(group.ToString());
     if(!orders->Submit(id,steam,!!deliver,Clock::now()+30s,std::move(request))){
       if(kind!="login")Whisper(pc,"上一笔订单正在处理，请稍后再试。");
       return false;

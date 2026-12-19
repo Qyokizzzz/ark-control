@@ -4,6 +4,8 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   defaultPlayerCommandAliases,
+  mapDisplayOrder,
+  mapPublicAddress,
   adminPlayerCommandKinds,
   activeManagement,
   emptyPlayer,
@@ -82,6 +84,36 @@ const weekdays = new Intl.DateTimeFormat('sv-SE', {
   month: '2-digit',
   day: '2-digit',
 });
+const bindingTime = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+function remainingVipTime(ms: number) {
+  const minutes = Math.ceil(ms / 60000);
+  return [
+    Math.floor(minutes / 1440) + '天',
+    (Math.floor(minutes / 60) % 24) + '小时',
+    (minutes % 60) + '分钟',
+  ]
+    .filter((item) => !item.startsWith('0'))
+    .join('');
+}
+function onlineTime(seconds: number) {
+  if (!seconds) return '暂无记录（上线后开始记录）';
+  return [
+    Math.floor(seconds / 3600) + '小时',
+    (Math.floor(seconds / 60) % 60) + '分钟',
+    Math.floor(seconds % 60) + '秒',
+  ]
+    .filter((item) => !item.startsWith('0'))
+    .join('');
+}
 const economyTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
   month: '2-digit',
@@ -120,7 +152,7 @@ export function drawPlayerPrize(prizes: PlayerLinkSettings['lottery'], random = 
 }
 
 function eventCommand(text: string) {
-  return /^\s*(?:(?:<@!?[^\s<>]+>\s*|@[^\s<>]+\s+))*(\/[^\s]+)(?:\s+([^\r\n]*))?$/u.exec(
+  return /^\s*(?:(?:<@!?[^\s<>]+>\s*|@[^\s<>]+\s+))*(\/?[a-zA-Z0-9_\-\p{Script=Han}]{1,30})(?:\s+([^\r\n]*))?$/u.exec(
     text.trim(),
   );
 }
@@ -266,6 +298,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     at: string,
     connection: Connection,
     tribe?: PlayerPresenceEvent['tribe'],
+    character?: PlayerPresenceEvent['character'],
   ) {
     const scopeId = playerScope(instance);
     const key = playerKey(scopeId, identity.steamId);
@@ -295,6 +328,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       ].slice(-30),
       mapProfiles: mergePlayerMapProfile(base, instance.id, at, {
         gameName: observedName,
+        character,
         tribe: tribe ? { id: String(tribe.id), name: shortName(tribe.name) } : tribe,
       }),
       ...(latest && tribe !== undefined
@@ -320,7 +354,14 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       )
         return;
       for (const event of events)
-        await this.observedPlayer(current, event.player, event.at, connection, event.tribe);
+        await this.observedPlayer(
+          current,
+          event.player,
+          event.at,
+          connection,
+          event.tribe,
+          event.character,
+        );
     });
   }
 
@@ -374,11 +415,6 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
   async gameCommand(instance: Instance, event: NativePlayerCommand) {
     const scopeId = playerScope(instance);
     const { kind } = event;
-    if (kind === 'bind') {
-      const stored = await this.db.get('player-link-settings', scopeId);
-      const alias = stored?.aliases?.bind?.[0] ?? defaultPlayerCommandAliases.bind[0];
-      return `在 QQ 群 @机器人 发送 ${alias} ${event.player.steamId}，即可绑定这个 SteamID。`;
-    }
     const reply = await this.savedReply(hash('game', instance.id, event.id), async (connection) => {
       const current = await this.db.get('instances', instance.id, connection);
       if (!current || current.hostId !== instance.hostId || playerScope(current) !== scopeId)
@@ -389,29 +425,22 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       const settings = playerLinkSettingsSchema.parse(stored);
       const alias = event.command ?? defaultPlayerCommandAliases[kind][0]!;
       if (resolvePlayerCommand(settings.aliases, alias) !== kind)
-        return `指令已更新，可使用 ${settings.aliases[kind].join(' 或 ')}。`;
-      if (kind === 'logout') return this.logout(player, connection, current.id);
-      if (kind === 'profile') return this.economySummary(player, connection);
+        return `指令已更新，可使用 ${settings.aliases[kind].map((name) => '/' + name).join(' 或 ')}。`;
       if (kind === 'red-packet-claim')
         return this.coins.claimPacket(player, connection, current.id);
       if (kind === 'coin-double')
         return this.coins.double(settings, player, event.argument ?? '', connection, current.id);
-      if (kind === 'coin-transfer')
-        return this.transfer(settings, player, event.argument ?? '', connection, {
-          instanceId: current.id,
-        });
       return this.reward(settings, player, kind, connection, current.id);
     });
     return reply.text;
   }
 
-  private async logout(player: ManagedPlayer, connection: Connection, instanceId?: string) {
+  private async logout(player: ManagedPlayer, connection: Connection) {
     await this.management.enqueue(
       {
         kind: 'logout',
         scopeId: player.scopeId,
         steamId: player.steamId,
-        instanceId,
         idempotencyKey: randomUUID(),
         reason: '玩家自助下线',
       },
@@ -425,19 +454,16 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     player: ManagedPlayer,
     args: string,
     connection: Connection,
-    source: { instanceId: string } | { groupId: string; event: QqEvent },
+    source: { groupId: string; event: QqEvent },
   ) {
-    const fromGame = 'instanceId' in source;
     const alias = settings.aliases['coin-transfer'][0];
-    const usage = fromGame
-      ? `用法 ${alias} SteamID 金额。`
-      : `用法 ${alias} @玩家 金额，也可以填写对方的 SteamID。`;
+    const usage = `用法 ${alias} @玩家 金额，也可以填写对方的 SteamID。`;
     const tokens = args.trim().split(/\s+/u);
     const amount = parseCoins(tokens.pop() ?? '');
     if (amount === undefined) return usage;
     const reference = tokens.join(' ');
     let targetSteamId = steamIdSchema.safeParse(reference).data;
-    if (!fromGame && !targetSteamId) {
+    if (!targetSteamId) {
       const mentions = new Set(
         [...reference.matchAll(/<@!?([^<>\s]{1,200})>/gu)].map(([, id]) => id),
       );
@@ -463,46 +489,30 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       { steamId: target.steamId, name: shortName(target.name) },
       amount,
       connection,
-      fromGame ? source.instanceId : undefined,
     );
   }
 
-  private async economySummary(observed: ManagedPlayer, connection: Connection) {
-    const { mode, data: player } = await this.management.playerEconomy(observed, connection);
+  private playerEconomy(player: ManagedPlayer) {
     const now = Date.now();
-    const knownVip = mode === 'independent' || player.vipUpdatedAt !== null;
-    const vip = knownVip
-      ? player.vip
-          .filter((entry) => !entry.expiresAt || Date.parse(entry.expiresAt) > now)
-          .map((entry) => shortName(entry.group))
-          .join('、') || '普通玩家'
-      : '待同步';
+    const active = player.vip.filter(
+      (entry) => !entry.expiresAt || Date.parse(entry.expiresAt) > now,
+    );
+    const vip = active.length
+      ? active.map((entry) => shortName(entry.group)).join('、')
+      : 'Default';
+    const duration = active.length
+      ? active
+          .map((entry) =>
+            entry.expiresAt ? remainingVipTime(Date.parse(entry.expiresAt) - now) : '永久',
+          )
+          .join('、')
+      : '永久';
     const balance = player.balance === null ? '待同步' : player.balance.toString();
-    const result = `VIP ${vip}\n金币余额 ${balance}`;
-    const stale = (value: string | null) => !value || now - Date.parse(value) > 120000;
-    if (
-      mode === 'independent' ||
-      (!stale(player.vipUpdatedAt) && (mode === 'platform' || !stale(player.balanceUpdatedAt)))
-    )
-      return result;
-    try {
-      await this.management.enqueue(
-        {
-          kind: 'sync',
-          scopeId: player.scopeId,
-          steamId: player.steamId,
-          reason: '玩家联动 · 查询资料',
-          idempotencyKey: hash('profile-sync', player.id, String(Math.floor(now / 120000))),
-        },
-        connection,
-      );
-    } catch (error) {
-      if (!(error instanceof BusinessError)) throw error;
-    }
+    const result = { vip, duration, balance };
     return result;
   }
 
-  private async playerDetails(player: ManagedPlayer, connection: Connection) {
+  private async playerDetails(player: ManagedPlayer, connection: Connection, boundAt?: string) {
     const now = Date.now();
     const maps = (await this.db.list('instances', connection)).filter(
       (instance) => playerScope(instance) === player.scopeId,
@@ -528,20 +538,32 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const location = online ?? last;
     const gameName =
       (location && player.mapProfiles?.[location.id]?.gameName?.value) ?? player.gameName;
-    const tribes = maps.flatMap((map) => {
-      const tribe = player.mapProfiles?.[map.id]?.tribe;
-      if (tribe)
-        return [
-          `${shortName(map.name)} · ${tribe.value ? shortName(tribe.value.name) || tribe.value.id : '无部落'}`,
-        ];
-      return [];
-    });
+    const { vip, duration, balance } = this.playerEconomy(player);
+    const profile = location ? player.mapProfiles?.[location.id] : undefined;
+    const tribe = profile?.tribe
+      ? profile.tribe.value
+      : location && location.id === player.lastMapId && player.tribeId
+        ? { id: player.tribeId, name: player.tribeName }
+        : undefined;
+    const unknown = tribe === null ? '无部落' : '待采集';
+    const character = profile?.character?.value;
     return [
-      `SteamID ${player.steamId}`,
-      `游戏名称 ${shortName(gameName ?? '') || '待采集'}`,
-      `${online ? '当前地图' : '下线前地图'} ${location ? shortName(location.name) : '待采集'}`,
-      `各地图部落${tribes.length ? `\n${tribes.join('\n')}` : ' 待采集'}`,
-      await this.economySummary(player, connection),
+      '[会员等级] ' + vip,
+      '[VIP时长] ' + duration,
+      '[金币余额] ' + balance,
+      '[角色名字] ' + (shortName(gameName ?? '') || '待采集'),
+      '[角色等级] ' + (character?.level ?? '待采集'),
+      '[部落名称] ' + (shortName(tribe?.name ?? '') || unknown),
+      '[所在地图] [' +
+        (location ? shortName(location.name) : '待采集') +
+        ']（' +
+        (online ? '在线' : '离线') +
+        '）',
+      '[角色ID] ' + (character?.id ?? '待采集'),
+      '[部落ID] ' + (tribe?.id ?? unknown),
+      '[SteamID] ' + player.steamId,
+      '[累计在线] ' + onlineTime(player.onlineSeconds),
+      '[绑定时间] ' + (boundAt ? bindingTime.format(new Date(boundAt)) : '未绑定'),
     ].join('\n');
   }
 
@@ -621,8 +643,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       }
       if (priorTask && (priorTask.status === 'failed' || priorTask.status === 'uncertain'))
         return `${labels[kind]}的发放需要服主在经济流水核对。`;
-      if (priorTask && priorTask.status !== 'succeeded')
-        return `${labels[kind]}已提交，等待商店到账。`;
+      if (priorTask && priorTask.status !== 'succeeded') return `${labels[kind]}已提交，等待结算。`;
       const awarded =
         !priorTask?.payload?.coinActivity && typeof priorTask?.result?.amount === 'number'
           ? priorTask.result.amount
@@ -725,7 +746,10 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       },
       connection,
     );
-    if (multiplier) return '打卡已提交，将按当前游戏权限组发放金币，到账以经济流水为准。';
+    if (multiplier)
+      return task?.status === 'succeeded'
+        ? `打卡成功，获得 ${task.result?.amount} 金币。`
+        : '打卡未结算，请核对流水。';
     if (!reward)
       return (
         '本次未中奖。下次可在北京时间 ' + economyTime.format(now.getTime() + interval) + ' 抽奖。'
@@ -817,7 +841,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
         text = task.result.message;
       else if (task?.error) text = task.error;
     }
-    await this.client.reply(bot, event.group_openid, event.id, text);
+    await this.client.reply(bot, event.group_openid, event.id, text, event.author.member_openid);
   }
 
   private async receiveNickname(
@@ -849,6 +873,20 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const settings = playerLinkSettingsSchema.parse(stored);
     const command = resolvePlayerCommand(settings.aliases, alias);
     if (!command) return '';
+    if (command === 'direct') {
+      if (args) return '发送 ' + settings.aliases.direct[0] + ' 即可查看本服直连地址。';
+      const maps = (await this.db.list('instances', connection))
+        .filter((map) => map.status === 'running' && playerScope(map) === settings.scopeId)
+        .sort(mapDisplayOrder);
+      const hosts = new Map(
+        (await this.db.list('hosts', connection)).map((host) => [host.id, host.address]),
+      );
+      const entries = maps.map((map) => {
+        const { sessionName, endpoint } = mapPublicAddress(map, hosts.get(map.hostId));
+        return sessionName.replace(/[\r\n]+/gu, ' ') + '\n' + (endpoint ?? '主机未填写服务器 IP');
+      });
+      return '【本服直连】\n' + (entries.join('\n') || '暂无正在运行的地图。');
+    }
     const nickname = qqNickname(event);
     const admin = adminCommands.has(command);
     if (admin && event.author.member_role !== 'owner' && event.author.member_role !== 'admin')
@@ -891,7 +929,11 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       if (!actor) return authorizeHint;
       const player = await this.db.get('managed-players', actor.id, connection);
       if (command === 'profile')
-        return player ? this.economySummary(player, connection) : 'VIP 待同步\n金币余额 待同步';
+        return this.playerDetails(
+          player ?? emptyPlayer(settings.scopeId, actor.steamId, actor.steamId),
+          connection,
+          actor.boundAt,
+        );
       if (!player) return '还没有同步到你的游戏角色。';
       if (command === 'logout') {
         if (args) return '发送 ' + settings.aliases.logout[0] + ' 即可下线自己的角色。';
@@ -948,8 +990,12 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
         playerKey(settings.scopeId, steamId),
         connection,
       );
-      if (!player) return '该玩家资料暂未同步。';
-      return this.playerDetails(player, connection);
+      if (!player && !selected) return '该玩家资料暂未同步。';
+      return this.playerDetails(
+        player ?? emptyPlayer(settings.scopeId, steamId, steamId),
+        connection,
+        selected?.boundAt,
+      );
     }
     if (!selected) return '请 @ 一名在本群绑定的玩家。若 QQ 未传递 @ 信息，可用该玩家的 SteamID。';
 
@@ -960,8 +1006,12 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     if (command === 'coins') {
       const amount = parseCoins(tokens.at(-1) ?? '');
       if (amount === undefined) return `用法 ${settings.aliases.coins[0]} @玩家 金额。`;
-      await this.coins.submit(target, { amount }, reason, connection, { idempotencyKey: id });
-      return `已提交给 ${shortName(target.name)} 的 ${amount} 金币发放，到账以经济流水为准。`;
+      const task = await this.coins.submit(target, { amount }, reason, connection, {
+        idempotencyKey: id,
+      });
+      return task.status === 'succeeded'
+        ? `已为 ${shortName(target.name)} 发放 ${amount} 金币。`
+        : '金币未结算，请核对流水。';
     }
     const vip = tokens.at(-2) ?? '';
     const daysText = tokens.at(-1) ?? '';
@@ -985,8 +1035,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       },
       connection,
     );
-    if (!task) throw fail('REWARD_TARGET_UNAVAILABLE', '当前互通组没有可用的商店执行目标。');
-    return `已提交给 ${shortName(target.name)} 的 ${vip} 发放，有效期 ${days} 天。`;
+    if (task?.status !== 'succeeded')
+      throw fail('VIP_GRANT_FAILED', '未能发放 VIP，请核对操作流水。');
+    return `已为 ${shortName(target.name)} 发放 ${vip}，增加 ${days} 天。`;
   }
 
   private mentionIds(event: QqEvent) {

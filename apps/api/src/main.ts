@@ -60,7 +60,6 @@ import {
   ManagementController,
   AgentManagementController,
   BranchUpdatesService,
-  IndependentShopService,
 } from '@/management';
 import {
   AgentDinoGrantsController,
@@ -136,7 +135,6 @@ class HealthController {
     PlayerGuardService,
     PlayerLinksService,
     QqCoinCommands,
-    IndependentShopService,
     BranchUpdatesService,
     ServerFilesService,
     ServerPluginsService,

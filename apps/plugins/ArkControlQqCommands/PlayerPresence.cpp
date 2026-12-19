@@ -15,6 +15,8 @@ Clock::time_point nextSample;
 struct Profile {
   uint64 key;
   ArkControl::PlayerIdentity player;
+  uint64 characterId{};
+  int characterLevel{};
   int tribeId{};
   std::string tribeName;
   bool operator==(const Profile&) const = default;
@@ -78,6 +80,9 @@ void Process(std::stop_token stop) {
           if (profile.tribeId) tribe = {{"id", profile.tribeId}, {"name", profile.tribeName}};
           json event{{"player", profile.player.ToJson()}, {"tribe", std::move(tribe)},
               {"stream", "presence"}, {"id", ArkControl::Id()}, {"at", ArkControl::Timestamp()}};
+          if (profile.characterId && profile.characterLevel > 0) {
+            event["character"] = {{"id", std::to_string(profile.characterId)}, {"level", profile.characterLevel}};
+          }
           if (!Spool::Publish(std::move(event))) continue;
         }
         online.emplace(profile.key, std::move(profile));
@@ -87,9 +92,12 @@ void Process(std::stop_token stop) {
   }
 }
 
-void CaptureTribe(AShooterPlayerController* player, Profile& profile) {
+void CaptureProfile(AShooterPlayerController* player, Profile& profile) {
   auto* state = player->GetShooterPlayerState();
-  if (!state || state->IsPendingKillPending() || !state->IsInTribe()) return;
+  if (!state || state->IsPendingKillPending()) return;
+  profile.characterId = ArkApi::IApiUtils::GetPlayerID(player);
+  profile.characterLevel = state->GetCharacterLevel();
+  if (!state->IsInTribe()) return;
   auto* tribe = state->MyTribeDataField();
   if (!tribe || tribe->TribeIDField() <= 0) return;
   profile.tribeId = tribe->TribeIDField();
@@ -118,7 +126,7 @@ void SampleOnlinePlayers() {
       const auto key = (static_cast<uint64>(static_cast<uint32>(weak.ObjectSerialNumber)) << 32) |
           static_cast<uint32>(weak.ObjectIndex);
       online.players.push_back(Profile{key, std::move(*identity)});
-      CaptureTribe(player, online.players.back());
+      CaptureProfile(player, online.players.back());
     }
     {
       std::unique_lock lock(mutex, std::try_to_lock);

@@ -3,7 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { defaultPlayerCommandAliases, defaultPlayerSuicideSettings } from '@ark-control/common';
+import {
+  gamePlayerCommands,
+  defaultPlayerCommandAliases,
+  defaultPlayerSuicideSettings,
+} from '@ark-control/common';
 import type { AgentInstance } from '@ark-control/common';
 import { nativePlayerRelays } from './native-player-events';
 import { pluginDirectory } from './shop';
@@ -17,7 +21,7 @@ describe('native QQ command alias sync', () => {
         const instance = {
           id: randomUUID(),
           status: 'running',
-          qqCommands: defaultPlayerCommandAliases,
+          qqCommands: gamePlayerCommands(defaultPlayerCommandAliases, defaultPlayerSuicideSettings),
         } as unknown as AgentInstance;
         const dir = pluginDirectory(root, instance.id, 'ArkControlQqCommands');
         const inbox = join(
@@ -68,7 +72,7 @@ describe('native QQ command alias sync', () => {
           id: randomUUID(),
           name: '孤岛',
           status: 'stopped',
-          qqCommands: defaultPlayerCommandAliases,
+          qqCommands: gamePlayerCommands(defaultPlayerCommandAliases, defaultPlayerSuicideSettings),
         } as unknown as AgentInstance;
         const other = { ...map, id: randomUUID() };
         const directory = pluginDirectory(root, map.id, 'ArkControlQqCommands');
@@ -89,12 +93,10 @@ describe('native QQ command alias sync', () => {
         await qq.cycle([map, other]);
         expect(JSON.parse(await readFile(commandsPath(map.id), 'utf8')).lottery).toEqual(['/抽奖']);
         await expect(readFile(commandsPath(other.id))).rejects.toMatchObject({ code: 'ENOENT' });
-        map.qqCommands = {
-          ...defaultPlayerCommandAliases,
-          lottery: ['/抽奖', '/cj'],
-          logout: ['/dc'],
-          suicide: { ...defaultPlayerSuicideSettings, enabled: true, shopMode: 'arkshop' },
-        };
+        map.qqCommands = gamePlayerCommands(
+          { ...defaultPlayerCommandAliases, lottery: ['抽奖', 'cj'] },
+          { ...defaultPlayerSuicideSettings, enabled: true },
+        );
         await qq.cycle([map]);
         expect(JSON.parse(await readFile(commandsPath(map.id), 'utf8'))).toEqual(map.qqCommands);
         expect(request).not.toHaveBeenCalled();
@@ -104,6 +106,7 @@ describe('native QQ command alias sync', () => {
           at: new Date().toISOString(),
           stream: 'presence',
           player: { steamId: '76561198000000001', steamName: 'Steam', gameName: '角色' },
+          character: { id: '437366667', level: 105 },
           tribe: { id: 123, name: '海岸部落' },
         };
         const outbox = join(dirname(commandsPath(map.id)), 'outbox', 'presence');

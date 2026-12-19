@@ -7,7 +7,6 @@ import {
   permissionsFromMask,
 } from '@ark-control/common';
 import type {
-  ArkShopWalletBinding,
   Instance,
   PermissionTarget,
   WorkspaceInfo,
@@ -107,8 +106,8 @@ export async function requireGameAccess(
     const maps = await db.listBy('instances', 'clusterId', clusterId, connection);
     if (
       !maps.length &&
-      !(await db.get('arkshop-wallets', scope, connection))?.groupWallet &&
-      (await db.get('shop-modes', scope, connection))?.mode !== 'platform'
+      !(await db.get('shop-publications', scope, connection)) &&
+      !(await db.listBy('managed-players', 'scopeId', scope, connection)).length
     )
       throw new BusinessError('NOT_FOUND', '当前工作空间没有这个互通组。', 404);
     requireAccess(action, { kind: 'cluster', clusterId });
@@ -121,16 +120,7 @@ export async function requireGameAccess(
     requireAccess(action, instanceTarget(instance));
     return;
   }
-  const wallet = await db.get('arkshop-wallets', scope, connection);
-  if (!wallet?.groupWallet)
-    throw new BusinessError('NOT_FOUND', '当前工作空间没有这个独立服。', 404);
-  requireAccess(action, groupWalletTarget(wallet));
-}
-
-export function groupWalletTarget(wallet: ArkShopWalletBinding): Target {
-  return wallet.id.startsWith('cluster:')
-    ? { kind: 'cluster', clusterId: wallet.id.slice(8) }
-    : { kind: 'map', instanceId: wallet.id.slice(9), hostId: wallet.hostId };
+  throw new BusinessError('NOT_FOUND', '当前工作空间没有这个独立服。', 404);
 }
 
 export function gameTarget(instance: Instance) {

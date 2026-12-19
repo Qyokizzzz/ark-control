@@ -174,16 +174,12 @@ export const commandPermission = {
   'uninstall-plugin': 'plugins.install',
 } as const satisfies Record<import('@common/types').Command['kind'], WorkspacePermission>;
 export const managementPermission = {
-  sync: 'commerce.write',
   coins: 'commerce.write',
   'vip-grant': 'commerce.write',
   'vip-revoke': 'commerce.write',
   ban: 'players.ban',
   unban: 'players.ban',
   logout: 'players.write',
-  'shop-read': 'shop.write',
-  'shop-publish': 'shop.write',
-  'wallet-bind': 'shop.write',
   'wallet-notify': 'commerce.write',
 } as const satisfies Record<import('@common/types').ManagementTask['kind'], WorkspacePermission>;
 export function workspaceCan(

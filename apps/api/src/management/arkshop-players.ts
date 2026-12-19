@@ -1,4 +1,4 @@
-import type { EconomyLink, Instance, Json, PlayerPresence } from '@ark-control/common';
+import type { ManagedPlayer, Instance, Json, PlayerPresence } from '@ark-control/common';
 
 const jsonObject = (value: Json | undefined) =>
   value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
@@ -16,15 +16,9 @@ function rewardGroups(config: Record<string, Json> | undefined) {
 
 export function arkShopVipGroups(
   config: Record<string, Json> | undefined,
-  links: readonly (Pick<EconomyLink, 'config'> | null)[],
-  legacy: readonly string[],
+  defaults: readonly string[],
 ): string[] {
-  const groups = rewardGroups(config);
-  if (groups) return groups;
-  const hostGroups = links
-    .map((link) => rewardGroups(link?.config))
-    .filter((keys) => keys !== null);
-  return hostGroups.length ? [...new Set(hostGroups.flat())] : legacy.filter(isAssignableVipGroup);
+  return rewardGroups(config) ?? defaults.filter(isAssignableVipGroup);
 }
 
 export function preferredPlayerMap(
@@ -45,4 +39,13 @@ export function preferredPlayerMap(
     )
     .sort((a, b) => Date.parse(b.sampledAt) - Date.parse(a.sampledAt))[0];
   return (latest && maps.get(latest.instanceId)) || maps.get(lastMapId ?? '') || running[0];
+}
+
+export function activeVipGroups(player: Pick<ManagedPlayer, 'vip'>, now = Date.now()) {
+  return [
+    'Default',
+    ...(player.vip ?? [])
+      .filter((entry) => !entry.expiresAt || Date.parse(entry.expiresAt) > now)
+      .map((entry) => entry.group),
+  ];
 }

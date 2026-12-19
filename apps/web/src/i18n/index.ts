@@ -249,11 +249,10 @@ const en: Record<string, string> = {
     'Add a map or obtain permissions to select installation targets.',
   安装包与地图的游戏分支不同: 'The package targets a different game branch.',
   这张地图已安装此插件: 'This map already has the plugin.',
-  请先切换互通组的商店模式: 'Change the cluster’s shop mode first.',
   等待主机助手检测前置插件: 'Waiting for the host agent to check prerequisites.',
   '缺少前置插件：{{plugins}}': 'Missing prerequisites: {{plugins}}',
-  'ArkShopUI 需要官方 ArkShop 3.02+，目标地图还需启用模组 {{id}}。':
-    'ArkShopUI requires official ArkShop 3.02+ and the enabled Workshop mod {{id}} on the target map.',
+  'ArkShopUI 需要平台版 ArkShop 4.03+，目标地图还需启用模组 {{id}}。':
+    'ArkShopUI requires platform ArkShop 4.03+ and the enabled Workshop mod {{id}} on the target map.',
   上传: 'Upload',
   插件: 'Plugin',
   游戏分支: 'Game branch',
@@ -294,42 +293,25 @@ const en: Record<string, string> = {
   '启动失败，请查看地图日志': 'Startup failed. Check the map logs',
   已生效: 'Applied',
   请更新主机助手: 'Update ArkHostAgent',
-  '发布前，请在目标地图安装 ASE ArkApi、Permissions 和 ArkShop。':
-    'Install ASE ArkApi, Permissions, and ArkShop on the target maps before publishing.',
-  '先读取各地图的 ArkShop 配置。确认发布后逐图备份，运行中的地图会重新加载商店。':
-    'Read each map’s ArkShop configuration first. Confirming backs up each map and reloads the shop on running maps.',
-  '草稿或组内地图已变化，请重新预检。':
-    'The draft or cluster maps have changed. Run the preflight again.',
-  正在读取主机配置: 'Reading host configuration',
-  配置已读取: 'Configuration read',
   配置一致: 'Configuration matches',
   '新增 {{added}}，修改 {{modified}}，移除 {{removed}}':
     '{{added}} added, {{modified}} changed, {{removed}} removed',
-  '保存商店草稿后即可发布。你可以从已读取的地图载入配置。':
-    'Save a shop draft to continue. You can load configuration from any map already read.',
   重新预检: 'Retry preflight',
   确认发布: 'Confirm publish',
   '发布预检失败。': 'Publish preflight failed.',
-  '需要 ASE ArkApi 3.51+、官方 ArkShop 3.02+ 和 Visual C++ 2022 运行库。请在目标地图启用创意工坊模组。':
-    'Requires ASE ArkApi 3.51+, official ArkShop 3.02+, and the Visual C++ 2022 runtime. Enable the Workshop mod on the target maps.',
   商店界面: 'Shop interface',
   同一互通组共享用户和经济: 'Maps in the same cluster share players and economy',
   未同步: 'Not synced',
-  '同步 VIP 权限': 'Sync VIP permissions',
-  '金币由平台统一结算。主机助手离线时仍可查询和调整余额，VIP 权限需单独同步。':
-    'Platform balances can be viewed and adjusted even when the host agent is offline. Sync VIP permissions separately.',
   '正数发放，负数扣除。提交后直接更新平台余额。':
     'Enter a positive amount to credit or a negative amount to debit the platform balance.',
   '金币已调整，结算后余额 {{balance}}。': 'Coins adjusted. Balance after settlement: {{balance}}.',
+  'VIP 已撤销。': 'VIP revoked.',
+  'VIP 已更新。': 'VIP updated.',
   '当前余额 {{balance}}': 'Current balance {{balance}}',
   '余额刷新失败，显示上次查询结果。': 'Balance refresh failed. Showing the last known balance.',
-  '在线玩家的金币会定期从 ArkShop 读取。离线玩家可手动同步余额与权限。':
-    'Online balances refresh from ArkShop. Use Sync balance and permissions to check an offline player.',
   '互通组 / 独立服': 'Cluster / Standalone server',
-  商店模式: 'Shop mode',
   '搜索商品名称或 ID': 'Search by product name or ID',
   '未找到匹配的商品。': 'No matching products.',
-  独立商店订单: 'Independent shop orders',
   返回商品管理: 'Back to products',
   终止启动: 'Terminate startup',
   取消启动: 'Cancel startup',

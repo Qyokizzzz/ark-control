@@ -24,7 +24,7 @@
    WEB_ORIGIN=https://your-account.github.io
    ```
 
-4. 将独立商店插件包放进 `shared/artifacts/`。使用好友联机时，将已构建的 `ArkConnect.exe` 和 EasyTier 组件分别放到 `shared/native/ArkConnect/dist/` 和 `shared/native/ArkConnect/vendor/`。这些目录在后续发布中持续使用。
+4. 使用好友联机时，将已构建的 `ArkConnect.exe` 和 EasyTier 组件分别放到 `shared/native/ArkConnect/dist/` 和 `shared/native/ArkConnect/vendor/`。这些目录在后续发布中持续使用。
 5. 从手工部署或另一个 Linux 用户切换时，用原用户停止旧后台并释放 `API_PORT`。若旧后台由 PM2 管理，可用 `pm2 delete ark-control-api` 移除旧进程。在 Actions 运行 **Deploy Ark Control**，之后推送默认分支会自动部署。Pages 地址形如 `https://your-account.github.io/ark-control/#/hosts`。跨站登录续期需要浏览器支持分区 Cookie。
 
 ## Windows 主机助手下载

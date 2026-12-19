@@ -7,7 +7,6 @@
 #include <fstream>
 #include <shellapi.h>
 
-#include <ArkPermissions.h>
 #include <DBHelper.h>
 #include <Kits.h>
 #include <Points.h>
@@ -18,7 +17,6 @@
 #include <ArkShopUIHelper.h>
 
 #pragma comment(lib, "ArkApi.lib")
-#pragma comment(lib, "Permissions.lib")
 
 DECLARE_HOOK(AShooterGameMode_HandleNewPlayer, bool, AShooterGameMode*, AShooterPlayerController*, UPrimalPlayerData*, AShooterCharacter*, bool);
 DECLARE_HOOK(AShooterGameMode_Logout, void, AShooterGameMode*, AController*);

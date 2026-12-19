@@ -5,9 +5,9 @@
 ## 部署
 
 1. 备份后台数据库和游戏插件配置。停止互通组全部地图，更新 ark-control API、前端及主机助手。API 启动时需要在自己的 MySQL 库中建表的权限。
-2. 在商店管理选择互通组，切换为「ArkShop · 平台账本」。原版和独立商店仍为可选模式。各模式的余额和礼包次数独立。新玩家从零开始，旧 resources 中的玩家资料不导入，也不会被本次初始化删除。
-3. 保留 ASE ArkApi、Permissions。使用图形界面时保留 ArkShopUI 和它的客户端模组。停服后备份并替换原版 ArkShop，上传安装包时选择 Ark Shop 类型，给组内每张地图安装平台版。勿与 ArkControlShop 或原版 ArkShop 同时运行。安装后确认 ArkShop/PluginInfo.json 含 ArkControlPlatform=1。
-4. 使用平台版 ArkShop 4.02 及配套主机助手，在商店管理中保存草稿并点击「发布共享配置」。升级后已有草稿也要发布一次。每个互通组共用一份已发布配置，改动草稿不会改变交易价格。旧版本地图更新前暂停按商品配置结算，后台和 QQ 调账仍可用。
+2. 平台玩家表按工作区、互通组和 SteamID 隔离。旧插件余额和 VIP 不会自动导入。
+3. 保留 ASE ArkApi。使用图形界面时保留 ArkShopUI 和它的客户端模组。停服后备份并替换原版 ArkShop，上传安装包时选择 Ark Shop 类型，给组内每张地图安装平台版。勿与 ArkControlShop 或原版 ArkShop 同时运行。安装后确认 ArkShop/PluginInfo.json 含 ArkControlPlatform=1。
+4. 使用平台版 ArkShop 4.03 及配套主机助手，在商店管理中保存草稿并点击「发布共享配置」。升级后已有草稿也要发布一次。每个互通组共用一份已发布配置，改动草稿不会改变交易价格。旧版本地图更新前暂停按商品配置结算，后台和 QQ 调账仍可用。
 5. 同一主机上的地图直接读取 `game-data/arkshop-catalogs/<发布版本 ID>/config.json`。各地图的 ArkShop/config.json 只记录版本引用，首次替换前备份到 game-data/shop-backups。已安装的 ArkShopUI 单独同步热键。运行中通过 ArkShop.Reload 重载，停服或新增地图在启动时同步。
 6. 启动地图，重新登录。给测试玩家加金币并检查游戏、后台和 QQ 三处余额，购买后观察「用户管理 → 任务与流水」。停服后再调整一次，重新登录核对余额。
 
@@ -22,14 +22,14 @@
 - arkshop_players 使用 workspace_id、scope_id、SteamId 联合主键。scope_id 采用 cluster:组名 或 instance:地图ID。Points 为可用余额，Reserved 为购买预扣，TotalSpent 为已完成消费，Kits 保存次数，version 防止旧余额推送覆盖新余额。profile 存放其他玩家信息。
 - 交易由 API 结算。游戏进程通过 ShooterGame/Saved/ArkShopPlatform 文件队列与助手交换请求、结果和回执。游戏内购买需助手和 API 在线。后台与 QQ 的平台金币结算不要求地图启动。在线玩家通过订单响应或 ArkShop.PlatformBalance 同步，上线和传服时载入快照。仅可信游戏主机可接入。
 - 购买在发货前预扣，失败回执撤销预扣，出售在成功回执后入账。超过两分钟无回执或交付不确定时，由有金币写权限的管理员在「用户管理 → 任务与流水」对照玩家背包和游戏日志人工确认。结算操作不会重新发货。处理前不要清理队列文件。
-- 直接同步写入的旧接口 SpendPoints、SetPoints、ChangeKitAmount 不支持。依赖这些接口的其他插件（如收费自杀）需单独适配。VIP 权限仍由 Permissions 管理。平台版未验证所有第三方 UI 和模组。
+- 直接同步写入的旧接口 SpendPoints、SetPoints、ChangeKitAmount 不支持。依赖这些接口的其他插件需单独适配。VIP 等级和到期时间由平台玩家表的 VIP 字段保存。平台版未验证所有第三方 UI 和模组。
 
 ## 构建与验证
 
-从仓库根目录使用 x64 MSVC、CMake 和对应的 ASE SDK。PERMISSIONS_SDK 指向同时包含 ArkPermissions.h 与 Permissions.lib 的目录。
+从仓库根目录使用 x64 MSVC、CMake 和对应的 ASE SDK。
 
 ```powershell
-cmake -S apps/plugins/ArkShop -B build/arkshop -A x64 -DARKAPI_SDK=C:/sdk/ARK-Server-API -DPERMISSIONS_SDK=C:/sdk/Permissions/Public -DBUILD_TESTING=ON
+cmake -S apps/plugins/ArkShop -B build/arkshop -A x64 -DARKAPI_SDK=C:/sdk/ARK-Server-API -DBUILD_TESTING=ON
 cmake --build build/arkshop --config Release
 ctest --test-dir build/arkshop -C Release --output-on-failure
 cmake --install build/arkshop --prefix build/arkshop/package --config Release

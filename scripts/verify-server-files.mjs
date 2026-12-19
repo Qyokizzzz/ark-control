@@ -503,17 +503,6 @@ export async function verifyServerFiles(context) {
   );
   await api(`/server-files/tasks/${cancelledDelete.id}/retry`, 'POST', undefined, 400);
   await api(
-    '/management/actions',
-    'POST',
-    {
-      scopeId: `instance:${reservedMap.id}`,
-      kind: 'shop-read',
-      reason: '旧助手能力拦截',
-      idempotencyKey: randomUUID(),
-    },
-    400,
-  );
-  await api(
     '/server-files/tasks',
     'POST',
     {

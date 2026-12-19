@@ -7,6 +7,7 @@ export const playerTable = `CREATE TABLE IF NOT EXISTS arkshop_players (
   scope_id VARCHAR(112) NOT NULL,
   SteamId CHAR(17) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   Points INT NOT NULL DEFAULT 0,
+  VIP JSON NULL,
   TotalSpent BIGINT UNSIGNED NOT NULL DEFAULT 0,
   Reserved INT UNSIGNED NOT NULL DEFAULT 0,
   Kits JSON NOT NULL,
@@ -22,14 +23,13 @@ export const playerTable = `CREATE TABLE IF NOT EXISTS arkshop_players (
 type Client = Pool | PoolConnection;
 
 export async function saveProfile(client: Client, workspace: string, player: ManagedPlayer) {
-  // Profile updates (presence, notes, permissions) must never replace account data.
-  const profile = { ...player };
+  // Only the account transaction may change balance or VIP.
+  const profile: Partial<ManagedPlayer> = { ...player };
   delete profile.balanceVersion;
-  if (profile.balanceWalletSignature === 'platform') {
-    profile.balance = null;
-    profile.balanceUpdatedAt = null;
-    delete profile.balanceWalletSignature;
-  }
+  delete profile.balance;
+  delete profile.balanceUpdatedAt;
+  delete profile.vip;
+  delete profile.vipUpdatedAt;
   await client.execute(
     `INSERT INTO arkshop_players(workspace_id,scope_id,SteamId,Kits,profile)
      VALUES(?,?,?,JSON_OBJECT(),?) ON DUPLICATE KEY UPDATE profile=VALUES(profile)`,
@@ -55,9 +55,7 @@ export async function readProfiles(
     args.push(filter.value!);
   }
   const [rows] = await client.query<RowDataPacket[]>(
-    `SELECT p.profile,p.Points,p.version,p.updated_at,JSON_UNQUOTE(JSON_EXTRACT(m.body,'$.mode')) AS mode
-     FROM arkshop_players p LEFT JOIN resources m ON m.workspace_id=p.workspace_id
-       AND m.kind='shop-modes' AND m.id=p.scope_id
+    `SELECT p.profile,p.Points,p.version,p.updated_at,p.VIP FROM arkshop_players p
      WHERE p.workspace_id=?` +
       where +
       ' ORDER BY p.updated_at DESC,p.player_id LIMIT ?',
@@ -66,12 +64,11 @@ export async function readProfiles(
   return rows.map((row) => {
     const profile: ManagedPlayer =
       typeof row.profile === 'string' ? JSON.parse(row.profile) : row.profile;
-    if (row.mode === 'platform') {
-      profile.balance = row.Points;
-      profile.balanceVersion = Number(row.version);
-      profile.balanceUpdatedAt = new Date(row.updated_at).toISOString();
-      profile.balanceWalletSignature = 'platform';
-    }
+    profile.vip = (typeof row.VIP === 'string' ? JSON.parse(row.VIP) : row.VIP) ?? [];
+    profile.vipUpdatedAt = new Date(row.updated_at).toISOString();
+    profile.balance = row.Points;
+    profile.balanceVersion = Number(row.version);
+    profile.balanceUpdatedAt = new Date(row.updated_at).toISOString();
     return profile;
   });
 }

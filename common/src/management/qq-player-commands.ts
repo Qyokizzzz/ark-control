@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maxCoinChange as playerSuicideMaxPrice } from './qq-coin-activities';
 import { playerEventSchema } from './player-events';
 import {
   STRYDER_SPECIES_ID,
@@ -10,7 +11,6 @@ import {
 } from './dino-grants';
 import { getMaterialGrantItem, materialGrantInputSchema, previewDinoGrant } from './player-grants';
 import { coinDoubleSettingsSchema, coinRobSettingsSchema } from './qq-coin-activities';
-import type { ShopMode } from './independent-shop';
 
 export const QQ_COMMANDS_PLUGIN = 'ark-control-qq-commands';
 export const QQ_COMMANDS_FEATURE = 'qq-player-commands-v1';
@@ -25,13 +25,18 @@ export const gamePlayerCommandKinds = [
   'welcome',
   'check-in',
   'lottery',
-  'profile',
-  'logout',
   'red-packet-claim',
   'coin-double',
-  'coin-transfer',
 ] as const;
-export const ordinaryPlayerCommandKinds = ['bind', ...gamePlayerCommandKinds, 'coin-rob'] as const;
+export const ordinaryPlayerCommandKinds = [
+  'bind',
+  'direct',
+  'profile',
+  'logout',
+  'coin-transfer',
+  ...gamePlayerCommandKinds,
+  'coin-rob',
+] as const;
 export const adminPlayerCommandKinds = ['lookup', 'coins', 'vip', 'red-packet-send'] as const;
 export const playerCommandKinds = [
   ...ordinaryPlayerCommandKinds,
@@ -41,24 +46,26 @@ export type PlayerCommandKind = (typeof playerCommandKinds)[number];
 export type GamePlayerCommandKind = (typeof gamePlayerCommandKinds)[number];
 export type PlayerCommandAliases = Record<PlayerCommandKind, string[]>;
 export const defaultPlayerCommandAliases: PlayerCommandAliases = {
-  bind: ['/绑定'],
-  welcome: ['/新手礼包'],
-  'check-in': ['/打卡'],
-  lottery: ['/抽奖'],
-  profile: ['/我的信息'],
-  logout: ['/下线'],
-  'red-packet-claim': ['/抢红包'],
-  'coin-rob': ['/抢钱'],
-  'coin-double': ['/金币翻倍'],
-  'coin-transfer': ['/转账'],
-  lookup: ['/查询资料', '/资料'],
-  coins: ['/加金币'],
-  vip: ['/加VIP'],
-  'red-packet-send': ['/发红包'],
+  bind: ['绑定'],
+  direct: ['直连'],
+  welcome: ['新手礼包'],
+  'check-in': ['打卡'],
+  lottery: ['抽奖'],
+  profile: ['我的信息'],
+  logout: ['下线'],
+  'red-packet-claim': ['抢红包'],
+  'coin-rob': ['抢钱'],
+  'coin-double': ['金币翻倍'],
+  'coin-transfer': ['转账'],
+  lookup: ['查询资料', '资料'],
+  coins: ['加金币'],
+  vip: ['加VIP'],
+  'red-packet-send': ['发红包'],
 };
 
+export const playerCommandName = (command: string) => command.trim().replace(/^\//u, '');
 export const normalizePlayerCommand = (command: string) =>
-  command.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  playerCommandName(command).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 export function resolvePlayerCommand(aliases: PlayerCommandAliases, label: string) {
   const command = normalizePlayerCommand(label);
   return playerCommandKinds.find((kind) =>
@@ -67,12 +74,16 @@ export function resolvePlayerCommand(aliases: PlayerCommandAliases, label: strin
 }
 const playerCommandAliasSchema = z
   .string()
-  .trim()
-  .regex(
-    /^\/[a-zA-Z0-9_\-\p{Script=Han}]{1,30}$/u,
-    '指令须以 / 开头，后接 1–30 个汉字、字母、数字、下划线或连字符。',
+  .transform(playerCommandName)
+  .pipe(
+    z
+      .string()
+      .regex(
+        /^[a-zA-Z0-9_\-\p{Script=Han}]{1,30}$/u,
+        '指令可填写 1–30 个汉字、字母、数字、下划线或连字符。',
+      ),
   );
-export const playerSuicideMaxPrice = 2_147_483_647;
+export { playerSuicideMaxPrice };
 const suicidePrice = z.number().int().min(0).max(playerSuicideMaxPrice);
 const suicideSettingsSchema = z.object({
   enabled: z.boolean(),
@@ -83,7 +94,7 @@ const suicideSettingsSchema = z.object({
 export type PlayerSuicideSettings = z.infer<typeof suicideSettingsSchema>;
 export const defaultPlayerSuicideSettings: PlayerSuicideSettings = {
   enabled: false,
-  aliases: ['/kill', '/zs', '/自杀'],
+  aliases: ['kill', 'zs', '自杀'],
   requirePermission: false,
   prices: { normal: 100, handcuffed: 10000, noglin: 10000 },
 };
@@ -91,8 +102,18 @@ export const playerSuicideSettingsSchema = suicideSettingsSchema.default(() =>
   structuredClone(defaultPlayerSuicideSettings),
 );
 export type GamePlayerCommands = Record<GamePlayerCommandKind, string[]> & {
-  suicide?: PlayerSuicideSettings & { shopMode: ShopMode };
+  suicide?: PlayerSuicideSettings;
 };
+export function gamePlayerCommands(
+  aliases: PlayerCommandAliases,
+  suicide: PlayerSuicideSettings,
+): GamePlayerCommands {
+  const withSlash = (items: string[]) => items.map((name) => '/' + playerCommandName(name));
+  const game = Object.fromEntries(
+    gamePlayerCommandKinds.map((kind) => [kind, withSlash(aliases[kind])]),
+  ) as Record<GamePlayerCommandKind, string[]>;
+  return { ...game, suicide: { ...suicide, aliases: withSlash(suicide.aliases) } };
+}
 const aliasMapSchema = z
   .record(z.enum(playerCommandKinds), z.array(playerCommandAliasSchema).min(1).max(8))
   .superRefine((aliases, context) => {
@@ -131,13 +152,16 @@ function migrateAliases(value: unknown, reserved: string[] = []) {
     return command;
   };
   if (!('lookup' in aliases) && obsoleteNickname !== undefined && Array.isArray(aliases.profile)) {
-    const own = aliases.profile.filter((alias) => alias === '/我的信息');
-    const lookup = aliases.profile.filter((alias) => alias !== '/我的信息');
-    aliases.profile = own.length ? own : [nextAlias('/我的信息')];
-    if (lookup.length < 8 && !used.has('/查询资料')) lookup.unshift(nextAlias('/查询资料'));
-    aliases.lookup = lookup.length ? lookup : [nextAlias('/查询资料')];
+    const own = aliases.profile.filter(
+      (alias) => typeof alias === 'string' && playerCommandName(alias) === '我的信息',
+    );
+    const lookup = aliases.profile.filter((alias) => !own.includes(alias));
+    aliases.profile = own.length ? own : [nextAlias('我的信息')];
+    if (lookup.length < 8 && !used.has('查询资料')) lookup.unshift(nextAlias('查询资料'));
+    aliases.lookup = lookup.length ? lookup : [nextAlias('查询资料')];
   }
   for (const kind of [
+    'direct',
     'logout',
     'red-packet-claim',
     'red-packet-send',
@@ -155,13 +179,18 @@ export const playerCommandAliasesSchema = z.preprocess(
 
 export const nativePlayerCommandSchema = playerEventSchema.extend({
   stream: z.literal('commands'),
-  // Accept queued events from older map plugins so the server can reply with the new entry point.
-  kind: z.enum([...gamePlayerCommandKinds, 'bind']),
-  command: playerCommandAliasSchema.optional(),
+  kind: z.enum(gamePlayerCommandKinds),
+  command: z
+    .string()
+    .regex(/^\/[a-zA-Z0-9_\-\p{Script=Han}]{1,30}$/u)
+    .optional(),
   argument: z.string().max(80).optional(),
 });
 export const playerPresenceEventSchema = playerEventSchema.extend({
   stream: z.literal('presence'),
+  character: z
+    .object({ id: z.string().regex(/^[1-9]\d{0,19}$/), level: z.number().int().positive() })
+    .optional(),
   tribe: z
     .object({ id: z.number().int().positive(), name: z.string().max(120) })
     .nullable()

@@ -78,8 +78,8 @@ void Orders::Advance(Order& order, bool stop) {
   if (stop && stage != Stage::Finalizing) {
     // No new request may leave during shutdown. The game callbacks are already removed.
     if (order.purchase && !order.rejected)
-      order.receipt = order.attempted ? Outcome{"uncertain", "商店卸载前已尝试发货。"}
-                                      : Outcome{"failed", "商店已卸载，未发货。"};
+      order.receipt = order.attempted ? Outcome{"uncertain", "插件卸载前已尝试执行。"}
+                                      : Outcome{"failed", "插件已卸载，未执行。"};
   } else if (stage == Stage::New) {
     try {
       order.rejected = Clock::now() >= order.deadline || !Write(record("request"), order.request);
@@ -138,7 +138,7 @@ void Orders::Run() noexcept {
       catch (...) { failed = true; }
     }
     if (failed && (!reported || stop))
-      std::fprintf(stderr, "[ArkControlShop] order I/O failed%s\n", stop ? " during unload" : ", retrying");
+      std::fprintf(stderr, "[ArkControlPayments] order I/O failed%s\n", stop ? " during unload" : ", retrying");
     reported = failed;
     if (stop) return;
     std::lock_guard lock(mutex_);

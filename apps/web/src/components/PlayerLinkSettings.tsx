@@ -20,6 +20,7 @@ import {
   coinDoubleSettingsSchema,
   coinRobSettingsSchema,
   defaultPlayerCommandAliases,
+  playerCommandName,
   defaultPlayerSuicideSettings,
   gamePlayerCommandKinds,
   maxCoinBalance,
@@ -47,6 +48,7 @@ const title = (player: PlayerLinkSummary) =>
 const coinInput = { min: 0, max: 100000000, step: 1 };
 const commandLabels: Record<PlayerCommandKind, string> = {
   bind: '绑定 Steam',
+  direct: '直连',
   welcome: '新手礼包',
   'check-in': '打卡',
   lottery: '抽奖',
@@ -331,8 +333,7 @@ function LinkEditor({
         <Typography variant="subtitle1">指令设置</Typography>
         {canConfigure && (
           <Typography variant="body2" color="text.secondary">
-            输入以 / 开头的指令，按回车添加。每项可保留多个指令，游戏和 QQ 群共用标有「游戏 /
-            QQ」的指令。
+            输入指令名称，按回车添加，可设置多个别名。设置和群聊中直接填写名称，例如「打卡」，游戏内输入「/打卡」。
           </Typography>
         )}
         {commandSections.map(({ title, kinds }) => (
@@ -364,7 +365,7 @@ function LinkEditor({
                         ...settings,
                         aliases: {
                           ...settings.aliases,
-                          [kind]: aliases.map((alias) => alias.trim()),
+                          [kind]: aliases.map(playerCommandName),
                         },
                       })
                     }
@@ -407,7 +408,7 @@ function LinkEditor({
           onChange={(_, aliases) =>
             onChange({
               ...settings,
-              suicide: { ...settings.suicide, aliases: aliases.map((alias) => alias.trim()) },
+              suicide: { ...settings.suicide, aliases: aliases.map(playerCommandName) },
             })
           }
           renderInput={(params) => (
@@ -448,7 +449,7 @@ function LinkEditor({
           ))}
         </Stack>
         <Typography variant="body2" color="text.secondary">
-          同时符合多个状态时收最高价。收费从 ArkShop 扣除，三个价格填 0 时免费。
+          同时符合多个状态时收最高价。收费从平台金币余额扣除，三个价格填 0 时免费。
         </Typography>
         <FormControlLabel
           label="限制自杀权限"
@@ -650,15 +651,20 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
             在 QQ 群 @机器人 发送「{activeAliases.bind[0]} SteamID」即可绑定并使用群指令。
           </Typography>
           <Typography variant="body2">
-            游戏内可直接使用{' '}
-            {(['profile', 'welcome', 'check-in', 'lottery'] as const)
-              .map((kind) => `「${activeAliases[kind][0]}」`)
-              .join('、')}
-            。游戏与 QQ 群共享领奖记录。
+            群内发送「{activeAliases.direct[0]}」查看本服直连地址，无需绑定。绑定后发送「
+            {activeAliases.profile[0]}」查看角色、会员和金币信息。
           </Typography>
           <Typography variant="body2">
-            管理员发送「{activeAliases['red-packet-send'][0]} 总金币 份数」发红包。 玩家可在游戏或
-            QQ 发送「{activeAliases['red-packet-claim'][0]}」领取。
+            游戏内可直接使用
+            {gamePlayerCommandKinds
+              .filter((kind) => kind !== 'coin-double' || draft.coinDouble.enabled)
+              .map((kind) => '「/' + activeAliases[kind][0] + '」')
+              .join('、')}
+            。游戏与群内共用领奖记录。
+          </Typography>
+          <Typography variant="body2">
+            管理员发送「{activeAliases['red-packet-send'][0]} 总金币 份数」发红包，玩家在群内发送「
+            {activeAliases['red-packet-claim'][0]}」领取。
           </Typography>
           {draft.coinRob.enabled && (
             <Typography variant="body2">
@@ -667,13 +673,13 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
           )}
           {draft.coinDouble.enabled && (
             <Typography variant="body2">
-              在游戏或 QQ 发送「{activeAliases['coin-double'][0]}{' '}
-              金额」。成功按倍率结算，失败扣除投入金币。
+              群内发送「{activeAliases['coin-double'][0]} 金额」，游戏内发送「/
+              {activeAliases['coin-double'][0]} 金额」。成功按倍率结算，失败扣除投入金币。
             </Typography>
           )}
           <Typography variant="body2">
-            在 QQ 发送「{activeAliases['coin-transfer'][0]} @玩家 金额」，或在游戏中发送「
-            {activeAliases['coin-transfer'][0]} SteamID 金额」，可向同一互通组的玩家转账。
+            群内发送「{activeAliases['coin-transfer'][0]} @玩家
+            金额」向同一互通组的玩家转账，也可使用对方的 SteamID。
           </Typography>
           <Typography variant="body2">
             玩家可在 QQ 内编辑自己的群名片，群管理员也可在 QQ

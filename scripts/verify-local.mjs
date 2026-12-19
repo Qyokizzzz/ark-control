@@ -17,7 +17,6 @@ import { verifyManagement } from './verify-management.mjs';
 import { verifyBranches } from './verify-branches.mjs';
 import { verifyGameConfig } from './verify-game-config.mjs';
 import { verifyWorkspaces } from './verify-workspaces.mjs';
-import { verifyIndependentShop } from './verify-independent-shop.mjs';
 import { verifyNavigationStartup } from './verify-navigation-startup.mjs';
 import { verifyServerPlugins } from './verify-server-plugins.mjs';
 import { verifyQqBusinesses } from './verify-qq-businesses.mjs';
@@ -786,45 +785,6 @@ try {
     const page = await focusedPage(password);
     await page.goto(`${apiUrl}/instances/${instance.id}`);
     await verifyGameConfig({ page, instance, hostRoot, work, command, dashboard, waitFor, passed });
-    assert.deepEqual(browserErrors, []);
-    throw focusedComplete;
-  }
-  if (process.env.ARK_VERIFY_ONLY_SHOP_MODS === '1') {
-    const page = await focusedPage(password);
-    const useShopBridgeFixture = async () => {
-      const stopped = new Promise((yes) => agentChild.once('exit', yes));
-      agentChild.kill();
-      await stopped;
-      agentChild = launch(
-        process.execPath,
-        [
-          '--import',
-          'tsx',
-          join(root, 'tests/fixtures/shop-bridge.ts'),
-          instance.id,
-          '--config',
-          agentConfig,
-        ],
-        {
-          cwd: root,
-          label: 'agent-shop-bridge',
-          env: { ...process.env, TSX_TSCONFIG_PATH: join(root, 'apps/agent/tsconfig.json') },
-        },
-      );
-    };
-    await verifyIndependentShop({
-      api,
-      apiUrl,
-      agent,
-      dashboard,
-      fakeMetrics,
-      hostRoot,
-      instance,
-      page,
-      passed,
-      useShopBridgeFixture,
-      waitFor,
-    });
     assert.deepEqual(browserErrors, []);
     throw focusedComplete;
   }

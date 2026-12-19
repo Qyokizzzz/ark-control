@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { AgentInstance } from '@ark-control/common';
-import { IndependentShopBridge, checkIndependentShop } from './independent-shop';
+import { PlatformBridge, checkPlatformShop } from './platform-bridge';
 import { pluginDirectory } from './shop';
 
 vi.mock('@/rcon', () => ({ rcon: vi.fn(async () => 'Reloaded config') }));
@@ -19,7 +19,7 @@ it('points maps to one immutable group revision and refreshes running maps only 
       () =>
         ({
           id: randomUUID(),
-          shopMode: 'platform',
+          plugins: { installed: ['arkshop'] },
           status: 'running',
           clusterId: 'demo',
           platformPublication: publication,
@@ -31,7 +31,7 @@ it('points maps to one immutable group revision and refreshes running maps only 
       const folder = pluginDirectory(root, map.id, 'ArkShop');
       await mkdir(folder, { recursive: true });
       await writeFile(join(folder, 'ArkShop.dll'), 'test');
-      await writeFile(join(folder, 'PluginInfo.json'), '{"ArkControlPlatform":1,"Version":4.02}');
+      await writeFile(join(folder, 'PluginInfo.json'), '{"ArkControlPlatform":1,"Version":4.03}');
       await writeFile(file(map), '{"Mysql":{"password":"private"}}');
       const ui = pluginDirectory(root, map.id, 'ArkShopUI');
       await mkdir(ui, { recursive: true });
@@ -84,19 +84,50 @@ it('points maps to one immutable group revision and refreshes running maps only 
     await rm(root, { recursive: true, force: true });
   }
 });
+it('routes paid suicide without any installed shop or published catalog', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'command-payments-'));
+  try {
+    const map = { id: randomUUID() };
+    const dir = join(root, 'instances', map.id, 'ShooterGame', 'Saved', 'ArkControlPayments');
+    await mkdir(dir, { recursive: true });
+    const id = randomUUID(),
+      steamId = '76561198258861532';
+    const request = vi.fn().mockResolvedValue({ ok: true, balance: 22 });
+    const bridge = new PlatformBridge(root, { request });
+    await writeFile(
+      join(dir, id + '.request.json'),
+      JSON.stringify({ id, steamId, kind: 'suicide', amount: 100, expiresAt: Date.now() + 20000 }),
+    );
+    await bridge.cycle([map]);
+    expect(request).toHaveBeenCalledWith(
+      '/management/platform/' + map.id + '/request',
+      expect.objectContaining({ kind: 'suicide', amount: 100, steamId }),
+    );
+    expect(JSON.parse(await readFile(join(dir, id + '.reply.json'), 'utf8'))).toEqual({
+      ok: true,
+      balance: 22,
+    });
+    const receipt = { id, steamId, outcome: 'failed', reason: 'player left' };
+    await writeFile(join(dir, id + '.receipt.json'), JSON.stringify(receipt));
+    await bridge.cycle([map]);
+    expect(request).toHaveBeenLastCalledWith(
+      '/management/platform/' + map.id + '/receipt',
+      receipt,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 it('requires the matching plugin and routes the platform queue separately', async () => {
   const root = await mkdtemp(join(tmpdir(), 'shop-platform-'));
   try {
-    const map = { id: randomUUID(), shopMode: 'platform' } as AgentInstance;
-    await expect(checkIndependentShop(root, map)).rejects.toThrow(/ArkShop/);
+    const map = { id: randomUUID() } as AgentInstance;
+    await expect(checkPlatformShop(root, map)).rejects.toThrow(/ArkShop/);
     const folder = pluginDirectory(root, map.id, 'ArkShop');
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, 'ArkShop.dll'), 'test');
     await writeFile(join(folder, 'PluginInfo.json'), '{"ArkControlPlatform":1}');
-    await checkIndependentShop(root, map);
-    await expect(checkIndependentShop(root, { ...map, shopMode: 'arkshop' })).rejects.toThrow(
-      /ArkShop/,
-    );
+    await checkPlatformShop(root, map);
     const dir = join(root, 'instances', map.id, 'ShooterGame', 'Saved', 'ArkShopPlatform');
     await mkdir(dir, { recursive: true });
     const id = randomUUID(),
@@ -113,7 +144,7 @@ it('requires the matching plugin and routes the platform queue separately', asyn
       }),
     );
     const request = vi.fn().mockResolvedValue({ ok: true, balance: 42, version: 7, kits: {} });
-    const bridge = new IndependentShopBridge(root, { request });
+    const bridge = new PlatformBridge(root, { request });
     await bridge.cycle([map]);
     expect(request).toHaveBeenCalledWith(
       '/management/platform/' + map.id + '/request',

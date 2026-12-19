@@ -78,8 +78,30 @@ export class QqClient {
       throw new QqFailure('QQ 事件连接地址不可用，请检查机器人权限。', 'retry');
     return data.url;
   }
-  async reply(bot: Bot, openId: string, messageId: string, content: string, sequence = 1) {
-    return this.send(bot, openId, content, messageId, sequence);
+  async reply(bot: Bot, openId: string, messageId: string, content: string, memberOpenId?: string) {
+    // Only the sender from the signed event may be mentioned. Treat all configured or player text as plain text.
+    if (!memberOpenId || !/^[a-zA-Z0-9_-]{1,200}$/.test(memberOpenId))
+      return this.send(bot, openId, content, messageId);
+    const safe = content
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replace(/([\\`*_~[\]#|])/g, '\\$1')
+      .replace(/\r?\n/g, '\r');
+    const mention = '<qqbot-at-user id="' + memberOpenId + '" />';
+    try {
+      return await this.send(bot, openId, content, messageId, 1, mention + '\r' + safe);
+    } catch (error) {
+      // Never retry an ambiguous delivery or a rate limit.
+      if (
+        !(error instanceof QqFailure) ||
+        error.outcome !== 'blocked' ||
+        !error.code ||
+        error.code === QQ_ACTIVE_PUSH_FORBIDDEN
+      )
+        throw error;
+      return this.send(bot, openId, content, messageId);
+    }
   }
   async groupMemberRole(bot: Bot, groupOpenId: string, memberOpenId: string) {
     const token = await this.token(bot);
@@ -104,6 +126,7 @@ export class QqClient {
     content: string,
     messageId?: string,
     sequence = 1,
+    markdown?: string,
   ): Promise<string> {
     if (!bot.enabled) throw new QqFailure('机器人已停用。', 'blocked');
     const token = await this.token(bot);
@@ -115,8 +138,9 @@ export class QqClient {
           method: 'POST',
           headers: { Authorization: `QQBot ${token}`, 'content-type': 'application/json' },
           body: JSON.stringify({
-            msg_type: 0,
-            content,
+            ...(markdown
+              ? { msg_type: 2, markdown: { content: markdown } }
+              : { msg_type: 0, content }),
             ...(messageId ? { msg_id: messageId, msg_seq: sequence } : {}),
           }),
           signal: AbortSignal.timeout(15000),

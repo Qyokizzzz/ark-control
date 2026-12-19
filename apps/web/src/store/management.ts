@@ -6,7 +6,6 @@ import type {
   ManagementTask,
   PlatformBalance,
   ShopDraft,
-  ShopMode,
 } from '@ark-control/common';
 import { request } from '@/api';
 
@@ -53,7 +52,6 @@ interface State {
   load: (view?: View) => Promise<void>;
   setDraft: (text: string) => void;
   setDraftUiKey: (key: ArkShopUiKey) => void;
-  switchMode: (scopeId: string, mode: ShopMode) => Promise<void>;
   saveDraft: () => Promise<void>;
   resetDraft: () => void;
   clear: () => void;
@@ -110,7 +108,6 @@ export const useManagementStore = create<State>((set, get) => ({
     const { balance, version } = task.result ?? {};
     if (
       !data ||
-      data.shopMode !== 'platform' ||
       task.scopeId !== scopeId ||
       !task.steamId ||
       task.kind !== 'coins' ||
@@ -139,10 +136,10 @@ export const useManagementStore = create<State>((set, get) => ({
   },
   refreshBalances: async () => {
     const { data, scopeId } = get();
-    if (data?.shopMode !== 'platform' || !scopeId) return;
+    if (!data || !scopeId) return;
     const ids = data.players.filter((p) => p.balanceVersion !== undefined).map((p) => p.steamId);
     if (!ids.length) return;
-    const current = () => get().scopeId === scopeId && get().data?.shopMode === 'platform';
+    const current = () => get().scopeId === scopeId;
     try {
       const query = new URLSearchParams({ scopeId, ids: ids.join(',') });
       const balances = await request<PlatformBalance[]>('/management/platform/balances?' + query);
@@ -171,11 +168,7 @@ export const useManagementStore = create<State>((set, get) => ({
       const data = await request<ManagementState>(`/management?${params}`);
       if (token !== generation) return;
       const state = get();
-      if (
-        data.shopMode === 'platform' &&
-        state.data?.shopMode === 'platform' &&
-        data.scopes.some((s) => s.id === scopeId)
-      ) {
+      if (state.data && state.scopeId === scopeId && data.scopes.some((s) => s.id === scopeId)) {
         data.players = mergeBalances(data.players, state.data.players);
       }
       set({
@@ -215,22 +208,6 @@ export const useManagementStore = create<State>((set, get) => ({
       draftRevision: data?.shop?.revision ?? 0,
       dirty: false,
     });
-  },
-  switchMode: async (scopeId, mode) => {
-    await request('/management/shop/mode', 'POST', { scopeId, mode });
-    if (get().scopeId !== scopeId) return;
-    // Discard legacy wallet data before refreshing, even if that refresh fails.
-    generation++;
-    set({
-      data: null,
-      balanceError: null,
-      error: null,
-      draftRevision: 0,
-      draftText: '',
-      draftUiKey: null,
-      dirty: false,
-    });
-    await get().load('full');
   },
   saveDraft: async () => {
     const state = get();

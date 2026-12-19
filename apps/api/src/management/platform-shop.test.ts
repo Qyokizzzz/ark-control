@@ -20,7 +20,6 @@ vi.mock('@/control', () => ({
   activeCommand: () => false,
   nowIso: () => new Date().toISOString(),
 }));
-vi.mock('./independent-shop.service', () => ({ IndependentShopService: class {} }));
 vi.mock('./dino-grants', () => ({ DinoGrantsService: class {} }));
 vi.mock('@/workspaces/access', async () => import('../workspaces/access'));
 vi.mock('@/infrastructure/config', () => ({ config: settings }));
@@ -94,9 +93,8 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             status: 'running',
             clusterId: 'dazzle',
           } as never);
-          await db.put('shop-modes', {
+          await db.put('shop-publications', {
             id: scope,
-            mode: 'platform',
             publicationId: initialPublication,
           });
           await db.put('shop-history', {
@@ -107,7 +105,10 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             publishedRevision: 1,
             updatedAt: new Date().toISOString(),
             config: {
-              ShopItems: { food: { Type: 'item', Price: 100 } },
+              ShopItems: {
+                food: { Type: 'item', Price: 100 },
+                premium: { Type: 'item', Price: 100, Permissions: 'VIP' },
+              },
               Kits: { starter: { DefaultAmount: 1 } },
             },
           } as never);
@@ -120,6 +121,10 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           applyChange(c, a, scope, steamId, { kind: 'adjust', amount: 500 }),
         );
         await db.put('managed-players', stale);
+        expect((await read()).balance).toBe(500);
+        await expect(
+          send(request('buy', { amount: 100, product: 'premium', groups: ['VIP'] })),
+        ).rejects.toThrow('权限');
         expect((await read()).balance).toBe(500);
         const buy = request('buy', { amount: 100, product: 'food' });
         const responses = await Promise.all([send(buy), send(buy)]);
@@ -160,16 +165,37 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           kits: { starter: { Amount: 1 } },
         });
       });
-      const management = new ManagementService(
-        db,
-        { audit: vi.fn() } as never,
-        { mode: async () => 'platform' } as never,
-        {} as never,
-      );
+      const management = new ManagementService(db, { audit: vi.fn() } as never, {} as never);
       await runInWorkspace(a, async () => {
         await expect(management.platformBalances(scope, [steamId])).rejects.toThrow('权限');
+
+        await db.remove('shop-publications', scope);
+        await db.put('player-link-settings', {
+          id: scope,
+          suicide: { enabled: true, prices: { normal: 50, handcuffed: 500, noglin: 100 } },
+        } as never);
+        const suicide = request('suicide', { amount: 50, publicationId: undefined });
+        await expect(send(request('suicide', { amount: 500 }))).rejects.toThrow();
+        await expect(send(request('suicide', { amount: 10 }))).rejects.toThrow();
+        const charged = await send(suicide);
+        expect(charged).toMatchObject({ balance: 230 });
+        expect(await send(suicide)).toEqual(charged);
+        expect((await read()).balance).toBe(230);
+        const refund = { id: suicide.id, steamId, outcome: 'failed', reason: 'cancelled' } as const;
+        await send(refund);
+        await send(refund);
+        expect((await read()).balance).toBe(280);
+        const success = request('suicide', {
+          steamId: target,
+          amount: 50,
+          publicationId: undefined,
+        });
+        expect(await send(success)).toMatchObject({ balance: 70 });
+        await send({ ...refund, steamId: target, id: success.id, outcome: 'delivered' });
+        await send({ ...refund, steamId: target, id: success.id });
+        expect((await read(target)).balance).toBe(70);
         await db.remove('instances', map);
-        await db.put('shop-modes', { id: scope, mode: 'platform' });
+        await db.put('shop-publications', { id: scope });
         await db.remove('shop-history', initialPublication);
         await db.put('workspaces', { id: a, status: 'active', ownerId: 'admin' } as never);
         await db.put('accounts', { id: 'admin', name: 'test' } as never);
@@ -181,6 +207,31 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           actor: { id: 'admin' } as never,
         },
         async () => {
+          const vipGrant = {
+            kind: 'vip-grant' as const,
+            scopeId: scope,
+            steamId,
+            group: 'VIP',
+            hours: 2,
+            reason: 'offline',
+            idempotencyKey: randomUUID(),
+          };
+          const [vipTask] = await management.enqueue(vipGrant);
+          expect(vipTask?.status).toBe('succeeded');
+          const first = (await read()).vip[0]!;
+          expect(first.group).toBe('VIP');
+          await management.enqueue(vipGrant);
+          await management.enqueue({ ...vipGrant, idempotencyKey: randomUUID() });
+          expect(Date.parse((await read()).vip[0]!.expiresAt!) - Date.parse(first.expiresAt!)).toBe(
+            7200000,
+          );
+          await runInWorkspace(b, async () => expect((await read()).vip).toEqual([]));
+          await management.enqueue({
+            ...vipGrant,
+            kind: 'vip-revoke',
+            idempotencyKey: randomUUID(),
+          });
+          expect((await read()).vip).toEqual([]);
           const adjustment = {
             kind: 'coins' as const,
             scopeId: scope,
@@ -234,7 +285,7 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           await management.publishPlatform(scope, 1, '发布');
           await management.publishPlatform(scope, 1, '重试');
           expect(await db.list('shop-history')).toHaveLength(1);
-          const publicationId = (await db.get('shop-modes', scope))!.publicationId!;
+          const publicationId = (await db.get('shop-publications', scope))!.publicationId!;
           await management.saveShop(scope, 1, { ShopItems: {} }, 'F5');
           await expect(management.publishPlatform(scope, 1, '过期')).rejects.toThrow('草稿');
           for (const id of [map, randomUUID()]) {
@@ -247,16 +298,13 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             await expect(
               management.platformCatalog(host, id, publicationId),
             ).resolves.toMatchObject({ config, uiKey: 'F3' });
-            await management.platformCatalog(host, id, publicationId, {
-              permissionsDatabase: null,
-            });
-            expect((await db.get('economy-links', id))?.config).toEqual({});
+            await management.platformCatalog(host, id, publicationId, {});
+            expect((await db.get('shop-sync-status', id))?.platformPublication).toBe(publicationId);
           }
           await expect(
             management.platformCatalog(randomUUID(), map, publicationId),
           ).rejects.toThrow('主机');
           const shopView = await management.state(scope);
-          expect(shopView.arkShopWallet).toBeNull();
           expect(shopView.links).toHaveLength(2);
           expect(shopView.platformPublication).toBe(publicationId);
           await management.publishPlatform(scope, 2, '变更');
@@ -267,8 +315,6 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             '最新商店',
           );
           expect((await read()).balance).toBe(0);
-          await db.put('shop-modes', { id: scope, mode: 'arkshop' } as never);
-          expect(await management.platformBalances(scope, [steamId])).toEqual([]);
         },
       );
       await runInWorkspace(b, async () => {

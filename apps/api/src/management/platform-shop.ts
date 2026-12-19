@@ -1,3 +1,4 @@
+import { activeVipGroups } from './arkshop-players';
 import { createHash } from 'node:crypto';
 import type { PlatformRequest as Request, PlatformReceipt as Receipt } from '@ark-control/common';
 import {
@@ -14,7 +15,7 @@ import { account, applyChange, invalid } from './platform-wallet';
 
 const object = (v?: Json): Record<string, Json> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-function quote(config: Record<string, Json>, req: Request) {
+function quote(config: Record<string, Json>, req: Request, groups: string[]) {
   const { product, kind, quantity } = req;
   if (!product || ['__proto__', 'prototype', 'constructor'].includes(product))
     return invalid('商品编号无效。');
@@ -25,7 +26,7 @@ function quote(config: Record<string, Json>, req: Request) {
   if (
     typeof item.Permissions === 'string' &&
     item.Permissions &&
-    !item.Permissions.split(',').some((group) => req.groups.includes(group.trim()))
+    !item.Permissions.split(',').some((group) => groups.includes(group.trim()))
   )
     return invalid('缺少商品所需权限。');
   if (
@@ -75,8 +76,7 @@ export async function platformMessage(
     if (!map || map.hostId !== hostId)
       throw new BusinessError('MAP_NOT_FOUND', '未找到地图。', 404);
     const scope = playerScope(map);
-    const mode = await db.get('shop-modes', scope, c);
-    if (mode?.mode !== 'platform') return invalid('请启用 ArkShop 平台账本。');
+
     const { id, steamId } = req;
     const saved = await db.get('platform-requests', id, c);
     const fingerprint = createHash('sha256').update(JSON.stringify(req)).digest('hex');
@@ -110,7 +110,6 @@ export async function platformMessage(
         'managed-players',
         {
           ...(player ?? emptyPlayer(scope, steamId, steamId)),
-          permissionGroups: req.groups,
           lastMapId: mapId,
           lastSeenAt: at,
         },
@@ -120,18 +119,20 @@ export async function platformMessage(
       return { ok: true, balance: row.points, version: row.version, kits: row.kits };
     }
     if (!player) return invalid('正在同步玩家，请稍后重试。');
+    const groups = activeVipGroups(player);
     const usesCatalog = ['buy', 'sell', 'kit', 'buy-kit', 'reward'].includes(req.kind);
-    if (usesCatalog && !mode.publicationId) return invalid('请在商店管理中发布共享配置。');
-    if (usesCatalog && mode.publicationId !== req.publicationId)
+    const publicationId = usesCatalog
+      ? (await db.get('shop-publications', scope, c))?.publicationId
+      : undefined;
+    if (usesCatalog && !publicationId) return invalid('请在商店管理中发布共享配置。');
+    if (usesCatalog && publicationId !== req.publicationId)
       return invalid('此地图尚未载入最新商店，请等待助手同步后再试。');
     const link =
-      usesCatalog && mode.publicationId
-        ? await db.get('shop-history', mode.publicationId, c)
-        : null;
+      usesCatalog && publicationId ? await db.get('shop-history', publicationId, c) : null;
     if (usesCatalog && link?.scopeId !== scope) return invalid('未找到此互通组已发布的商店。');
     let debit = 0;
     const kind = req.kind;
-    const pending = ['buy', 'sell', 'kit'].includes(kind);
+    const pending = ['buy', 'sell', 'kit', 'suicide'].includes(kind);
     let result;
     if (kind === 'reward') {
       const config = link?.config ?? {};
@@ -143,7 +144,7 @@ export async function platformMessage(
         Number(reward.Interval) <= 0
       )
         return invalid('未开启在线奖励。');
-      const amount = arkShopTimedPoints(config, req.groups);
+      const amount = arkShopTimedPoints(config, groups);
       if (amount <= 0) return invalid('此权限组未设置在线奖励。');
       const stamp = createHash('sha256')
         .update('platform-reward:' + pid)
@@ -157,6 +158,13 @@ export async function platformMessage(
         { id: stamp, scopeId: scope, steamId, amount, at, taskId: null },
         c,
       );
+    } else if (kind === 'suicide') {
+      const settings = await db.get('player-link-settings', scope, c);
+      const policy = settings?.suicide;
+      if (!policy?.enabled || req.amount <= 0 || !Object.values(policy.prices).includes(req.amount))
+        return invalid('自杀收费设置已变更，请重试。');
+      debit = req.amount;
+      result = await applyChange(...key, { kind: 'adjust', amount: -debit }, { reserve: debit });
     } else if (kind === 'adjust') {
       result = await applyChange(...key, { kind: 'adjust', amount: req.amount });
     } else if (kind === 'transfer') {
@@ -169,7 +177,7 @@ export async function platformMessage(
       });
       await push(scope, req.target, result.targetBalance!, result.targetVersion!, c);
     } else {
-      const { total, kit } = quote(link?.config ?? {}, req);
+      const { total, kit } = quote(link?.config ?? {}, req, groups);
       debit = kind === 'sell' ? -total : total;
       result = await applyChange(...key, debit > 0 ? { kind: 'adjust', amount: -total } : null, {
         kit,
@@ -177,6 +185,7 @@ export async function platformMessage(
         spent: kind === 'buy-kit' ? total : 0,
       });
     }
+    if (kind === 'suicide') await push(scope, steamId, result.balance, result.version, c);
     const { kits, ...detail } = result;
     const reply = { ok: true, ...detail, kits };
     const entry: LedgerEntry = {

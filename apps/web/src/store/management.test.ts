@@ -8,7 +8,6 @@ const steamId = '76561198258861532';
 const scopeId = 'cluster:test';
 function state(version = 1, balance = 100) {
   return {
-    shopMode: 'platform',
     page: 1,
     scopes: [{ id: scopeId }],
     tasks: [],
@@ -84,32 +83,5 @@ it('does not expose a prior balance after a permission, scope or mode change', a
   await poll;
   expect(get().applySettlement(task)).toBeUndefined();
   expect(get().data!.players[0]!.balance).toBe(100);
-  useManagementStore.setState({ scopeId, data: { ...state(), shopMode: 'arkshop' } });
-  await get().refreshBalances();
-  expect(get().applySettlement(task)).toBeUndefined();
   expect(request).toHaveBeenCalledTimes(2);
-});
-
-it('discards legacy wallet errors on a mode switch even when an older refresh finishes late', async () => {
-  const legacy = {
-    ...state(),
-    shopMode: 'arkshop' as const,
-    tasks: [{ kind: 'wallet-bind', error: 'SQLite' } as ManagementTask],
-  };
-  useManagementStore.setState({ data: legacy });
-  let finish!: (value: ManagementState) => void;
-  request
-    .mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    )
-    .mockResolvedValueOnce({ mode: 'platform' })
-    .mockResolvedValueOnce(state());
-  const old = get().load();
-  await get().switchMode(scopeId, 'platform');
-  finish(legacy);
-  await old;
-  expect(get().data?.shopMode).toBe('platform');
-  expect(get().data?.tasks).toEqual([]);
 });

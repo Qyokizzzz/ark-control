@@ -28,7 +28,6 @@ import {
   createOperationId,
   defaultPluginDependencies,
   orderPluginPackages,
-  pluginDependents,
   pluginBranchSchema,
   pluginIdSchema,
   pluginName,
@@ -296,9 +295,7 @@ function PluginUploadDialog({
           required: true,
           options: [
             { value: 'custom', label: '自定义' },
-            ...pluginIdSchema.options
-              .filter((id) => id !== 'ark-control-shop')
-              .map((id) => ({ value: id, label: serverPlugins[id].name })),
+            ...pluginIdSchema.options.map((id) => ({ value: id, label: serverPlugins[id].name })),
           ],
         },
         {
@@ -374,7 +371,7 @@ function PluginUploadDialog({
             </Typography>
             {values.pluginId === 'arkshop-ui' && (
               <Typography variant="caption" color="text.secondary">
-                {t('ArkShopUI 需要官方 ArkShop 3.02+，目标地图还需启用模组 {{id}}。', {
+                {t('ArkShopUI 需要平台版 ArkShop 4.03+，目标地图还需启用模组 {{id}}。', {
                   id: ARKSHOP_UI_WORKSHOP_ID,
                 })}
               </Typography>
@@ -424,25 +421,10 @@ function PluginInstallation({
   const attempt = useRef({ key: '', fingerprint: '' });
   const maps = data.maps.filter(({ scopeId }) => scope?.id === scopeId);
   const { packages } = data;
-  const oppositeShop = scope?.mode === 'independent' ? 'arkshop' : 'ark-control-shop';
   const selectable = new Set<string>();
   for (const branch of new Set(maps.map((map) => map.branch))) {
     const matching = packages.filter((item) => item.branch === branch);
-    const incompatible = new Set<PluginKey>([
-      oppositeShop,
-      ...pluginDependents(
-        oppositeShop,
-        matching.map(({ pluginId }) => pluginId),
-        Object.fromEntries(
-          matching.map(({ pluginId, dependencies }) => [
-            pluginId,
-            dependencies ?? defaultPluginDependencies(pluginId),
-          ]),
-        ),
-      ),
-    ]);
-    for (const item of matching)
-      if (!incompatible.has(item.pluginId)) selectable.add(packageKey(item));
+    for (const item of matching) selectable.add(packageKey(item));
   }
   const active = packages.filter(
     (item) => selectable.has(packageKey(item)) && selectedPackages.includes(packageKey(item)),
@@ -912,12 +894,7 @@ function PluginWorkspace({ scopeId }: { scopeId?: string }) {
               ))}
             </TextField>
           )}
-          <PluginInstallation
-            key={`${scope?.id ?? ''}:${scope?.mode ?? ''}`}
-            data={data}
-            scope={scope}
-            refresh={refresh}
-          />
+          <PluginInstallation key={scope?.id} data={data} scope={scope} refresh={refresh} />
         </Stack>
       )}
     </>

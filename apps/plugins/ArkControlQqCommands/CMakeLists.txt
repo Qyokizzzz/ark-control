@@ -10,7 +10,7 @@ find_path(ARKAPI_INCLUDE API/ARK/Ark.h HINTS "${ARKAPI_SDK}/version/Core/Public"
 find_library(ARKAPI_LIBRARY ArkApi HINTS "${ARKAPI_SDK}/out_lib" "${ARKAPI_SDK}/lib" REQUIRED)
 
 add_library(ArkControlQqCommands SHARED
-  Plugin.cpp PlayerCommands.cpp PlayerPresence.cpp Suicide.cpp WalletRefresh.cpp
+  Plugin.cpp PlayerCommands.cpp PlayerPresence.cpp Suicide.cpp ../shared/Orders.cpp
   ../shared/GameSupport.cpp ../shared/EventSpool.cpp)
 target_compile_features(ArkControlQqCommands PRIVATE cxx_std_20)
 target_include_directories(ArkControlQqCommands SYSTEM PRIVATE "${ARKAPI_INCLUDE}")
@@ -23,6 +23,12 @@ target_link_libraries(ArkControlQqCommands PRIVATE "${ARKAPI_LIBRARY}" ole32 cry
 
 if(BUILD_TESTING)
   enable_testing()
+  add_executable(ArkControlPaymentTest ../shared/OrdersTest.cpp ../shared/Orders.cpp)
+  target_compile_features(ArkControlPaymentTest PRIVATE cxx_std_20)
+  target_include_directories(ArkControlPaymentTest SYSTEM PRIVATE "${ARKAPI_INCLUDE}")
+  target_compile_definitions(ArkControlPaymentTest PRIVATE NOMINMAX _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+  target_compile_options(ArkControlPaymentTest PRIVATE /utf-8)
+  add_test(NAME PaymentQueue COMMAND ArkControlPaymentTest)
   add_executable(ArkControlInlineReplyTest InlineReplyTest.cpp)
   target_link_libraries(ArkControlInlineReplyTest PRIVATE crypt32)
   target_compile_features(ArkControlInlineReplyTest PRIVATE cxx_std_20)

@@ -82,6 +82,7 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
             t?: string;
             d?: {
               heartbeat_interval?: number;
+              author?: { member_openid?: string };
               group_openid?: string;
               content?: string;
               id?: string;
@@ -129,7 +130,12 @@ export class GatewayService implements OnModuleInit, OnModuleDestroy {
           ) {
             const { group_openid, content, id } = packet.d;
             if (await this.bots.receiveGroupBinding(bot.id, group_openid, content))
-              await this.bots.confirmGroupBinding(bot, group_openid, id);
+              await this.bots.confirmGroupBinding(
+                bot,
+                group_openid,
+                id,
+                packet.d.author?.member_openid,
+              );
             else await this.playerLinks.receiveGroup(bot, packet.d);
           }
         }).catch(() => undefined);

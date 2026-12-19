@@ -24,7 +24,12 @@ import {
   StopIcon,
 } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
-import { activeMapStart, effectiveGameConfig, instanceTarget } from '@ark-control/common';
+import {
+  mapPublicAddress,
+  activeMapStart,
+  effectiveGameConfig,
+  instanceTarget,
+} from '@ark-control/common';
 import { useWorkspaceStore } from '@/store';
 import { useWorkspaceCan, useWorkspaceSelection } from '@/store/workspace-selection';
 import {
@@ -40,19 +45,6 @@ import { NewInstanceDialog } from '@/components';
 import ChangeClusterDialog from '@/components/ChangeClusterDialog';
 import { groupInstances, selectedGroup } from './instance-groups';
 import BulkMapActionsDialog from '@/components/BulkMapActionsDialog';
-
-function publicEndpoint(address: string, queryPort: number) {
-  const raw = address
-    .trim()
-    .replace(/^[a-z][a-z\d+.-]*:\/\//iu, '')
-    .replace(/\/.*$/u, '');
-  if (!raw) return null;
-  const bracketed = /^\[([^\]]+)\](?::\d{1,5})?$/u.exec(raw);
-  if (bracketed) return `[${bracketed[1]}]:${queryPort}`;
-  const hostWithPort = /^([^:]+):\d{1,5}$/u.exec(raw);
-  const host = hostWithPort?.[1] ?? raw;
-  return host.includes(':') ? `[${host}]:${queryPort}` : `${host}:${queryPort}`;
-}
 
 export default function Instances() {
   const { t } = useTranslation();
@@ -395,9 +387,8 @@ export default function Instances() {
             </Typography>
             {runningInstances.length ? (
               runningInstances.map((instance) => {
-                const config = effectiveGameConfig(instance.config);
                 const host = data?.hosts.find((item) => item.id === instance.hostId);
-                const endpoint = publicEndpoint(host?.address ?? '', instance.queryPort);
+                const config = mapPublicAddress(instance, host?.address);
                 return (
                   <Box
                     key={instance.id}
@@ -410,7 +401,7 @@ export default function Instances() {
                         {host?.name ?? t('已移除主机')}
                       </Typography>
                       <Typography sx={{ fontFamily: 'monospace', fontWeight: 700 }}>
-                        {endpoint ?? t('主机未填写服务器 IP')}
+                        {config.endpoint ?? t('主机未填写服务器 IP')}
                       </Typography>
                       <Typography variant="caption" color="text.secondary">
                         {t('查询端口')}：{instance.queryPort}

@@ -1,9 +1,6 @@
 import type { ApiEnvelope, PluginKey } from '@ark-control/common';
 import {
   ARKSHOP_UI_PLUGIN_FEATURE,
-  ARKSHOP_WALLET_FEATURE,
-  ARKSHOP_GROUP_WALLET_FEATURE,
-  ARKSHOP_SHARED_WALLET_FEATURE,
   CONFIG_SYNC_FEATURE,
   MAP_PERFORMANCE_FEATURE,
   PERFORMANCE_DETAIL_FEATURE,
@@ -22,7 +19,6 @@ import {
   SERVER_PLUGIN_LIBRARY_FEATURE,
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
   SHARED_MAP_FILES_FEATURE,
-  independentShopFeature,
   platformShopFeature,
 } from '@ark-control/common';
 import type { AgentConfig } from '@/config';
@@ -85,13 +81,9 @@ export class AgentClient {
           CONFIG_SYNC_FEATURE,
           MAP_PERFORMANCE_FEATURE,
           PERFORMANCE_DETAIL_FEATURE,
-          independentShopFeature,
           platformShopFeature,
           SERVER_PLUGINS_FEATURE,
           ARKSHOP_UI_PLUGIN_FEATURE,
-          ARKSHOP_WALLET_FEATURE,
-          ARKSHOP_GROUP_WALLET_FEATURE,
-          ARKSHOP_SHARED_WALLET_FEATURE,
           IMPROVED_COMMANDS_PLUGIN_FEATURE,
           PLAYER_GRANTS_FEATURE,
           PLAYER_GUARD_FEATURE,

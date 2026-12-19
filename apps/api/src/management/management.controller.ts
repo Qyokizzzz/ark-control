@@ -4,10 +4,6 @@ import {
   arkShopUiKeySchema,
   platformRequestSchema,
   platformReceiptSchema,
-  chatShopReceiptSchema,
-  chatShopRequestSchema,
-  independentCatalogSchema,
-  shopModeSchema,
 } from '@ark-control/common';
 import { Public } from '@/auth';
 import { AgentGuard } from '@/agents/agent.guard';
@@ -15,7 +11,6 @@ import type { AgentRequest } from '@/agents/agent.guard';
 import { parse } from '@/infrastructure';
 import { ManagementService } from '@/management/management.service';
 import { BranchUpdatesService } from './branches.service';
-import { IndependentShopService } from './independent-shop.service';
 
 const scopeId = z.string().min(1).max(65);
 const steamId = z.string().regex(/^765\d{14}$/, 'SteamID 需要为 17 位 SteamID64。');
@@ -24,16 +19,7 @@ const actionSchema = z.object({
   scopeId,
   steamId: steamId.optional(),
   instanceId: z.string().uuid().optional(),
-  kind: z.enum([
-    'sync',
-    'coins',
-    'vip-grant',
-    'vip-revoke',
-    'ban',
-    'unban',
-    'shop-read',
-    'shop-publish',
-  ]),
+  kind: z.enum(['coins', 'vip-grant', 'vip-revoke', 'ban', 'unban']),
   idempotencyKey: z.string().uuid(),
   reason: z.string().trim().min(1).max(500),
   amount: z.number().int().min(-100000000).max(100000000).optional(),
@@ -52,15 +38,12 @@ const actionSchema = z.object({
     .nullable()
     .optional(),
   banId: z.string().uuid().optional(),
-  revision: z.number().int().positive().optional(),
-  preflightId: z.uuid().optional(),
 });
 @Controller('management')
 export class ManagementController {
   constructor(
     @Inject(ManagementService) private readonly management: ManagementService,
     @Inject(BranchUpdatesService) private readonly branches: BranchUpdatesService,
-    @Inject(IndependentShopService) private readonly independent: IndependentShopService,
   ) {}
   @Post('platform/:id/review') reviewPlatformOrder(@Param('id') id: string, @Body() body: unknown) {
     const input = parse(z.object({ scopeId, outcome: z.enum(['delivered', 'failed']) }), body);
@@ -131,9 +114,6 @@ export class ManagementController {
   @Post('actions') action(@Body() body: unknown) {
     return this.management.enqueue(parse(actionSchema, body));
   }
-  @Post('shop/wallet') bindWallet(@Body() body: unknown) {
-    return this.management.bindWallet(parse(z.object({ scopeId }), body).scopeId);
-  }
   @Post('shop/platform') publishPlatform(@Body() body: unknown) {
     const input = parse(
       z.object({
@@ -144,25 +124,6 @@ export class ManagementController {
       body,
     );
     return this.management.publishPlatform(input.scopeId, input.revision, input.reason);
-  }
-  @Post('shop/preflight') prepareShop(@Body() body: unknown) {
-    const input = parse(
-      z.object({ scopeId, revision: z.number().int().nonnegative(), idempotencyKey: z.uuid() }),
-      body,
-    );
-    return this.management.enqueue({
-      scopeId: input.scopeId,
-      kind: 'shop-read',
-      reason: '发布前读取各地图的 ArkShop 配置',
-      idempotencyKey: input.idempotencyKey,
-      preflightRevision: input.revision,
-    });
-  }
-  @Get('shop/preflight/:id') previewShop(
-    @Param('id') id: string,
-    @Query('scopeId') scope: unknown,
-  ) {
-    return this.management.shopPreview(parse(scopeId, scope), parse(z.uuid(), id));
   }
   @Post('settings') settings(@Body() body: unknown) {
     const input = parse(z.object({ scopeId, vipGroups: z.array(group).min(1).max(20) }), body);
@@ -179,38 +140,6 @@ export class ManagementController {
       body,
     );
     return this.management.saveShop(input.scopeId, input.revision, input.config, input.uiKey);
-  }
-  @Post('shop/mode') shopMode(@Body() body: unknown) {
-    const input = parse(z.object({ scopeId, mode: shopModeSchema }), body);
-    return this.independent.setMode(input.scopeId, input.mode);
-  }
-  @Post('shop/catalog') catalog(@Body() body: unknown) {
-    const input = parse(
-      z.object({
-        scopeId,
-        revision: z.number().int().nonnegative(),
-        products: independentCatalogSchema,
-      }),
-      body,
-    );
-    return this.independent.saveCatalog(input.scopeId, input.revision, input.products);
-  }
-  @Get('shop/orders') shopOrders(@Query() query: unknown) {
-    const input = parse(
-      z.object({ scopeId, page: z.coerce.number().int().min(1).max(100000).default(1) }),
-      query,
-    );
-    return this.independent.orders(input.scopeId, input.page);
-  }
-  @Post('shop/orders/:id/resolve') resolveOrder(@Param('id') id: string, @Body() body: unknown) {
-    const input = parse(
-      z.object({
-        outcome: z.enum(['delivered', 'failed']),
-        evidence: z.string().trim().min(5).max(500),
-      }),
-      body,
-    );
-    return this.independent.resolve(parse(z.uuid(), id), input.outcome, input.evidence);
   }
   @Post('tasks/:id/resolve') resolve(@Param('id') id: string, @Body() body: unknown) {
     const input = parse(
@@ -230,10 +159,7 @@ export class ManagementController {
 @UseGuards(AgentGuard)
 @Controller('agent/management')
 export class AgentManagementController {
-  constructor(
-    @Inject(ManagementService) private readonly management: ManagementService,
-    @Inject(IndependentShopService) private readonly independent: IndependentShopService,
-  ) {}
+  constructor(@Inject(ManagementService) private readonly management: ManagementService) {}
   @Get('poll') poll(@Req() request: AgentRequest) {
     const features = String(request.headers['x-ark-agent-features'] ?? '').split(',');
     return this.management.poll(request.agentHostId, features);
@@ -261,10 +187,6 @@ export class AgentManagementController {
       parse(z.uuid(), publication),
       parse(
         z.object({
-          permissionsDatabase: z
-            .string()
-            .regex(/^[a-f0-9]{64}$/)
-            .nullable(),
           error: z.string().max(500).optional(),
         }),
         body,
@@ -291,28 +213,6 @@ export class AgentManagementController {
       request.agentHostId,
       parse(z.uuid(), id),
       parse(platformReceiptSchema, body),
-    );
-  }
-  @Post('shop/:instanceId/request') shopRequest(
-    @Req() request: AgentRequest,
-    @Param('instanceId') instanceId: string,
-    @Body() body: unknown,
-  ) {
-    return this.independent.message(
-      request.agentHostId,
-      parse(z.uuid(), instanceId),
-      parse(chatShopRequestSchema, body),
-    );
-  }
-  @Post('shop/:instanceId/receipt') shopReceipt(
-    @Req() request: AgentRequest,
-    @Param('instanceId') instanceId: string,
-    @Body() body: unknown,
-  ) {
-    return this.independent.receipt(
-      request.agentHostId,
-      parse(z.uuid(), instanceId),
-      parse(chatShopReceiptSchema, body),
     );
   }
   @Post('tasks/:id/ack') ack(
@@ -343,10 +243,6 @@ export class AgentManagementController {
               instanceId: z.string().uuid(),
               sampledAt: z.string().datetime(),
               source: z.enum(['rcon', 'bridge']),
-              walletSignature: z
-                .string()
-                .regex(/^[a-f0-9]{64}$/)
-                .optional(),
               players: z
                 .array(
                   z.object({
@@ -355,7 +251,6 @@ export class AgentManagementController {
                     ip: z.ipv4().optional(),
                     tribeId: z.string().max(50).optional(),
                     tribeName: z.string().max(150).optional(),
-                    balance: z.number().int().min(0).max(2147483647).optional(),
                   }),
                 )
                 .max(500),
@@ -366,25 +261,5 @@ export class AgentManagementController {
       body,
     );
     return this.management.presence(request.agentHostId, input.samples);
-  }
-  @Post('events') events(@Req() request: AgentRequest, @Body() body: unknown) {
-    const input = parse(
-      z.object({
-        events: z
-          .array(
-            z.object({
-              eventId: z.string().min(1).max(200),
-              instanceId: z.string().uuid(),
-              steamId,
-              kind: z.string().min(1).max(80),
-              occurredAt: z.string().datetime(),
-              detail: z.record(z.string(), z.json()),
-            }),
-          )
-          .max(200),
-      }),
-      body,
-    );
-    return this.management.commerce(request.agentHostId, input.events);
   }
 }

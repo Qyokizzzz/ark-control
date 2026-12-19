@@ -10,7 +10,6 @@ import {
   pluginPlanSchema,
   requiredPlugins,
   serverPlugins,
-  shopPluginIds,
   unsupportedPlugin,
 } from './index';
 
@@ -37,7 +36,7 @@ describe('ImprovedCommands installation', () => {
     expect(unsupportedPlugin([...plugins, 'arkshop-ui'], [IMPROVED_COMMANDS_PLUGIN_FEATURE])).toBe(
       'arkshop-ui',
     );
-    expect(shopPluginIds('arkshop')).toEqual(['arkapi', 'permissions', 'arkshop']);
+    expect(requiredPlugins(['arkshop'])).toEqual(['arkapi', 'arkshop']);
   });
 });
 
@@ -47,7 +46,7 @@ describe('Plugin package library', () => {
       pluginDependents(
         'permissions',
         ['arkapi', 'permissions', 'arkshop', 'custom:shop-panel', 'ark-control-qq-commands'],
-        { 'custom:shop-panel': ['arkapi', 'arkshop'] },
+        { arkshop: ['arkapi', 'permissions'], 'custom:shop-panel': ['arkapi', 'arkshop'] },
       ),
     ).toEqual(['arkshop', 'custom:shop-panel']);
   });
@@ -97,8 +96,8 @@ describe('Plugin package library', () => {
     ] as const;
     const plan = orderPluginPackages(packages, ['arkapi']);
     expect(plan.ordered.map(({ pluginId }) => pluginId)).toEqual([
-      'permissions',
       'arkshop',
+      'permissions',
       'improved-commands',
     ]);
     expect(plan.dependencies).toEqual(['arkapi']);

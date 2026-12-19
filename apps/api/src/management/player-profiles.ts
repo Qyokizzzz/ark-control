@@ -6,6 +6,7 @@ export function mergePlayerMapProfile(
   observedAt: string,
   fields: {
     gameName?: string;
+    character?: NonNullable<PlayerMapProfile['character']>['value'];
     tribe?: NonNullable<PlayerMapProfile['tribe']>['value'];
   },
 ) {
@@ -15,7 +16,9 @@ export function mergePlayerMapProfile(
     next.gameName = { value: fields.gameName, observedAt };
   if (fields.tribe !== undefined && (!previous?.tribe || previous.tribe.observedAt <= observedAt))
     next.tribe = { value: fields.tribe, observedAt };
-  return next.gameName || next.tribe
+  if (fields.character && (!previous?.character || previous.character.observedAt <= observedAt))
+    next.character = { value: fields.character, observedAt };
+  return next.gameName || next.tribe || next.character
     ? { ...player.mapProfiles, [instanceId]: next }
     : player.mapProfiles;
 }

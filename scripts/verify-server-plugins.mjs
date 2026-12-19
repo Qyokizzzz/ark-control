@@ -48,7 +48,6 @@ export async function verifyServerPlugins({
   work,
   launch,
   apiUrl,
-  accessToken,
   hostToken,
   host,
   instance,
@@ -56,7 +55,6 @@ export async function verifyServerPlugins({
   agent,
   fakeMetrics,
   availablePort,
-  waitFor,
   passed,
 }) {
   const group = 'plugin-verification';
@@ -177,7 +175,7 @@ export async function verifyServerPlugins({
     const invalidShop = await archive({ 'unrelated/for-wrong-plugin.txt': 'verification' });
     const shop = await archive({
       'release/ArkShop/ArkShop.dll': fakeDll,
-      'release/ArkShop/PluginInfo.json': '{}',
+      'release/ArkShop/PluginInfo.json': '{"ArkControlPlatform":1,"Version":4.03}',
       'release/ArkShop/config.json': '{"new":true}',
     });
     async function upload(label, name, contents) {
@@ -314,41 +312,6 @@ export async function verifyServerPlugins({
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     passed('地图编辑模组的常用列表包含 MX-E Ark Shop UI');
-
-    await api(
-      '/management/shop/mode',
-      'POST',
-      { scopeId: `instance:${instance.id}`, mode: 'independent' },
-      201,
-    );
-    const rawUpload = await fetch(
-      `${apiUrl}/api/server-plugins/packages/public/arkapi?name=arkapi-361.zip`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/octet-stream',
-        },
-        body: arkApi,
-      },
-    );
-    assert.equal(rawUpload.status, 201);
-    const input = {
-      scopeId: `instance:${instance.id}`,
-      mapIds: [instance.id],
-      pluginIds: ['ark-control-shop'],
-      idempotencyKey: randomUUID(),
-    };
-    const batch = await api('/server-plugins/install', 'POST', input, 201);
-    assert.deepEqual(await api('/server-plugins/install', 'POST', input, 201), batch);
-    await api('/server-plugins/install', 'POST', { ...input, mapIds: [excluded.id] }, 409);
-    const builtin = await run(await lease(instance.id), 'succeeded');
-    assert.deepEqual(builtin.report.installed, ['arkapi', 'ark-control-shop']);
-    await waitFor(async () => {
-      const end = await api('/agent/poll', 'GET', undefined, 200, hostToken, capability);
-      return end.commands.length === 0;
-    }, '插件任务队列清空');
-    passed('独立商店自动补齐 ArkApi 并从后台下载内置插件，重复提交复用任务，禁止跨组选择');
   } finally {
     clearInterval(keepOnline);
   }

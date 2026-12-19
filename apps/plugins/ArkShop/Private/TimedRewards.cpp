@@ -1,6 +1,5 @@
 #include "TimedRewards.h"
 
-#include <ArkPermissions.h>
 
 namespace ArkShop
 {

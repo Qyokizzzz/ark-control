@@ -1,8 +1,8 @@
 {
   "FullName": "Ark Shop",
-  "Version": 4.02,
+  "Version": 4.03,
   "Description": "Ark-Control platform wallet, ASE",
   "MinApiVersion": 3.55,
-  "Dependencies": ["Permissions"],
+  "Dependencies": [],
   "ArkControlPlatform": 1
 }

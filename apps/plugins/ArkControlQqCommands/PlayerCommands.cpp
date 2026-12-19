@@ -19,11 +19,10 @@ constexpr auto replyReady = "ARK_CONTROL_QQ_COMMANDS_V1";
 constexpr auto sender = L"[方舟控制台]";
 constexpr auto chatCallback = L"ArkControlQqCommands.Chat";
 constexpr auto reloadTimer = L"ArkControlQqCommands.Aliases";
-constexpr std::array<std::pair<const char*, const char*>, 8> defaults{{
+constexpr std::array<std::pair<const char*, const char*>, 5> defaults{{
   {"/新手礼包", "welcome"}, {"/打卡", "check-in"},
-  {"/抽奖", "lottery"}, {"/我的信息", "profile"}, {"/下线", "logout"},
+  {"/抽奖", "lottery"},
   {"/抢红包", "red-packet-claim"}, {"/金币翻倍", "coin-double"},
-  {"/转账", "coin-transfer"},
 }};
 using Aliases = std::unordered_map<std::string, std::string>;
 Aliases aliases;
@@ -67,9 +66,8 @@ void ParseAliases(const std::string& text, AliasConfig& state) {
   Aliases next;
   for (const auto& [original, kind] : defaults) {
     const auto names = configured.find(kind);
-    if (names == configured.end() && std::string_view(kind) == "coin-transfer") continue;
     if (names == configured.end() &&
-        (std::string_view(kind) == "logout" || std::string_view(kind) == "red-packet-claim" ||
+        (std::string_view(kind) == "red-packet-claim" ||
           std::string_view(kind) == "coin-double")) {
       next.emplace(original, kind);
       continue;
@@ -112,23 +110,14 @@ void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
     return;
   }
   std::string argument;
-  const auto transfer = command.second == "coin-transfer";
-  if (transfer || command.second == "coin-double") {
-    std::wstring recipient;
-    std::wstring token;
-    std::wstring extra;
-    if ((transfer && (!(input >> recipient) || recipient.size() != 17 ||
-                     !recipient.starts_with(L"765") || !Digits(recipient))) ||
-        !(input >> token) || input >> extra || token.size() > 9 || !Digits(token)) {
-      Tell(player, L"发送 " + word + (transfer ? L" SteamID 金额。" : L" 金额。"));
+  if (command.second == "coin-double") {
+    std::wstring token, extra;
+    if (!(input >> token) || input >> extra || token.size() > 9 || !Digits(token)) {
+      Tell(player, L"发送 " + word + L" 金额。");
       return;
     }
-    if (transfer) {
-      argument = FString(recipient.c_str()).ToString();
-      argument.push_back(' ');
-    }
-    argument += std::to_string(std::stoul(token));
-  } else if (command.second == "logout" || command.second == "red-packet-claim") {
+    argument = std::to_string(std::stoul(token));
+  } else if (command.second == "red-packet-claim") {
     std::wstring extra;
     if (input >> extra) {
       Tell(player, L"发送 " + word + L" 即可，无需填写参数。");

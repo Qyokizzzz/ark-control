@@ -108,16 +108,11 @@ export async function verifyNavigationStartup({
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     const scope = page.getByRole('combobox', { name: '互通组 / 独立服' });
-    const mode = page.getByRole('combobox', { name: '商店模式' });
-    const hint = page.getByText('同一互通组共享用户和经济', { exact: true });
-    const orders = page.getByRole('button', { name: '独立商店订单', exact: true });
-    await orders.waitFor();
-    assert.ok(Math.abs((await scope.boundingBox()).width - (await mode.boundingBox()).width) <= 1);
-    assert.ok(Math.abs((await hint.boundingBox()).width - (await orders.boundingBox()).width) <= 1);
-    assert.equal(await page.getByText(/独立服各自管理/).count(), 0);
+    await scope.waitFor();
+    assert.equal(await page.getByRole('combobox', { name: '商店模式' }).count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   }
-  passed('商店页在 1440px 和 390px 下两个 Select 等宽，订单按钮与提示对齐');
+  passed('商店页在 1440px 和 390px 下无模式切换且不溢出');
 
   await page.setViewportSize({ width: 1440, height: 900 });
   const nav = page.getByRole('list', { name: '目录' });

@@ -195,10 +195,10 @@ export class BotsService {
       return true;
     });
   }
-  async confirmGroupBinding(bot: Bot, openId: string, messageId: unknown) {
+  async confirmGroupBinding(bot: Bot, openId: string, messageId: unknown, memberOpenId?: string) {
     if (typeof messageId !== 'string' || !messageId.length || messageId.length > 300) return;
     try {
-      await this.client.reply(bot, openId, messageId, 'QQ群绑定成功。');
+      await this.client.reply(bot, openId, messageId, 'QQ群绑定成功。', memberOpenId);
     } catch (error) {
       const detail = error instanceof QqFailure ? error.message : 'QQ 消息发送失败。';
       console.warn('QQ 群绑定确认回复失败', bot.id, detail);

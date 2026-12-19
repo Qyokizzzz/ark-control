@@ -4,39 +4,25 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
-#include <unordered_set>
+#include "../shared/Orders.h"
 
 namespace QqCommands::Suicide {
 namespace {
 constexpr auto sender = L"[方舟控制台]";
 constexpr auto permission = L"ImprovedCommands.Suicide";
-std::unordered_set<uint64> active;
-
-struct Request {
-  uint64 steamId;
-  ~Request() { active.erase(steamId); }
+constexpr auto timer = L"ArkControlQqCommands.Payments";
+Shop::Orders* payments{};
+struct Pending {
+  decltype(GetWeakReference(static_cast<AShooterCharacter*>(nullptr))) character;
+  Settings settings;
 };
+std::unordered_map<std::string, Pending> pending;
 
 template <typename Function>
 Function Export(HMODULE module, const char* symbol) {
   return module ? reinterpret_cast<Function>(GetProcAddress(module, symbol)) : nullptr;
 }
 
-struct Points {
-  int (*balance)(uint64);
-  bool (*spend)(int, uint64);
-  bool (*refund)(int, uint64);
-};
-
-Points ShopPoints() {
-  const auto module = ArkApi::Tools::IsPluginLoaded("ArkShop") ? GetModuleHandleW(L"ArkShop.dll") : nullptr;
-  // Resolve the ASE ArkShop exports at execution so an absent shop cannot block plugin loading.
-  return {
-    Export<decltype(Points::balance)>(module, "?GetPoints@Points@ArkShop@@YAH_K@Z"),
-    Export<decltype(Points::spend)>(module, "?SpendPoints@Points@ArkShop@@YA_NH_K@Z"),
-    Export<decltype(Points::refund)>(module, "?AddPoints@Points@ArkShop@@YA_NH_K@Z"),
-  };
-}
 
 bool MayUse(AShooterPlayerController* player, uint64 steamId) {
   const auto module = ArkApi::Tools::IsPluginLoaded("Permissions") ? GetModuleHandleW(L"Permissions.dll") : nullptr;
@@ -79,87 +65,81 @@ int CurrentPrice(AShooterPlayerController* player, AShooterCharacter* character,
   return price;
 }
 
-void Refund(AShooterPlayerController* player, uint64 steamId, int charged) {
-  bool refunded = false;
-  try {
-    const auto points = ShopPoints();
-    refunded = points.refund && points.refund(charged, steamId);
-  } catch (...) {
-    Status("suicide-refund", false);
+void Complete(Shop::Order& order) {
+  auto node = pending.extract(order.id);
+  auto* player = ArkApi::GetApiUtils().FindPlayerFromSteamId(order.steam);
+  if (order.rejected || !order.reply.is_object() || !order.reply.value("ok",false)) {
+    order.Finish(Shop::Outcome{"failed","未收到扣费确认"});
+    if (player) {
+      const auto message = order.reply.is_object() ? order.reply.value("message", "扣费失败，请重试。") : std::string("未收到扣费确认，请稍后重试。");
+      ArkApi::GetApiUtils().SendChatMessage(player,sender,L"{}",*FString(message.c_str()));
+    }
+    return;
   }
-  if (!refunded) {
-    std::fprintf(stderr, "[%s] Suicide refund needs reconciliation. SteamID %llu, points %d\n",
-      pluginName, static_cast<unsigned long long>(steamId), charged);
-    std::fflush(stderr);
+  auto* character = node.empty() ? nullptr : node.mapped().character.Get();
+  const auto price = order.request.at("amount").get<int>();
+  if (!player || !character || player->GetPlayerCharacter()!=character || character->IsDead() ||
+      !ArkControl::ReadyPlayerState(player) || Clock::now()>=order.deadline ||
+      CurrentPrice(player,character,node.mapped().settings)!=price) {
+    order.Finish(Shop::Outcome{"failed","角色或状态已变化"});
+    if(player) ArkApi::GetApiUtils().SendChatMessage(player,sender,L"角色状态已变化，已申请退款。");
+    return;
   }
-  if (player)
-    ArkApi::GetApiUtils().SendChatMessage(player, sender,
-      refunded ? L"角色死亡失败，已退回 {} 金币。" : L"{} 金币退款失败，请联系服主。", charged);
+  order.attempted=true;
+  character->Suicide();
+  character=node.mapped().character.Get();
+  const bool died=!character||character->IsDead();
+  order.Finish(died?Shop::Outcome{"delivered","自杀成功"}:Shop::Outcome{"failed","角色未死亡"});
+}
+void Tick() {
+  if (!payments) return;
+  for (auto& order:payments->Claim()) {
+    if(!order) break;
+    try { Complete(*order); }
+    catch (...) {
+      pending.erase(order->id);
+      order->Finish(Shop::Outcome{"uncertain","自杀执行异常，请核实"});
+      Status("payment",false);
+    }
+  }
 }
 }
 
 Settings ReadSettings(const json& config) {
   if (!config.at("enabled").get<bool>()) return {};
-  const auto& prices = config.at("prices");
-  return {true, config.at("requirePermission").get<bool>(), config.at("shopMode") == "arkshop",
-    Price(prices, "normal"), Price(prices, "handcuffed"), Price(prices, "noglin")};
+  const auto& prices=config.at("prices");
+  return {true,config.at("requirePermission").get<bool>(),
+    Price(prices,"normal"),Price(prices,"handcuffed"),Price(prices,"noglin")};
 }
 
-void Execute(AShooterPlayerController* player, const Settings& settings) {
-  if (!settings.enabled || !ArkControl::ReadyPlayerState(player)) return;
-  const auto steamId = ArkApi::GetApiUtils().GetSteamIdFromController(player);
-  if (!steamId || !active.insert(steamId).second) return;
-  const Request request{steamId};
-  auto* character = player->GetPlayerCharacter();
-  if (!character || character->IsPendingKillPending() || character->IsDead()) return;
+void Start() {
+  payments=new Shop::Orders(ArkControl::SavedDirectory(L"ArkControlPayments"));
+  ArkApi::GetCommands().AddOnTimerCallback(timer,&Tick);
+}
+void Stop() {
+  if(!payments)return;
+  ArkApi::GetCommands().RemoveOnTimerCallback(timer);
+  delete payments;
+  payments=nullptr;
+  pending.clear();
+}
 
-  auto originalCharacter = GetWeakReference(character);
-  auto originalPlayer = GetWeakReference(player);
-  int charged = 0;
-  bool attempted = false;
-  try {
-    if (settings.requirePermission && !MayUse(player, steamId)) return;
-    const int price = CurrentPrice(player, character, settings);
-    if (price > 0) {
-      if (!settings.arkShop) {
-        ArkApi::GetApiUtils().SendChatMessage(player, sender, L"自杀收费需要 ArkShop 商店模式。");
-        return;
-      }
-      const auto points = ShopPoints();
-      if (!points.balance || !points.spend || !points.refund) {
-        ArkApi::GetApiUtils().SendChatMessage(player, sender, L"ArkShop 未加载或版本不兼容，金币支付暂不可用。");
-        return;
-      }
-      if (points.balance(steamId) < price) {
-        ArkApi::GetApiUtils().SendChatMessage(player, sender, L"当前状态下自杀需要 {} 金币，余额不足。", price);
-        return;
-      }
-      if (!points.spend(price, steamId)) {
-        ArkApi::GetApiUtils().SendChatMessage(player, sender, L"金币扣款失败，请稍后再试。");
-        return;
-      }
-      charged = price;
-    }
-
-    player = originalPlayer.Get();
-    character = originalCharacter.Get();
-    if (player && character && player->GetPlayerCharacter() == character && !character->IsDead()) {
-      attempted = true;
-      character->Suicide();
-    }
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "[%s] Suicide failed. SteamID %llu, error %s\n",
-      pluginName, static_cast<unsigned long long>(steamId), error.what());
-    std::fflush(stderr);
+void Execute(AShooterPlayerController* player,const Settings& settings) {
+  if(!settings.enabled || !ArkControl::ReadyPlayerState(player))return;
+  auto* character=player->GetPlayerCharacter();
+  const auto steam=ArkApi::GetApiUtils().GetSteamIdFromController(player);
+  if(!steam||!character||character->IsPendingKillPending()||character->IsDead())return;
+  if(settings.requirePermission&&!MayUse(player,steam))return;
+  const int price=CurrentPrice(player,character,settings);
+  if(!price){character->Suicide();return;}
+  const auto id=ArkControl::Id();
+  const auto expires=std::chrono::system_clock::now().time_since_epoch()+std::chrono::seconds(20);
+  json request={{"id",id},{"steamId",std::to_string(steam)},{"kind","suicide"},{"amount",price},
+    {"expiresAt",std::chrono::duration_cast<std::chrono::milliseconds>(expires).count()}};
+  pending.emplace(id,Pending{GetWeakReference(character),settings});
+  if(!payments||!payments->Submit(id,steam,true,Clock::now()+std::chrono::seconds(25),std::move(request))){
+    pending.erase(id);
+    ArkApi::GetApiUtils().SendChatMessage(player,sender,L"正在处理扣费，请稍候。");
   }
-
-  player = originalPlayer.Get();
-  character = originalCharacter.Get();
-  const bool died = attempted && (!character || character->IsDead());
-  if (!died && charged > 0) Refund(player, steamId, charged);
-  else if (player && died)
-    ArkApi::GetApiUtils().SendChatMessage(player, sender, L"角色已死亡，花费 {} 金币。", charged);
-  else if (player)
-    ArkApi::GetApiUtils().SendChatMessage(player, sender, L"当前角色无法自杀。");
 }
 }

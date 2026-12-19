@@ -27,6 +27,7 @@ const packetSchema = z.object({
         .string()
         .regex(/^\d{10,13}$/)
         .optional(),
+      author: z.object({ member_openid: z.string().optional() }).passthrough().optional(),
       group_openid: z.string().min(1).max(200).optional(),
       content: z.string().max(64000).optional(),
     })
@@ -113,6 +114,11 @@ export class QqWebhookController {
     response.status(200).json({ op: 12, d: 0 });
     // The group has been saved. Reply to the QQ message without delaying the callback ACK.
     if (bound && packet.d.group_openid)
-      void this.bots.confirmGroupBinding(bot, packet.d.group_openid, packet.d.id);
+      void this.bots.confirmGroupBinding(
+        bot,
+        packet.d.group_openid,
+        packet.d.id,
+        packet.d.author?.member_openid,
+      );
   }
 }

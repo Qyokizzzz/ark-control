@@ -4,7 +4,17 @@ import { maxCoinChange } from './qq-coin-activities';
 const steam = z.string().regex(/^765\d{14}$/);
 const base = z.object({ id: z.uuid(), steamId: steam });
 export const platformRequestSchema = base.extend({
-  kind: z.enum(['login', 'buy', 'sell', 'kit', 'buy-kit', 'reward', 'adjust', 'transfer']),
+  kind: z.enum([
+    'login',
+    'buy',
+    'sell',
+    'kit',
+    'buy-kit',
+    'reward',
+    'adjust',
+    'transfer',
+    'suicide',
+  ]),
   publicationId: z.uuid().optional(),
   product: z
     .string()
@@ -13,7 +23,6 @@ export const platformRequestSchema = base.extend({
   quantity: z.number().int().min(1).max(10000).default(1),
   amount: z.number().int().min(-maxCoinChange).max(maxCoinChange).default(0),
   target: steam.optional(),
-  groups: z.array(z.string().max(100)).max(100).default([]),
   expiresAt: z.number().int().positive(),
 });
 export const platformReceiptSchema = base.extend({

@@ -30,14 +30,8 @@ import type {
   ManagementTask,
   LedgerEntry,
   ShopDraft,
-  EconomyLink,
-  ArkShopWalletBinding,
+  ShopSyncStatus,
   ManagementSettings,
-  IndependentCatalog,
-  IndependentWallet,
-  ShopMode,
-  ShopOrder,
-  ShopOrderPage,
   BranchRollout,
   Workspace,
   WorkspaceGrant,
@@ -170,14 +164,8 @@ export interface RecordMap {
   ledger: LedgerEntry;
   'shop-drafts': ShopDraft;
   'shop-history': ShopDraft & { operationId: string };
-  'shop-modes': { id: string; mode: ShopMode; publicationId?: string };
-  'independent-catalogs': IndependentCatalog;
-  'independent-wallets': IndependentWallet;
-  'shop-orders': ShopOrder;
-  'shop-purchase-counts': { id: string; count: number };
-  'economy-links': EconomyLink;
-  'arkshop-wallets': ArkShopWalletBinding;
-  'arkshop-wallet-connections': { id: string; signature: string; encryptedMysql: string };
+  'shop-publications': { id: string; publicationId?: string };
+  'shop-sync-status': ShopSyncStatus;
   'management-settings': ManagementSettings;
   'branch-rollouts': BranchRollout;
   'management-requests': { id: string; fingerprint: string; taskIds: string[] };
@@ -290,6 +278,19 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     ) ENGINE=InnoDB`);
     await ensureResourceSchema(this.pool);
     await this.pool.execute(playerTable);
+    const [columns] = await this.pool.query<RowDataPacket[]>(
+      "SHOW COLUMNS FROM arkshop_players LIKE 'VIP'",
+    );
+    if (!columns.length) {
+      try {
+        await this.pool.execute('ALTER TABLE arkshop_players ADD COLUMN VIP JSON NULL');
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'ER_DUP_FIELDNAME') throw error;
+      }
+    }
+    await this.pool.execute(`INSERT IGNORE INTO resources(workspace_id,kind,id,body)
+ SELECT workspace_id,'shop-publications',id,JSON_REMOVE(body,'$.mode') FROM resources
+ WHERE kind='shop-modes' AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.mode'))='platform'`);
     await this.pool.execute(`CREATE TABLE IF NOT EXISTS player_guard_events (
       workspace_id CHAR(36) NOT NULL, id CHAR(36) NOT NULL, scope_id VARCHAR(112) NOT NULL,
       stream VARCHAR(12) NOT NULL, steam_id CHAR(17) NOT NULL, observed_at BIGINT NOT NULL,
@@ -548,13 +549,20 @@ export class Database implements OnModuleInit, OnModuleDestroy {
       (row) => (typeof row.body === 'string' ? JSON.parse(row.body) : row.body) as RecordMap[K],
     );
   }
+  async playerScopes() {
+    await this.ready;
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      'SELECT DISTINCT scope_id AS id FROM arkshop_players WHERE workspace_id=?',
+      [this.workspaceId],
+    );
+    return rows.map((row) => ({ id: String(row.id) }));
+  }
   async platformBalances(scopeId: string, steamIds: string[]) {
     await this.ready;
     if (!steamIds.length) return [];
     const [rows] = await this.pool.query<RowDataPacket[]>(
       'SELECT p.SteamId,p.Points,p.version,p.updated_at FROM arkshop_players p ' +
-        "JOIN resources m ON m.workspace_id=p.workspace_id AND m.kind='shop-modes' AND m.id=p.scope_id " +
-        "WHERE p.workspace_id=? AND p.scope_id=? AND p.SteamId IN (?) AND JSON_UNQUOTE(JSON_EXTRACT(m.body,'$.mode'))='platform'",
+        'WHERE p.workspace_id=? AND p.scope_id=? AND p.SteamId IN (?)',
       [this.workspaceId, scopeId, steamIds],
     );
     return rows.map((row) => ({
@@ -570,7 +578,7 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     if (!steamIds.length) return [];
     const [rows] = await this.pool.query<RowDataPacket[]>(
       "SELECT body FROM resources WHERE workspace_id=? AND kind='management-tasks' " +
-        "AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.scopeId'))=? AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.kind')) IN ('coins','sync','vip-grant','vip-revoke') " +
+        "AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.scopeId'))=? AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.kind')) IN ('coins','vip-grant','vip-revoke') " +
         "AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.steamId')) IN (?) ORDER BY updated_at DESC LIMIT 100",
       [this.workspaceId, scopeId, steamIds],
     );
@@ -635,21 +643,6 @@ export class Database implements OnModuleInit, OnModuleDestroy {
       total: Number(counts[0]?.total ?? 0),
       page,
       before,
-    };
-  }
-  async shopOrderPage(scopeId: string, page: number): Promise<ShopOrderPage> {
-    await this.ready;
-    const size = 25;
-    const [rows] = await this.pool.execute<RowDataPacket[]>(
-      "SELECT body FROM resources WHERE workspace_id=? AND kind='shop-orders' AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.scopeId'))=? ORDER BY JSON_UNQUOTE(JSON_EXTRACT(body,'$.createdAt')) DESC,id DESC LIMIT ? OFFSET ?",
-      [this.workspaceId, scopeId, size + 1, (page - 1) * size],
-    );
-    return {
-      entries: rows
-        .slice(0, size)
-        .map((row) => (typeof row.body === 'string' ? JSON.parse(row.body) : row.body)),
-      page,
-      hasMore: rows.length > size,
     };
   }
   async put<K extends Kind>(

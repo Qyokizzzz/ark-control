@@ -15,50 +15,38 @@ import {
 import { CaretDownIcon, CaretUpIcon, InfoIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import {
-  activeManagement,
   arkShopUiKeys,
   arkShopUiKeySchema,
   instanceTarget,
   publicShopConfig,
   validateShopConfig,
 } from '@ark-control/common';
-import type { EconomyLink, Json, ShopMode } from '@ark-control/common';
-import { request } from '@/api';
+import type { Json } from '@ark-control/common';
+
 import { useManagementStore, useUiStore, useWorkspaceStore } from '@/store';
 import {
   ArkShopEntryList,
-  ConfirmDialog,
   FormDialog,
-  IndependentCatalogEditor,
-  IndependentOrders,
   ManagementScope,
   PageHeading,
   ShopPublishDialog,
   Surface,
-  formatDate,
 } from '@/components';
 import type { FormValues } from '@/components';
 import { useWorkspaceCan } from '@/store/workspace-selection';
 
 export default function Shop() {
   const { t } = useTranslation();
-  const { data, scopeId, error, dirty, load } = useManagementStore();
+  const { scopeId, error, load } = useManagementStore();
   const instances = useWorkspaceStore((state) => state.data?.instances);
   const can = useWorkspaceCan();
-  const notify = useUiStore((state) => state.notify);
-  const [next, setNext] = useState<ShopMode | null>(null);
-  const [showOrders, setShowOrders] = useState(false);
-  const mode = data?.shopMode;
   const instance = instances?.find(({ id }) => scopeId === `instance:${id}`);
   const target = scopeId.startsWith('cluster:')
     ? { kind: 'cluster' as const, clusterId: scopeId.slice(8) }
     : instance
       ? instanceTarget(instance)
-      : { kind: 'map' as const, instanceId: scopeId.slice(9), hostId: data?.arkShopWallet?.hostId };
+      : { kind: 'map' as const, instanceId: scopeId.slice(9) };
   const canEdit = !!scopeId && can('shop.write', target);
-  const canReadOrders =
-    !!scopeId && (can('commerce.read', target) || can('commerce.write', target));
-  const canResolveOrders = !!scopeId && can('commerce.write', target);
   useEffect(() => {
     void load('full');
     const timer = setInterval(() => {
@@ -66,110 +54,38 @@ export default function Shop() {
     }, 8000);
     return () => clearInterval(timer);
   }, [load]);
-  const handleModeChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
-    const value = event.target.value;
-    if (value === 'platform' || value === 'arkshop' || value === 'independent') setNext(value);
-  }, []);
-  const handleCloseMode = useCallback(() => setNext(null), []);
-  const handleSwitchMode = useCallback(async () => {
-    if (!next) return;
-    await useManagementStore.getState().switchMode(scopeId, next);
-    setShowOrders(false);
-    notify(t('商店模式已切换。'));
-  }, [next, notify, scopeId, t]);
 
   return (
     <>
       <PageHeading title="商店管理" description="按互通组管理游戏内商店。" />
-      <ManagementScope
-        secondaryField={
-          mode && (
-            <TextField
-              select
-              fullWidth
-              label={t('商店模式')}
-              value={mode}
-              onChange={handleModeChange}
-              disabled={!canEdit || dirty}
-              helperText={
-                canEdit
-                  ? t(dirty ? '保存或放弃草稿后可切换。' : '切换前请停止组内地图。')
-                  : undefined
-              }
-            >
-              <MenuItem value="platform">ArkShop · 平台账本</MenuItem>
-              <MenuItem value="arkshop">ArkShop · 原版</MenuItem>
-              <MenuItem value="independent">{t('独立商店')}</MenuItem>
-            </TextField>
-          )
-        }
-        action={
-          mode &&
-          canReadOrders && (
-            <Button variant="outlined" fullWidth onClick={() => setShowOrders((value) => !value)}>
-              {t(showOrders ? '返回商品管理' : '独立商店订单')}
-            </Button>
-          )
-        }
-      />
+      <ManagementScope />
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
         </Alert>
       )}
-      {mode && (
+      {scopeId && (
         <>
-          {!(showOrders && canReadOrders) && scopeId && (
-            <Alert
-              icon={<InfoIcon size={18} />}
-              severity="info"
-              sx={{ mb: 3 }}
-              action={
-                <Button
-                  component={Link}
-                  to={`/instances/plugins?${new URLSearchParams({ scopeId })}`}
-                  size="small"
-                  color="inherit"
-                  sx={{ whiteSpace: 'nowrap' }}
-                >
-                  {t('安装依赖')}
-                </Button>
-              }
-            >
-              {t(
-                mode === 'platform'
-                  ? '金币存储在管理后台。请为每张地图安装 ASE ArkApi、Permissions 和平台版 ArkShop，发布商品后再开放购买。'
-                  : mode === 'arkshop'
-                    ? '发布前，请在目标地图安装 ASE ArkApi、Permissions 和 ArkShop。'
-                    : '使用游戏内商店前，请在目标地图安装 ASE ArkApi 和独立商店插件。',
-              )}
-            </Alert>
-          )}
-          {showOrders && canReadOrders ? (
-            <IndependentOrders key={scopeId} scopeId={scopeId} canResolve={canResolveOrders} />
-          ) : mode === 'independent' ? (
-            <IndependentCatalogEditor key={scopeId} scopeId={scopeId} canEdit={canEdit} />
-          ) : (
-            <>
-              {mode === 'arkshop' && <ArkShopWalletSettings key={scopeId} canEdit={canEdit} />}
-              <ArkShopEditor key={mode + '-' + scopeId} canEdit={canEdit} />
-            </>
-          )}
+          <Alert
+            icon={<InfoIcon size={18} />}
+            severity="info"
+            sx={{ mb: 3 }}
+            action={
+              <Button
+                component={Link}
+                to={`/instances/plugins?${new URLSearchParams({ scopeId })}`}
+                size="small"
+                color="inherit"
+                sx={{ whiteSpace: 'nowrap' }}
+              >
+                {t('安装依赖')}
+              </Button>
+            }
+          >
+            {t('金币和 VIP 由平台管理。游戏内购买需要 ASE ArkApi 和平台版 ArkShop。')}
+          </Alert>
+          <ArkShopEditor key={scopeId} canEdit={canEdit} />
         </>
-      )}
-      {next && (
-        <ConfirmDialog
-          title="切换商店模式"
-          message={
-            next === 'platform'
-              ? '本组将使用平台玩家表，首次启用余额为零。请替换原版 ArkShop 插件并发布商店配置。'
-              : next === 'independent'
-                ? '切换后独立商店使用后台的商品、金币和 VIP。请在组内每张地图安装独立商店插件，并将 ArkShop 插件移出 Plugins 目录。'
-                : '切换后玩家使用 ArkShop 的购买指令、商品和金币。请确认组内地图已配置 ArkShop。'
-          }
-          onClose={handleCloseMode}
-          onConfirm={handleSwitchMode}
-        />
       )}
     </>
   );
@@ -201,74 +117,6 @@ function parseConfig(text: string): Record<string, Json> {
   return publicShopConfig(value as Record<string, Json>);
 }
 type Edit = { category: string; id: string; value: Record<string, Json> } | 'new' | null;
-function ArkShopWalletSettings({ canEdit }: { canEdit: boolean }) {
-  const { t } = useTranslation();
-  const { data, scopeId, load } = useManagementStore();
-  const hosts = useWorkspaceStore((state) => state.data?.hosts);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const saved = data?.arkShopWallet;
-  const wallet = saved?.groupWallet ? saved : null;
-  const latest = data?.tasks.find((task) => task.kind === 'wallet-bind');
-  const pending = !!latest && activeManagement(latest);
-  const connect = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await request('/management/shop/wallet', 'POST', { scopeId });
-      await load();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t('无法保存账本连接。'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Surface sx={{ mb: 3, p: { xs: 2, sm: 3 } }}>
-      <Stack
-        direction={{ xs: 'column', sm: 'row' }}
-        spacing={2}
-        justifyContent="space-between"
-        alignItems={{ xs: 'stretch', sm: 'center' }}
-      >
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="h6">{t('金币账本')}</Typography>
-          <Typography
-            variant="body2"
-            color="text.secondary"
-            sx={{ mt: 0.5, overflowWrap: 'anywhere' }}
-          >
-            {wallet
-              ? [
-                  wallet.engine === 'mysql' ? 'MySQL' : 'SQLite',
-                  wallet.database + '.' + wallet.table,
-                  hosts?.find(({ id }) => id === wallet.hostId)?.name,
-                  formatDate(wallet.checkedAt),
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-              : t(
-                  pending
-                    ? '正在保存互通组账本连接…'
-                    : '主机助手会自动沿用互通组已有的 ArkShop 账本。',
-                )}
-          </Typography>
-        </Box>
-        {canEdit && !wallet && (
-          <Button variant="outlined" disabled={busy || pending} onClick={() => void connect()}>
-            {t(busy || pending ? '正在保存…' : '重新读取连接')}
-          </Button>
-        )}
-      </Stack>
-      {!pending && !wallet && (error || latest?.error) && (
-        <Alert severity="error" sx={{ mt: 2 }}>
-          {error ?? latest?.error}
-        </Alert>
-      )}
-    </Surface>
-  );
-}
 
 function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   const { t } = useTranslation();
@@ -372,13 +220,6 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
     (category: string, id: string, value: Record<string, Json>) => setEdit({ category, id, value }),
     [],
   );
-  const loadHostConfig = useCallback(
-    (link: EconomyLink) => {
-      setDraft(JSON.stringify(link.config, null, 2));
-      if (link.shopUi?.key) setDraftUiKey(link.shopUi.key);
-    },
-    [setDraft, setDraftUiKey],
-  );
   const removeItem = useCallback(
     (category: string, id: string) => {
       const draft = parseConfig(draftText);
@@ -424,7 +265,6 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
     },
     [edit, t, draftText, setDraft],
   );
-  const platform = data?.shopMode === 'platform';
   const targets = data?.scopes.find((scope) => scope.id === scopeId)?.instanceIds ?? [];
   const synced =
     data?.links.filter(
@@ -435,14 +275,12 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   return (
     <>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-        {platform
-          ? t('同一互通组共享商品、礼包、回收和热键。草稿仅在发布后生效。')
-          : t('数据库和通知凭据保留在游戏主机，编辑和导出的 JSON 会隐藏这些字段。')}
+        {t('同一互通组共享商品、礼包、回收和热键。草稿仅在发布后生效。')}
       </Typography>
       <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center" sx={{ mb: 3 }}>
         <Chip label={`${t('草稿版本')} ${draftRevision}${dirty ? ' · ' + t('未保存') : ''}`} />
         <Chip
-          label={`${t('已发布版本')} ${platform && !data?.platformPublication ? '—' : (data?.shop?.publishedRevision ?? '—')}`}
+          label={`${t('已发布版本')} ${!data?.platformPublication ? '—' : (data?.shop?.publishedRevision ?? '—')}`}
         />
         <TextField
           select
@@ -471,16 +309,10 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
         </Button>
         <Button
           variant="contained"
-          disabled={
-            !canEdit ||
-            busy ||
-            (!draftRevision && (platform ? !dirty : dirty)) ||
-            !scopeId ||
-            !!parseError
-          }
+          disabled={!canEdit || busy || (!draftRevision && !dirty) || !scopeId || !!parseError}
           onClick={() => void handlePublish()}
         >
-          {t(platform ? '发布共享配置' : '发布到组内地图')}
+          {t('发布共享配置')}
         </Button>
         <input
           type="file"
@@ -490,39 +322,16 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
           onChange={(event) => void importFile(event)}
         />
       </Stack>
-      {platform && data.platformPublication && (
+      {data?.platformPublication && (
         <Typography variant="body2" color="text.secondary">
           {t('已同步')} {synced} / {targets.length} · {t('停服地图将在启动时同步')}
         </Typography>
       )}
-      {platform &&
-        errors.map((link) => (
-          <Alert key={link.id} severity="warning" sx={{ mt: 1 }}>
-            {workspace?.instances.find((i) => i.id === link.id)?.name ?? link.id} · {link.syncError}
-          </Alert>
-        ))}
-      {!platform &&
-        data?.links.map((link) => (
-          <Alert
-            key={link.id}
-            severity={link.shopDatabase ? 'success' : 'info'}
-            sx={{ mb: 1 }}
-            action={
-              <Button
-                size="small"
-                disabled={!canEdit || dirty}
-                onClick={() => loadHostConfig(link)}
-              >
-                {t('载入此配置到草稿')}
-              </Button>
-            }
-          >
-            {workspace?.instances.find((instance) => instance.id === link.id)?.name ?? link.id} ·{' '}
-            {t(link.shopDatabase ? '已读取共享数据库配置' : '未确认共享数据库')} ·{' '}
-            {formatDate(link.checkedAt)}
-            {link.shopUi?.key && ` · ${t('商店热键 {{key}}', { key: link.shopUi.key })}`}
-          </Alert>
-        ))}
+      {errors.map((link) => (
+        <Alert key={link.id} severity="warning" sx={{ mt: 1 }}>
+          {workspace?.instances.find((i) => i.id === link.id)?.name ?? link.id} · {link.syncError}
+        </Alert>
+      ))}
       {parseError && (
         <Alert severity="error" sx={{ my: 2, whiteSpace: 'pre-wrap' }}>
           {parseError}
@@ -596,7 +405,6 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       </Stack>
       {publishing && (
         <ShopPublishDialog
-          platform={platform}
           scopeId={scopeId}
           revision={draftRevision}
           onClose={() => {
@@ -606,13 +414,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
           onPublished={() => {
             setPublishing(false);
             void load();
-            notify(
-              t(
-                platform
-                  ? '共享配置已发布，主机助手将自动同步。'
-                  : '发布任务已提交，每张地图会分别返回执行结果。',
-              ),
-            );
+            notify(t('共享配置已发布，主机助手将自动同步。'));
           }}
         />
       )}

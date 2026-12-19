@@ -1,12 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import type { Instance, Json, PlayerPresence } from '@ark-control/common';
-import { arkShopVipGroups, preferredPlayerMap } from './arkshop-players';
+import { activeVipGroups, arkShopVipGroups, preferredPlayerMap } from './arkshop-players';
 
 const shopConfig = (groups: Record<string, Json>) => ({
   General: { TimedPointsReward: { Groups: groups } },
 });
 
 describe('ArkShop VIP groups', () => {
+  it('only grants active VIP levels, including a permanent level', () => {
+    const now = Date.now();
+    expect(
+      activeVipGroups(
+        {
+          vip: [
+            { group: 'expired', expiresAt: new Date(now).toISOString() },
+            { group: 'vip1', expiresAt: new Date(now + 1000).toISOString() },
+            { group: 'svip', expiresAt: null },
+          ],
+        },
+        now,
+      ),
+    ).toEqual(['Default', 'vip1', 'svip']);
+  });
   it('uses the saved Groups keys and filters out reserved or invalid names', () => {
     const draft = shopConfig({
       Default: { Amount: 1 },
@@ -17,19 +32,12 @@ describe('ArkShop VIP groups', () => {
       Everyone: { Amount: 1 },
       'bad group': { Amount: 1 },
     });
-    const links = [{ config: shopConfig({ HostVip: { Amount: 5 } }) }];
-    expect(arkShopVipGroups(draft, links, ['LegacyVip'])).toEqual(['vip1', 'vip10', 'svip']);
-    expect(arkShopVipGroups(shopConfig({ Default: { Amount: 1 } }), links, ['VIP'])).toEqual([]);
+    expect(arkShopVipGroups(draft, ['LegacyVip'])).toEqual(['vip1', 'vip10', 'svip']);
+    expect(arkShopVipGroups(shopConfig({ Default: { Amount: 1 } }), ['VIP'])).toEqual([]);
   });
 
-  it('uses the scope host snapshots when the draft lacks Groups and supports older configs', () => {
-    const links = [
-      { config: shopConfig({ vip1: { Amount: 2 } }) },
-      null,
-      { config: shopConfig({ vip1: { Amount: 2 }, svip: { Amount: 15 } }) },
-    ];
-    expect(arkShopVipGroups({ General: {} }, links, ['LegacyVip'])).toEqual(['vip1', 'svip']);
-    expect(arkShopVipGroups(undefined, [], ['VIP', 'Default', 'Admins'])).toEqual(['VIP']);
+  it('uses only platform settings when Groups is absent', () => {
+    expect(arkShopVipGroups(undefined, ['VIP', 'Default', 'Admins'])).toEqual(['VIP']);
   });
 });
 

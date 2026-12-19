@@ -18,7 +18,6 @@ import { atomicJson, inside, readJson } from '@/files';
 import { rcon } from '@/rcon';
 import { redactText } from '@/privacy';
 import { PlatformCatalogs } from '../management/platform-catalog';
-import { checkIndependentShop, prepareArkShopGroup, removeMapWithWallets } from '@/management';
 import { createBackup, restoreBackup } from '@/backups';
 import { delay, forceStop, pidInUse, processMatches, processMetrics } from '@/runtime/processes';
 import { exists, installServer, serverExecutable } from '@/runtime/install';
@@ -283,22 +282,10 @@ export class GameRuntime {
     };
     this.statuses.set(instance.id, 'starting');
     report('正在检查配置和服务端文件。');
-    await checkIndependentShop(this.config.root, instance);
     if (this.files) await this.files.prepareLaunch(instance, report, signal);
     await this.catalogs.prepare(instance);
     const executable = serverExecutable(this.config.root, instance.id);
     if (!(await exists(executable))) throw new Error('服务端程序不存在，请先安装。');
-    await prepareArkShopGroup(
-      this.config.root,
-      this.config.hostId,
-      instance,
-      async (id) => {
-        const pid =
-          this.state[id]?.pid ?? instance.arkShopGroup?.members.find((map) => map.id === id)?.pid;
-        return !!pid && pidInUse(pid);
-      },
-      report,
-    );
     signal.throwIfAborted();
     const progress = this.state[instance.id]!.startup!;
     if (workshopMods(instance.config).length) {
@@ -640,13 +627,11 @@ export class GameRuntime {
             command.id,
           );
           signal.throwIfAborted();
-          const result = await removeMapWithWallets(root, this.config.hostId, instance.id, () => {
-            this.statuses.set(instance.id, 'deleting');
-            output('地图已关闭，正在回收存档，已下载的服务端文件将保留在文件库。');
-            return this.files
-              ? this.files.removeMap(instance, command.id)
-              : removeManagedInstance(root, instance.id, command.id);
-          });
+          this.statuses.set(instance.id, 'deleting');
+          output('地图已关闭，正在回收存档，已下载的服务端文件将保留在文件库。');
+          const result = await (this.files
+            ? this.files.removeMap(instance, command.id)
+            : removeManagedInstance(root, instance.id, command.id));
           output('已下载文件已保留，正在更新文件索引。');
           delete this.state[instance.id];
           this.statuses.delete(instance.id);
