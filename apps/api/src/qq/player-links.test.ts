@@ -205,18 +205,18 @@ describe('QQ player link and economy', () => {
     await env.message('我的信息');
     expect(env.reply.mock.calls.at(-1)?.[3]).toBe(
       [
-        '[会员等级] Default',
-        '[VIP时长] 永久',
-        '[金币余额] 121094',
-        '[角色名字] 小小',
-        '[角色等级] 105',
-        '[部落名称] 走走是我儿',
-        '[所在地图] [孤岛]（离线）',
-        '[角色ID] 437366667',
-        '[部落ID] 1836534521',
-        '[SteamID] ' + steamId,
-        '[累计在线] 暂无记录（上线后开始记录）',
-        '[绑定时间] 2026-12-11 20:04:02',
+        '【会员等级】 Default',
+        '【VIP时长】 永久',
+        '【金币余额】 121094',
+        '【角色名字】 小小',
+        '【角色等级】 105',
+        '【部落名称】 走走是我儿',
+        '【所在地图】 孤岛（离线）',
+        '【角色ID】 437366667',
+        '【部落ID】 1836534521',
+        '【SteamID】 ' + steamId,
+        '【累计在线】 暂无记录（上线后开始记录）',
+        '【绑定时间】 2026-12-11 20:04:02',
       ].join('\n'),
     );
     await env.db.put('managed-players', {
@@ -355,25 +355,25 @@ describe('QQ player link and economy', () => {
 
     await env.message('我的信息 <@OWNER>');
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain(
-      '[会员等级] vip3\n[VIP时长] 永久\n[金币余额] 1250',
+      '【会员等级】 vip3\n【VIP时长】 永久\n【金币余额】 1250',
     );
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[所在地图] [孤岛]（在线）');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【所在地图】 孤岛（在线）');
     expect(env.reply.mock.calls.at(-1)?.[4]).toBe('MEMBER-1');
     const own = env.reply.mock.calls.at(-1)?.[3];
     await env.message('查询资料 ' + steamId);
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain('需要 QQ 群主或管理员');
     await env.message('查询资料 <@MEMBER-1>', 'ADMIN', 'admin');
     expect(env.reply.mock.calls.at(-1)?.slice(3)).toEqual([own, 'ADMIN']);
-    expect(own).toContain('[部落名称] 云边');
-    expect(own).not.toContain('沙海');
+    expect(own).toContain('【部落名称】 云边');
+    expect(own).not.toContain('【部落名称】 沙海');
     await env.db.remove('player-presence', instance.id);
     await env.observe(second, '焦土角色', null, new Date(now + 1000).toISOString());
     await env.message('/查询资料 ' + steamId, 'OWNER', 'owner');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[所在地图] [焦土]（离线）');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[部落名称] 无部落');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【所在地图】 焦土（离线）');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【部落名称】 无部落');
     await env.db.remove('player-links', key);
     await env.message('资料 ' + steamId, 'ADMIN', 'admin');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[绑定时间] 未绑定');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【绑定时间】 未绑定');
   });
 
   it('refreshes the received QQ group card and releases the SteamID on management unlink', async () => {
