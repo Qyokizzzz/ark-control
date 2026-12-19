@@ -29,10 +29,18 @@ function mergeBalances(players: ManagementState['players'], balances: Snapshot[]
   });
 }
 
+function resetPlayers(data: ManagementState | null) {
+  return {
+    page: 1,
+    error: null,
+    data: data && { ...data, players: [], total: 0, dinoGrants: [], materialGrants: [] },
+  };
+}
+
 interface State {
   view: View;
   applySettlement: (task: ManagementTask) => number | undefined;
-  refreshBalances: () => Promise<void>;
+  refreshBalances: (visible?: ReadonlySet<string>) => Promise<void>;
   balanceError: string | null;
   data: ManagementState | null;
   scopeId: string;
@@ -48,8 +56,9 @@ interface State {
   select: (scopeId: string) => void;
   search: (query: string) => void;
   setFilter: (filter: string) => void;
-  setPage: (page: number) => void;
-  load: (view?: View) => Promise<void>;
+  loadMore: () => Promise<void>;
+  loadingMore: boolean;
+  load: (view?: View, append?: boolean) => Promise<void>;
   setDraft: (text: string) => void;
   setDraftUiKey: (key: ArkShopUiKey) => void;
   saveDraft: () => Promise<void>;
@@ -66,6 +75,7 @@ const initial = {
   filter: 'all',
   page: 1,
   loading: false,
+  loadingMore: false,
   error: null,
   draftText: '',
   draftUiKey: null,
@@ -90,18 +100,18 @@ export const useManagementStore = create<State>((set, get) => ({
   },
   search: (query) => {
     generation++;
-    set({ query, page: 1 });
+    set({ query, ...resetPlayers(get().data) });
     void get().load();
   },
   setFilter: (filter) => {
     generation++;
-    set({ filter, page: 1 });
+    set({ filter, ...resetPlayers(get().data) });
     void get().load();
   },
-  setPage: (page) => {
-    generation++;
-    set({ page });
-    void get().load();
+  loadMore: async () => {
+    const { view, data, loading } = get();
+    if (loading || view !== 'players' || !data || data.players.length >= data.total) return;
+    await get().load('players', true);
   },
   applySettlement: (task) => {
     const { scopeId, data } = get();
@@ -134,10 +144,13 @@ export const useManagementStore = create<State>((set, get) => ({
     });
     return balance;
   },
-  refreshBalances: async () => {
+  refreshBalances: async (visible) => {
     const { data, scopeId } = get();
     if (!data || !scopeId) return;
-    const ids = data.players.filter((p) => p.balanceVersion !== undefined).map((p) => p.steamId);
+    const ids = data.players
+      .filter((p) => p.balanceVersion !== undefined && (!visible || visible.has(p.steamId)))
+      .slice(0, 25)
+      .map((p) => p.steamId);
     if (!ids.length) return;
     const current = () => get().scopeId === scopeId;
     try {
@@ -153,22 +166,45 @@ export const useManagementStore = create<State>((set, get) => ({
         set({ balanceError: failure instanceof Error ? failure.message : '刷新余额失败。' });
     }
   },
-  load: async (view = get().view) => {
+  load: async (view = get().view, append = false) => {
     const token = ++generation;
-    const { scopeId, query, filter, page } = get();
-    set({ loading: true, view });
+    const { scopeId, query, filter } = get();
+    const page = view === 'players' ? get().page + Number(append) : 1;
+    set({ loading: true, loadingMore: append, view });
     try {
       const params = new URLSearchParams({
         view,
         q: query,
         filter,
         page: String(page),
+        ...(page > 1 && !append ? { throughPage: '1' } : {}),
         ...(scopeId ? { scopeId } : {}),
       });
       const data = await request<ManagementState>(`/management?${params}`);
       if (token !== generation) return;
       const state = get();
       if (state.data && state.scopeId === scopeId && data.scopes.some((s) => s.id === scopeId)) {
+        if (append) {
+          // A changing online order can move a player across the requested boundary.
+          const seen = new Set(state.data.players.map((p) => p.steamId));
+          if (
+            data.page !== page ||
+            !data.players.length ||
+            data.players.some((p) => seen.has(p.steamId))
+          ) {
+            set({ page: data.page });
+            return get().load('players');
+          }
+          data.players = [...state.data.players, ...data.players];
+          if (data.dinoGrants)
+            data.dinoGrants = [...(state.data.dinoGrants ?? []), ...data.dinoGrants];
+          if (data.materialGrants)
+            data.materialGrants = [...(state.data.materialGrants ?? []), ...data.materialGrants];
+          data.tasks = [
+            ...data.tasks,
+            ...state.data.tasks.filter((task) => !data.tasks.some((next) => next.id === task.id)),
+          ];
+        }
         data.players = mergeBalances(data.players, state.data.players);
       }
       set({
@@ -195,7 +231,7 @@ export const useManagementStore = create<State>((set, get) => ({
       if (token === generation)
         set({ error: error instanceof Error ? error.message : '加载失败。' });
     } finally {
-      if (token === generation) set({ loading: false });
+      if (token === generation) set({ loading: false, loadingMore: false });
     }
   },
   setDraft: (draftText) => set({ draftText, dirty: true }),

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -6,7 +6,7 @@ import {
   Chip,
   Divider,
   MenuItem,
-  Pagination,
+  CircularProgress,
   Stack,
   Tab,
   Tabs,
@@ -143,12 +143,53 @@ export default function Players() {
     balanceError,
     search,
     setFilter,
-    setPage,
+    loadMore,
+    loading,
+    loadingMore,
     error,
   } = useManagementStore();
+  const [tab, setTab] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLDivElement>(null);
+  const visible = useRef(new Set<string>());
+  const hasMore = !!data && data.players.length < data.total;
+  useEffect(() => {
+    const sentinel = more.current;
+    if (!sentinel || tab !== 0 || !hasMore || loading || error || !window.IntersectionObserver)
+      return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting && sentinel.isConnected) void loadMore();
+      },
+      { rootMargin: '500px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [tab, hasMore, loading, error, loadMore, data?.players.length]);
+  useEffect(() => {
+    const container = list.current;
+    if (tab !== 0 || !container || !window.IntersectionObserver) return;
+    const ids = visible.current;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const id = entry.target.getAttribute('data-player');
+          if (id) {
+            if (entry.isIntersecting) ids.add(id);
+            else ids.delete(id);
+          }
+        }
+      },
+      { rootMargin: '300px 0px' },
+    );
+    container.querySelectorAll('[data-player]').forEach((card) => observer.observe(card));
+    return () => {
+      observer.disconnect();
+      ids.clear();
+    };
+  }, [scopeId, tab, data?.players]);
   const workspace = useWorkspaceStore((state) => state.data);
   const notify = useUiStore((state) => state.notify);
-  const [tab, setTab] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [unlinking, setUnlinking] = useState<ManagementState['players'][number] | null>(null);
   const [dinoTarget, setDinoTarget] = useState<string | null>(null);
@@ -194,7 +235,7 @@ export default function Players() {
       if (pending || document.hidden) return;
       pending = true;
       try {
-        await refreshBalances();
+        await refreshBalances(window.IntersectionObserver ? visible.current : undefined);
       } finally {
         pending = false;
       }
@@ -217,10 +258,6 @@ export default function Players() {
   const handleFilter = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => setFilter(event.target.value),
     [setFilter],
-  );
-  const handlePage = useCallback(
-    (_event: React.ChangeEvent<unknown>, page: number) => setPage(page),
-    [setPage],
   );
   const handleTab = useCallback((_event: React.SyntheticEvent, value: number) => setTab(value), []);
   const exportLedger = useCallback(async () => {
@@ -524,24 +561,35 @@ export default function Players() {
               onChange={handleQuery}
               fullWidth
             />
-            <TextField
-              select
-              label={t('筛选')}
-              value={filter}
-              onChange={handleFilter}
-              sx={{ minWidth: 150 }}
-            >
-              {[
-                ['all', '全部玩家'],
-                ['online', '在线'],
-                ['vip', 'VIP'],
-                ['banned', '已封禁'],
-              ].map(([value, label]) => (
-                <MenuItem key={value} value={value}>
-                  {t(label!)}
-                </MenuItem>
-              ))}
-            </TextField>
+            <Stack direction="row" alignItems="center" gap={2}>
+              <TextField
+                select
+                label={t('筛选')}
+                value={filter}
+                onChange={handleFilter}
+                sx={{ minWidth: 150, flexGrow: 1 }}
+              >
+                {[
+                  ['all', '全部玩家'],
+                  ['online', '在线'],
+                  ['vip', 'VIP'],
+                  ['banned', '已封禁'],
+                ].map(([value, label]) => (
+                  <MenuItem key={value} value={value}>
+                    {t(label!)}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <Typography
+                role="status"
+                color="text.secondary"
+                sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+              >
+                {data && (data.players.length || (!loading && !error))
+                  ? t('共 {{total}} 人', { total: data.total })
+                  : '—'}
+              </Typography>
+            </Stack>
           </Stack>
           {balanceError && (
             <Alert severity="warning" sx={{ mb: 2 }}>
@@ -553,13 +601,17 @@ export default function Players() {
               {t('请在商店管理的定时奖励配置中添加可发放的 VIP 权限组。')}
             </Alert>
           )}
-          {!data?.players.length ? (
+          {!data?.players.length && loading ? (
+            <Box sx={{ textAlign: 'center', py: 4 }}>
+              <CircularProgress size={24} />
+            </Box>
+          ) : !data?.players.length ? (
             <Empty
               title="暂无玩家"
               description="地图运行后会自动采样，也可按 SteamID 添加离线玩家。"
             />
           ) : (
-            <Stack gap={2}>
+            <Stack gap={2} ref={list}>
               {data.players.map((player) => {
                 const binding = player.qqBinding;
                 const currentMapId = player.onlineMaps[0] ?? player.lastMapId;
@@ -590,7 +642,7 @@ export default function Players() {
                 );
                 return (
                   <Surface key={player.id}>
-                    <Box sx={{ p: 3 }}>
+                    <Box data-player={player.steamId} sx={{ p: 3 }}>
                       <Stack
                         direction={{ xs: 'column', sm: 'row' }}
                         justifyContent="space-between"
@@ -787,13 +839,16 @@ export default function Players() {
               })}
             </Stack>
           )}
-          {data && data.total > 25 && (
-            <Pagination
-              sx={{ mt: 3 }}
-              page={data.page}
-              count={Math.ceil(data.total / 25)}
-              onChange={handlePage}
-            />
+          {hasMore && (
+            <Box ref={more} sx={{ mt: 2, textAlign: 'center' }}>
+              <Button
+                disabled={loading}
+                onClick={() => void loadMore()}
+                startIcon={loadingMore ? <CircularProgress size={16} /> : undefined}
+              >
+                {t(loadingMore ? '加载中…' : error ? '重试' : '加载更多')}
+              </Button>
+            </Box>
           )}
         </>
       )}

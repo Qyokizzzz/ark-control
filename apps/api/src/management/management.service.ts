@@ -151,6 +151,7 @@ export class ManagementService {
     page = 1,
     filter = 'all',
     view: 'players' | 'full' = 'full',
+    throughPage = false,
   ): Promise<ManagementState> {
     const playerView = view === 'players';
     const instances = await this.db.list('instances');
@@ -302,11 +303,14 @@ export class ManagementService {
       )
       .sort(
         (a, b) =>
-          b.onlineMaps.length - a.onlineMaps.length || b.lastSeenAt.localeCompare(a.lastSeenAt),
+          b.onlineMaps.length - a.onlineMaps.length ||
+          b.lastSeenAt.localeCompare(a.lastSeenAt) ||
+          a.steamId.localeCompare(b.steamId),
       );
     const size = 25;
     const current = Math.max(1, Math.min(page, Math.ceil(all.length / size) || 1));
-    const players = all.slice((current - 1) * size, current * size);
+    // Poll the loaded range in one snapshot so online/offline changes can reorder page boundaries.
+    const players = all.slice(playerView && throughPage ? 0 : (current - 1) * size, current * size);
     const playerIds = new Set(players.map(({ steamId }) => steamId));
     const grants =
       canGrantDino || canGrantMaterials

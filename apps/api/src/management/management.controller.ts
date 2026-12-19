@@ -78,11 +78,19 @@ export class ManagementController {
         q: z.string().max(200).default(''),
         page: z.coerce.number().int().min(1).max(100000).default(1),
         view: z.enum(['players', 'full']).default('full'),
+        throughPage: z.literal('1').optional(),
         filter: z.enum(['all', 'online', 'banned', 'vip']).default('all'),
       }),
       query,
     );
-    return this.management.state(input.scopeId, input.q, input.page, input.filter, input.view);
+    return this.management.state(
+      input.scopeId,
+      input.q,
+      input.page,
+      input.filter,
+      input.view,
+      input.throughPage === '1',
+    );
   }
   @Get('platform/balances') balances(@Query() query: unknown) {
     const input = parse(
