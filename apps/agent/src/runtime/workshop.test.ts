@@ -88,7 +88,9 @@ async function fixture() {
 describe('ASE Workshop installation', () => {
   it('installs missing mod assets and their descriptor before starting, then reuses them', async () => {
     const { root, instance, mods, asset, maps, metadata, download } = await fixture();
-    await prepareWorkshopMods(root, instance, () => undefined, { update: false });
+    const withSteamLock = vi.fn((work: () => Promise<void>) => work());
+    await prepareWorkshopMods(root, instance, () => undefined, { update: false, withSteamLock });
+    expect(withSteamLock).toHaveBeenCalledOnce();
     expect(download).toHaveBeenCalledOnce();
     expect(download.mock.calls[0]?.[1]).toEqual([
       '+login',
@@ -116,7 +118,9 @@ describe('ASE Workshop installation', () => {
     expect(await readFile(join(mods, `${modId}.mod`))).toEqual(descriptor);
     await expect(readdir(join(root, 'maps'))).rejects.toMatchObject({ code: 'ENOENT' });
     download.mockClear();
-    await prepareWorkshopMods(root, instance, () => undefined, { update: false });
+    withSteamLock.mockClear();
+    await prepareWorkshopMods(root, instance, () => undefined, { update: false, withSteamLock });
+    expect(withSteamLock).not.toHaveBeenCalled();
     expect(download).not.toHaveBeenCalled();
   });
 

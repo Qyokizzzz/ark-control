@@ -292,15 +292,12 @@ export class GameRuntime {
       progress.message = '正在检查 Workshop 模组，缺失的模组将自动下载安装。';
       progress.updatedAt = new Date().toISOString();
       report(progress.message);
-      await this.withSteamLock(
-        () =>
-          prepareWorkshopMods(this.config.root, instance, report, {
-            update: false,
-            signal,
-            logFile: inside(this.config.root, 'logs', 'steamcmd', `${commandId}.log`),
-          }),
+      await prepareWorkshopMods(this.config.root, instance, report, {
+        update: false,
         signal,
-      );
+        logFile: inside(this.config.root, 'logs', 'steamcmd', `${commandId}.log`),
+        withSteamLock: (work) => this.withSteamLock(work, signal),
+      });
     }
     if (instance.useClusterAdminPassword) {
       signal.throwIfAborted();

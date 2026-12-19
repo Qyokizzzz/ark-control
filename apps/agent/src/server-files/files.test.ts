@@ -386,8 +386,10 @@ describe('server file library', () => {
       reused: true,
       fileId: first.id,
     });
-    await library.prepareLaunch(second, () => undefined, signal());
-    await library.prepareLaunch(first, () => undefined, signal());
+    await Promise.all([
+      library.prepareLaunch(second, () => undefined, signal()),
+      library.prepareLaunch(first, () => undefined, signal()),
+    ]);
     expect(steam).not.toHaveBeenCalled();
     expect(await readFile(join(shared, 'ShooterGame/ShooterGame.uproject'), 'utf8')).toBe(
       '{"FileVersion":3}',

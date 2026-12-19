@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import {
   MAPS,
+  PARALLEL_MAPS_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   createInstanceBatchSchema,
   createInstanceSchema,
@@ -213,67 +214,72 @@ it('prepares and starts maps sequentially per host, with independent progress an
   expect(await db.get<MapStartJob>('map-start-jobs', running.id)).toBeNull();
 });
 
-it('queues an explicit restart before starting the next map on the same host', async () => {
-  const { control, db, addHost, tick } = fixture();
-  const host = await addHost();
-  const island = await control.createInstance(
-    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
-  );
-  const center = await control.createInstance(
-    createInstanceSchema.parse({
-      hostId: host.id,
-      map: 'TheCenter',
-      gamePort: 7779,
-      queryPort: 27016,
-      rconPort: 27021,
-    }),
-  );
-  await db.put('instances', { ...island, installed: true, status: 'running', pid: 1234 });
-  await db.put('instances', { ...center, installed: true });
-  const input = startMapBatchSchema.parse({
-    instanceIds: [island.id, center.id],
-    restartIds: [island.id],
-    countdownSeconds: 45,
-    batchId: randomUUID(),
-  });
-  await queueMapStarts(db as never, input);
-  expect(requireAccess).toHaveBeenCalledWith(
-    'maps.restart',
-    expect.objectContaining({ instanceId: island.id }),
-  );
-  expect(requireAccess).toHaveBeenCalledWith(
-    'maps.start',
-    expect.objectContaining({ instanceId: center.id }),
-  );
+it.each([false, true])(
+  'schedules restarts alongside starts only on parallel agents (%s)',
+  async (parallel) => {
+    const { control, db, addHost, tick } = fixture();
+    const host = await addHost();
+    const island = await control.createInstance(
+      createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+    );
+    const center = await control.createInstance(
+      createInstanceSchema.parse({
+        hostId: host.id,
+        map: 'TheCenter',
+        gamePort: 7779,
+        queryPort: 27016,
+        rconPort: 27021,
+      }),
+    );
+    await db.put('instances', { ...island, installed: true, status: 'running', pid: 1234 });
+    await db.put('instances', { ...center, installed: true });
+    if (parallel)
+      await db.put('hosts', { ...host, features: [...host.features!, PARALLEL_MAPS_FEATURE] });
+    const input = startMapBatchSchema.parse({
+      instanceIds: [island.id, center.id],
+      restartIds: [island.id],
+      countdownSeconds: 45,
+      batchId: randomUUID(),
+    });
+    await queueMapStarts(db as never, input);
+    expect(requireAccess).toHaveBeenCalledWith(
+      'maps.restart',
+      expect.objectContaining({ instanceId: island.id }),
+    );
+    expect(requireAccess).toHaveBeenCalledWith(
+      'maps.start',
+      expect.objectContaining({ instanceId: center.id }),
+    );
 
-  await tick();
-  const [restart] = await db.list<Command>('commands');
-  expect(await db.list('commands')).toHaveLength(1);
-  expect(restart).toMatchObject({
-    instanceId: island.id,
-    kind: 'restart',
-    payload: { countdownSeconds: 45 },
-  });
-  await db.put('commands', {
-    ...restart!,
-    status: 'succeeded',
-    completedAt: new Date().toISOString(),
-  });
-  await tick();
-  expect(await db.list<Command>('commands')).toContainEqual(
-    expect.objectContaining({
-      instanceId: center.id,
-      kind: 'start',
-      payload: expect.objectContaining({ countdownSeconds: 0 }),
-    }),
-  );
-  await queueMapStarts(db as never, input);
-  expect(await db.get<MapStartJob>('map-start-jobs', island.id)).toMatchObject({
-    kind: 'restart',
-    status: 'succeeded',
-    commandId: restart!.id,
-  });
-});
+    await tick();
+    const [restart] = await db.list<Command>('commands');
+    expect(await db.list('commands')).toHaveLength(parallel ? 2 : 1);
+    expect(restart).toMatchObject({
+      instanceId: island.id,
+      kind: 'restart',
+      payload: { countdownSeconds: 45 },
+    });
+    await db.put('commands', {
+      ...restart!,
+      status: 'succeeded',
+      completedAt: new Date().toISOString(),
+    });
+    await tick();
+    expect(await db.list<Command>('commands')).toContainEqual(
+      expect.objectContaining({
+        instanceId: center.id,
+        kind: 'start',
+        payload: expect.objectContaining({ countdownSeconds: 0 }),
+      }),
+    );
+    await queueMapStarts(db as never, input);
+    expect(await db.get<MapStartJob>('map-start-jobs', island.id)).toMatchObject({
+      kind: 'restart',
+      status: 'succeeded',
+      commandId: restart!.id,
+    });
+  },
+);
 
 it('terminates active starts and gracefully stops running maps in one idempotent batch', async () => {
   const { control, db, addHost, tick } = fixture();

@@ -707,8 +707,8 @@ const en: Record<string, string> = {
     '{{ready}} completed · {{pending}} in progress · {{failed}} failed',
   '暂无可启动或重启的地图。': 'No maps are available to start or restart.',
   '暂无可关闭的地图。': 'No maps are available to shut down.',
-  '同一台主机逐张启动或重启，多台主机并行。':
-    'Maps start or restart one at a time per host. Different hosts run in parallel.',
+  '支持并行的主机助手可同时启动或重启不同地图，旧版助手按顺序执行。':
+    'Updated agents can start or restart different maps in parallel. Older agents run them in sequence.',
   '地图运行状态已变化，请重新选择操作。': 'The map status changed. Choose the action again.',
   '请先准备此地图的服务端文件。': 'Prepare the server files for this map first.',
   '已创建 {{count}} 张地图，可在地图管理中一键启动。':

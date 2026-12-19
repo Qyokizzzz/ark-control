@@ -1,9 +1,11 @@
+import { commandBatch } from './command-batch';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   CONFIG_SYNC_FEATURE,
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
+  PARALLEL_MAPS_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   QQ_COMMAND_ALIASES_FEATURE,
   PLAYER_GUARD_PLUGIN,
@@ -258,7 +260,7 @@ export class AgentsService {
           .filter((grant) => grant.instanceId && grant.leaseUntil && grant.leaseUntil > now)
           .map(({ instanceId }) => instanceId!),
       ]);
-      let candidate = all
+      const candidates = all
         .filter(
           (item) =>
             (item.status === 'queued' || (item.status === 'waiting-agent' && supportsConfigSync)) &&
@@ -275,26 +277,28 @@ export class AgentsService {
           (a, b) =>
             Number(b.payload.terminateStartup === true) -
               Number(a.payload.terminateStartup === true) || a.createdAt.localeCompare(b.createdAt),
-        )[0];
-      const commands: AgentPoll['commands'] = [];
-      const requiresUpdate =
-        !!candidate &&
-        !supportsFiles &&
-        (['install', 'update', 'delete'].includes(candidate.kind) ||
-          (['start', 'restart'].includes(candidate.kind) &&
-            !!instances.find((item) => item.id === candidate?.instanceId)?.serverFileId));
-      if (candidate && requiresUpdate) {
-        await this.db.put(
-          'commands',
-          {
-            ...candidate,
-            progress: '请更新并重启主机助手后继续；旧版助手不能管理共享地图文件。',
-          },
-          connection,
         );
-        candidate = undefined;
-      }
-      if (candidate) {
+      const commands: AgentPoll['commands'] = [];
+      let requiresUpdate = false;
+      const parallel = features.includes(PARALLEL_MAPS_FEATURE);
+      for (const candidate of commandBatch(candidates, parallel)) {
+        const needsFiles =
+          !supportsFiles &&
+          (['install', 'update', 'delete'].includes(candidate.kind) ||
+            (['start', 'restart'].includes(candidate.kind) &&
+              !!instances.find((item) => item.id === candidate.instanceId)?.serverFileId));
+        if (needsFiles) {
+          await this.db.put(
+            'commands',
+            {
+              ...candidate,
+              progress: '请更新并重启主机助手后继续；旧版助手不能管理共享地图文件。',
+            },
+            connection,
+          );
+          requiresUpdate = true;
+          continue;
+        }
         let instance = instances.find((item) => item.id === candidate.instanceId);
         if (
           instance?.plugins?.installed.includes('arkshop') &&

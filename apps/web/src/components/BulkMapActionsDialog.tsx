@@ -381,7 +381,7 @@ export default function BulkMapActionsDialog({
                 {t(
                   shutdown
                     ? '启动中的地图立即终止启动，排队中的地图取消启动。运行中的地图倒计时结束后保存世界并正常关闭。'
-                    : '同一台主机逐张启动或重启，多台主机并行。',
+                    : '支持并行的主机助手可同时启动或重启不同地图，旧版助手按顺序执行。',
                 )}
               </Typography>
               {!shutdown && (

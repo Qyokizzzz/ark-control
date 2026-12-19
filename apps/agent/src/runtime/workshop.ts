@@ -194,8 +194,13 @@ export async function prepareWorkshopMods(
   root: string,
   instance: Pick<AgentInstance, 'id' | 'config'>,
   report: (text: string) => void,
-  options: { update: boolean; signal?: AbortSignal; logFile?: string },
-) {
+  options: {
+    update: boolean;
+    signal?: AbortSignal;
+    logFile?: string;
+    withSteamLock?: (work: () => Promise<void>) => Promise<void>;
+  },
+): Promise<void> {
   const { update, signal, logFile } = options;
   const ids = workshopMods(instance.config);
   if (!ids.length) return;
@@ -206,6 +211,12 @@ export async function prepareWorkshopMods(
     signal?.throwIfAborted();
     try {
       if (!update && (await isInstalled(root, mods, id))) continue;
+      // Map-local reads run concurrently. Recheck under the SteamCMD lock on a miss.
+      if (options.withSteamLock) {
+        return options.withSteamLock(() =>
+          prepareWorkshopMods(root, instance, report, { update, signal, logFile }),
+        );
+      }
       executable ??= await steamCmd(root, report, signal);
       report(`正在获取 Workshop 模组 ${id}。`);
       await downloadWorkshopMod(executable, id, report, signal, logFile);

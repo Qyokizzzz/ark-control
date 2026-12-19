@@ -1,3 +1,4 @@
+export const PARALLEL_MAPS_FEATURE = 'parallel-maps-v1';
 export const APP_NAME = '方舟控制台';
 export const AGGREGATION_WINDOW_MS = 30_000;
 export const STEAM_APP_ID = '376030';

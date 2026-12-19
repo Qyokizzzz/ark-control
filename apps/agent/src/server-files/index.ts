@@ -117,6 +117,8 @@ type PrepareOptions = {
 export class FileLibrary {
   private entries: Record<string, ServerFiles> = {};
   private readonly bindings = new Map<string, Binding>();
+  // Readers share one legacy repair barrier before building independent instance views.
+  private readonly launches = new Map<string, { readers: number; ready: Promise<void> }>();
   private readonly locked = new Set<string>();
   private instances: AgentInstance[] = [];
   private pending: Promise<void> = Promise.resolve();
@@ -218,6 +220,9 @@ export class FileLibrary {
   async waitForScan() {
     await this.scanning;
   }
+  private occupied(id: string) {
+    return this.locked.has(id) || this.launches.has(id);
+  }
   isBusy(id: string) {
     return this.locked.has(id) || this.locked.has(this.bindings.get(id)?.assetId ?? '');
   }
@@ -260,7 +265,7 @@ export class FileLibrary {
   ) {
     const keys = () => (typeof ids === 'function' ? ids() : ids);
     let targets = keys();
-    const busy = () => targets.some((id) => this.locked.has(id));
+    const busy = () => targets.some((id) => this.occupied(id));
     if (busy()) {
       if (!wait) throw new Error('此套服务端文件正在操作，请稍后重试。');
       wait.report('正在等待此地图的服务端文件操作完成。');
@@ -438,7 +443,12 @@ export class FileLibrary {
   private async scanDirectories(force: boolean) {
     const root = this.config.root;
     for (const instance of this.instances) {
-      if (this.isBusy(instance.id) || this.gameBusy(instance.id)) continue;
+      if (
+        this.isBusy(instance.id) ||
+        this.launches.has(this.bindings.get(instance.id)?.assetId ?? instance.id) ||
+        this.gameBusy(instance.id)
+      )
+        continue;
       if (this.bindings.has(instance.id) && !this.bindings.get(instance.id)!.migrating) continue;
       await this.lock([instance.id], async () => {
         if (await this.active(instance.id, await this.processes())) return;
@@ -454,7 +464,7 @@ export class FileLibrary {
     const old = inside(root, 'server-files');
     if (await ownedDirectory(root, old, true))
       for await (const folder of await opendir(old)) {
-        if (!folder.isDirectory() || !uuid.test(folder.name) || this.locked.has(folder.name))
+        if (!folder.isDirectory() || !uuid.test(folder.name) || this.occupied(folder.name))
           continue;
         const id = folder.name;
         const source = this.path('server-files', id);
@@ -472,7 +482,7 @@ export class FileLibrary {
       for await (const folder of await opendir(parent)) {
         if (!folder.isDirectory() || !uuid.test(folder.name)) continue;
         const id = folder.name;
-        if (this.locked.has(id)) {
+        if (this.occupied(id)) {
           seen.add(id);
           continue;
         }
@@ -484,7 +494,7 @@ export class FileLibrary {
           continue;
         if (seen.has(id)) continue;
         seen.add(id);
-        if (this.locked.has(id)) continue;
+        if (this.occupied(id)) continue;
         const path = this.path(group, id);
         const prior = this.entries[id];
         if (
@@ -503,7 +513,7 @@ export class FileLibrary {
       }
     }
     for (const entry of Object.values(this.entries))
-      if (!seen.has(entry.id) && !this.locked.has(entry.id)) {
+      if (!seen.has(entry.id) && !this.occupied(entry.id)) {
         entry.status = 'missing';
         entry.instanceId = null;
       }
@@ -637,20 +647,34 @@ export class FileLibrary {
     const assetId =
       binding && !binding.migrating
         ? binding.assetId
-        : await this.lock([id], () => this.migrateInstance(instance));
+        : await this.lock([id], () => this.migrateInstance(instance), { signal, report });
     if (!assetId) throw new Error('服务端程序不存在，请先准备服务端。');
-    await this.lock([assetId], async () => {
+    if (this.locked.has(assetId)) report('正在等待共享文件写入完成。');
+    while (this.locked.has(assetId)) await delay(250, signal);
+    signal.throwIfAborted();
+    let group = this.launches.get(assetId);
+    if (!group) {
+      const ready = this.repairLegacyLayout(assetId, id, report).then((entry) => {
+        if (entry?.lastError) throw new Error(entry.lastError);
+      });
+      group = { readers: 0, ready };
+      this.launches.set(assetId, group);
+    }
+    group.readers++;
+    try {
+      await group.ready;
+      signal.throwIfAborted();
       const entry = this.entries[assetId];
       const legacyPublic =
         assetId === id && entry?.branch === 'unknown' && gameBranch(instance.branch) === 'public';
       if (!this.compatible(entry, instance) && !(legacyPublic && entry?.status === 'ready'))
         throw new Error('服务端文件缺失、未完成或分支不符，请先准备或校验文件。');
       report('正在检查共享文件和此地图的运行目录。');
-      const repaired = await this.repairLegacyLayout(assetId, id, report);
-      if (repaired?.lastError) throw new Error(repaired.lastError);
       await prepareView(this.config.root, id, assetId);
       await assertProjectDescriptor(this.config.root, id);
-    });
+    } finally {
+      if (--group.readers === 0) this.launches.delete(assetId);
+    }
   }
 
   private async patchPackage(

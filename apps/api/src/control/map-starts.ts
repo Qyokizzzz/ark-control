@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  PARALLEL_MAPS_FEATURE,
   activeMapStart,
   canTerminateStartup,
   commandPermission,
@@ -170,8 +171,10 @@ export async function advanceMapStarts(
     commands
       .filter((item) => {
         if (!hostWork.includes(item.kind)) return false;
-        if (activeCommand(item)) return true;
         const host = byHost.get(item.hostId);
+        if (host?.features?.includes(PARALLEL_MAPS_FEATURE) && startKinds.includes(item.kind))
+          return false;
+        if (activeCommand(item)) return true;
         return (
           item.status === 'succeeded' &&
           !!item.completedAt &&
@@ -269,7 +272,9 @@ export async function advanceMapStarts(
         },
         connection,
       );
-      blockedHosts.add(job.hostId);
+      activeMaps.add(job.id);
+      if (kind === 'install' || !host?.features?.includes(PARALLEL_MAPS_FEATURE))
+        blockedHosts.add(job.hostId);
     } catch (error) {
       if (!(error instanceof BusinessError)) throw error;
       if (['INSTANCE_BUSY', 'FILES_BUSY', 'MANAGEMENT_BUSY'].includes(error.code)) continue;

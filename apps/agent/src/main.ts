@@ -24,6 +24,7 @@ import {
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
+  PARALLEL_MAPS_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   platformShopFeature,
 } from '@ark-control/common';
@@ -341,7 +342,8 @@ async function main() {
         continue;
       }
       connections.sync(data.connections ?? []);
-      for (const command of data.commands) if (!running.has(command.id)) void execute(command);
+      for (const command of data.commands)
+        if (!running.has(command.id) && !activeMaps.has(command.instanceId)) void execute(command);
       void runtime.catalogs
         .cycle(instances, activeMaps)
         .catch((error: unknown) => console.error('商店配置同步失败', error));
@@ -386,6 +388,7 @@ async function main() {
         await client.request('/heartbeat', {
           features: [
             'server-files-v1',
+            PARALLEL_MAPS_FEATURE,
             SHARED_MAP_FILES_FEATURE,
             CONFIG_SYNC_FEATURE,
             MAP_PERFORMANCE_FEATURE,
