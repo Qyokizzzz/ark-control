@@ -349,3 +349,25 @@ describe('startup recovery', () => {
     expect(report?.lastError).toContain('启动期间退出');
   });
 });
+
+it('sends one RCON command to the managed process and redacts its response', async () => {
+  const item = await fixture();
+  item.instance.status = 'running';
+  const send = vi.spyOn(rconModule, 'rcon').mockResolvedValue('ok local-test');
+  const run = () =>
+    item.runtime.execute(
+      { ...item.command, kind: 'rcon', payload: { message: 'DestroyWildDinos' } },
+      new AbortController().signal,
+      () => undefined,
+    );
+  await expect(run()).rejects.toThrow('进程已停止');
+  expect(send).not.toHaveBeenCalled();
+  await writeFile(
+    join(item.root, 'processes.json'),
+    JSON.stringify({ [item.instance.id]: { pid: 12345 } }),
+  );
+  vi.spyOn(processes, 'processMatches').mockResolvedValue(true);
+  await item.runtime.initialize();
+  expect(await run()).toEqual({ reply: 'ok [已隐藏]' });
+  expect(send).toHaveBeenCalledExactlyOnceWith(27020, 'local-test', 'DestroyWildDinos', 30000);
+});

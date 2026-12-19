@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import {
   MAPS,
+  RCON_COMMAND_FEATURE,
+  commandSchema,
+  commandPermission,
   effectiveGameConfig,
   PARALLEL_MAPS_FEATURE,
   SHARED_MAP_FILES_FEATURE,
@@ -483,4 +486,31 @@ it('applies a saved prefix to this group only and rolls back overlong names', as
   expect(await db.get('cluster-settings', 'group')).toMatchObject({ serverNamePrefix: '新区' });
   await control.configureCluster('group', '', true, actor);
   expect((await read(center.id)).config.sessionName).toBe('中心岛');
+});
+
+it('queues RCON only for running maps on compatible hosts and rejects duplicate or multiline actions', async () => {
+  const { control, db, addHost } = fixture();
+  const host = await addHost();
+  const map = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  const input = commandSchema.parse({
+    kind: 'rcon',
+    message: 'DestroyWildDinos',
+    idempotencyKey: randomUUID(),
+  });
+  expect(commandPermission.rcon).toBe('maps.rcon');
+  await db.put('instances', { ...map, installed: true });
+  await expect(control.enqueue(map.id, input)).rejects.toThrow('运行状态');
+  await db.put('instances', { ...map, installed: true, status: 'running', pid: 123 });
+  await expect(control.enqueue(map.id, input)).rejects.toThrow('更新主机助手');
+  await db.put('hosts', { ...host, features: [RCON_COMMAND_FEATURE] });
+  for (const message of [' ', 'ListPlayers\nSaveWorld', 'abc\0def'])
+    await expect(control.enqueue(map.id, { ...input, message })).rejects.toThrow();
+  const action = await control.enqueue(map.id, input);
+  expect(action.payload.message).toBe('DestroyWildDinos');
+  expect((await control.enqueue(map.id, input)).id).toBe(action.id);
+  await expect(control.enqueue(map.id, { ...input, idempotencyKey: randomUUID() })).rejects.toThrow(
+    '已有执行中的任务',
+  );
 });

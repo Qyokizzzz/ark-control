@@ -772,6 +772,27 @@ const en: Record<string, string> = {
   模组: 'Mods',
   任务: 'Tasks',
   立即备份: 'Back up',
+  '批量 RCON': 'Batch RCON',
+  'RCON 命令': 'RCON command',
+  全选可用地图: 'Select all available maps',
+  清理野生恐龙: 'Clear wild creatures',
+  查看在线玩家: 'List players',
+  '每次发送一条命令，最多 500 个字符。请勿输入密码或密钥。':
+    'Send one command, up to 500 characters. Do not enter passwords or keys.',
+  '将清除所选地图全部未驯服的生物，包括正在驯服的生物。已驯服的生物会保留。':
+    'Removes all untamed creatures on selected maps, including those being tamed. Tamed creatures are kept.',
+  '命令将以管理员权限执行，请核对命令和目标地图。':
+    'Runs with administrator privileges. Check the command and target maps.',
+  '收到回执表示服务器已响应，请根据返回内容判断执行效果。超时后请先核实，避免重复执行。':
+    'A reply confirms the server responded. Check the output for the result. Verify before retrying a timeout.',
+  '确认发送到 {{total}} 张地图': 'Send to {{total}} maps',
+  地图未运行: 'Map is not running',
+  已收到回执: 'Response received',
+  等待回执: 'Waiting for response',
+  新命令: 'New command',
+  服务器未返回文本: 'No text returned',
+  任务未完成: 'Task incomplete',
+  提交失败: 'Submission failed',
   保存世界: 'Save world',
   更新服务端: 'Update server',
   强制停止: 'Force stop',

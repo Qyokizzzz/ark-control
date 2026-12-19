@@ -27,6 +27,8 @@ import {
   CLUSTER_ADMIN_PASSWORD_FEATURE,
   CONFIG_CHANGE_PREVIEW_LIMIT,
   MAPS,
+  RCON_COMMAND_FEATURE,
+  rconLineSchema,
   SHARED_MAP_FILES_FEATURE,
   STEAM_SERVER_NAME_LIMIT,
   canDeleteStoppedInstance,
@@ -1326,7 +1328,7 @@ export class ControlService {
         throw new BusinessError('CLUSTER_ACTIVE', '恢复存档前请停止同一互通组的所有地图。');
     }
     if (
-      ['broadcast', 'kick', 'ban', 'unban', 'players', 'save'].includes(input.kind) &&
+      ['rcon', 'broadcast', 'kick', 'ban', 'unban', 'players', 'save'].includes(input.kind) &&
       instance.status !== 'running'
     )
       throw new BusinessError('RUNNING_REQUIRED', '此操作需要地图处于运行状态。');
@@ -1340,7 +1342,11 @@ export class ControlService {
       countdownSeconds: input.countdownSeconds,
       maintenance: input.maintenance ?? false,
     };
-    if (input.message) payload.message = input.message;
+    if (input.kind === 'rcon') {
+      if (!host.features?.includes(RCON_COMMAND_FEATURE))
+        throw new BusinessError('AGENT_UPDATE_REQUIRED', '请先更新主机助手以支持 RCON 命令。');
+      payload.message = parse(rconLineSchema, input.message);
+    } else if (input.message) payload.message = input.message;
     if (input.playerId) payload.playerId = input.playerId;
     if (input.backupId) payload.backupId = input.backupId;
     const command = newInstanceCommand(instance, input, payload);

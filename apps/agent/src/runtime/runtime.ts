@@ -10,7 +10,7 @@ import type {
   Player,
   StartupProgress,
 } from '@ark-control/common';
-import { effectiveGameConfig, workshopMods } from '@ark-control/common';
+import { effectiveGameConfig, workshopMods, rconLineSchema } from '@ark-control/common';
 import type { AgentConfig } from '@/config';
 import type { AgentClient } from '@/client';
 import type { FileLibrary } from '@/server-files';
@@ -676,6 +676,15 @@ export class GameRuntime {
         case 'save':
           await rcon(instance.rconPort, instance.rconPassword, 'SaveWorld');
           return { saved: true };
+        case 'rcon': {
+          const line = rconLineSchema.parse(command.payload.message);
+          if (instance.status !== 'running' || !(await this.alive(instance)))
+            throw new Error('地图进程已停止，未发送 RCON 命令。');
+          signal.throwIfAborted();
+          const reply = await rcon(instance.rconPort, instance.rconPassword, line, 30000);
+          const text = redactText(reply, [instance.rconPassword, instance.config.serverPassword]);
+          return { reply: text.length > 4000 ? text.slice(0, 4000) + '…' : text };
+        }
         case 'broadcast':
           await rcon(
             instance.rconPort,

@@ -1,3 +1,4 @@
+export const RCON_COMMAND_FEATURE = 'rcon-command-v1';
 export const PARALLEL_MAPS_FEATURE = 'parallel-maps-v1';
 export const APP_NAME = '方舟控制台';
 export const AGGREGATION_WINDOW_MS = 30_000;
@@ -48,6 +49,7 @@ export const COMMAND_KINDS = [
   'restore',
   'players',
   'broadcast',
+  'rcon',
   'kick',
   'ban',
   'unban',

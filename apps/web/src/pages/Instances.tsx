@@ -44,6 +44,7 @@ import {
 import { NewInstanceDialog } from '@/components';
 import ChangeClusterDialog from '@/components/ChangeClusterDialog';
 import { groupInstances, selectedGroup } from './instance-groups';
+import BulkRconDialog from '@/components/BulkRconDialog';
 import BulkMapActionsDialog from '@/components/BulkMapActionsDialog';
 
 export default function Instances() {
@@ -68,7 +69,7 @@ export default function Instances() {
     can('maps.create', { kind: 'host', hostId: host.id }),
   );
   const [create, setCreate] = useState(false);
-  const [bulk, setBulk] = useState<{ mode: 'start' | 'stop'; group: string } | null>(null);
+  const [bulk, setBulk] = useState<{ mode: 'start' | 'stop' | 'rcon'; group: string } | null>(null);
   const accountId = useWorkspaceSelection((state) => state.accountId);
   const preferenceKey = 'ark-map-group:' + accountId + ':' + space?.id;
   const groups = groupInstances(data?.instances ?? []);
@@ -97,7 +98,7 @@ export default function Instances() {
       /* Storage may be disabled. */
     }
   }, [groupId, preferenceKey]);
-  const setBulkMode = (mode: 'start' | 'stop') => {
+  const setBulkMode = (mode: 'start' | 'stop' | 'rcon') => {
     if (active) setBulk({ mode, group: active.id });
   };
   const canStart = ordered.some(
@@ -207,6 +208,11 @@ export default function Instances() {
             >
               {t('查看地址')}
             </Button>
+            {ordered.some((map) => can('maps.rcon', instanceTarget(map))) && (
+              <Button variant="outlined" color="inherit" onClick={() => setBulkMode('rcon')}>
+                {t('批量 RCON')}
+              </Button>
+            )}
             {canStart && (
               <Button
                 variant="outlined"
@@ -356,7 +362,10 @@ export default function Instances() {
           onClose={() => setCreate(false)}
         />
       )}
-      {bulk && bulk.group === groupId && (
+      {bulk?.mode === 'rcon' && bulk.group === groupId && (
+        <BulkRconDialog instances={ordered} groupName={groupName} onClose={() => setBulk(null)} />
+      )}
+      {bulk && bulk.mode !== 'rcon' && bulk.group === groupId && (
         <BulkMapActionsDialog
           mode={bulk.mode}
           instances={ordered}

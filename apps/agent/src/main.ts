@@ -24,6 +24,7 @@ import {
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
+  RCON_COMMAND_FEATURE,
   PARALLEL_MAPS_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   platformShopFeature,
@@ -388,6 +389,7 @@ async function main() {
         await client.request('/heartbeat', {
           features: [
             'server-files-v1',
+            RCON_COMMAND_FEATURE,
             PARALLEL_MAPS_FEATURE,
             SHARED_MAP_FILES_FEATURE,
             CONFIG_SYNC_FEATURE,

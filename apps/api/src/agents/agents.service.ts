@@ -5,6 +5,7 @@ import {
   SERVER_PLUGINS_FEATURE,
   SERVER_PLUGIN_LIBRARY_FEATURE,
   SERVER_PLUGIN_MANAGEMENT_FEATURE,
+  RCON_COMMAND_FEATURE,
   PARALLEL_MAPS_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   QQ_COMMAND_ALIASES_FEATURE,
@@ -282,6 +283,25 @@ export class AgentsService {
       let requiresUpdate = false;
       const parallel = features.includes(PARALLEL_MAPS_FEATURE);
       for (const candidate of commandBatch(candidates, parallel)) {
+        if (
+          candidate.kind === 'rcon' &&
+          (!features.includes(RCON_COMMAND_FEATURE) ||
+            Date.parse(candidate.createdAt) < Date.now() - 60_000 ||
+            instances.find((map) => map.id === candidate.instanceId)?.status !== 'running')
+        ) {
+          await this.db.put(
+            'commands',
+            {
+              ...candidate,
+              status: 'failed',
+              completedAt: now,
+              leaseUntil: null,
+              error: 'RCON 命令已过期、地图未运行或助手版本不支持，请核对地图状态。',
+            },
+            connection,
+          );
+          continue;
+        }
         const needsFiles =
           !supportsFiles &&
           (['install', 'update', 'delete'].includes(candidate.kind) ||

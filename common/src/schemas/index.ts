@@ -217,6 +217,16 @@ export const subscriptionSchema = z.object({
   expiresAt: z.string().datetime().nullable().default(null),
 });
 export const tribeLogSubscriptionSchema = subscriptionSchema.partial({ tribeId: true });
+export const rconLineSchema = z
+  .string()
+  .max(500)
+  .refine(
+    (text) => !/[\r\n\u2028\u2029]/u.test(text) && !text.includes('\0'),
+    '每次只能发送一行 RCON 命令。',
+  )
+  .transform((text) => text.trim())
+  .pipe(z.string().min(1));
+
 export const commandSchema = z.object({
   kind: z.enum(COMMAND_KINDS),
   countdownSeconds: z.number().int().min(0).max(3600).default(30),

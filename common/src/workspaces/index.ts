@@ -50,6 +50,7 @@ export const workspacePermissions = [
   ['clusters.admin-password', '设置互通组游戏管理员密码', 'cluster'],
   ['players.dino-grant', '向玩家发放恐龙', 'game'],
   ['players.material-grant', '向玩家发放物资', 'game'],
+  ['maps.rcon', '执行任意 RCON 管理员命令', 'map'],
 ] as const;
 
 export type WorkspacePermission = (typeof workspacePermissions)[number][0];
@@ -165,6 +166,7 @@ export const commandPermission = {
   restore: 'backups.restore',
   players: 'maps.players',
   broadcast: 'maps.broadcast',
+  rcon: 'maps.rcon',
   kick: 'maps.kick',
   ban: 'maps.ban',
   unban: 'maps.ban',

@@ -20,3 +20,9 @@ it('leases one lifecycle action per map, respecting maintenance and older agents
   expect(commandBatch(queue, false)).toEqual([cancel]);
   expect(commandBatch([update, start], true)).toEqual([update]);
 });
+
+it('dispatches RCON to multiple maps together without issuing two commands to one map', () => {
+  const a = { instanceId: 'a', kind: 'rcon' } as const;
+  const b = { instanceId: 'b', kind: 'rcon' } as const;
+  expect(commandBatch([a, a, b], true)).toEqual([a, b]);
+});

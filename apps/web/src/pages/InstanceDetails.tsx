@@ -163,6 +163,7 @@ export default function InstanceDetails() {
             save: '保存世界',
             backup: '立即备份',
             broadcast: '发送公告',
+            rcon: 'RCON 命令',
             'mods-update': '更新模组',
             players: '玩家',
             kick: '踢出',
@@ -559,6 +560,7 @@ export default function InstanceDetails() {
                         {t(
                           (
                             {
+                              rcon: 'RCON 命令',
                               'sync-config': '同步游戏配置',
                               'install-plugins': '安装服务端插件',
                               'uninstall-plugin': '卸载服务端插件',
@@ -569,7 +571,15 @@ export default function InstanceDetails() {
                       <TableCell
                         sx={{ maxWidth: 500, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}
                       >
-                        {command.error ?? command.progress}
+                        {command.kind === 'rcon' && (
+                          <Typography component="div" variant="body2">
+                            {String(command.payload.message ?? '')}
+                          </Typography>
+                        )}
+                        {command.error ??
+                          (command.kind === 'rcon' && command.result?.reply
+                            ? String(command.result.reply)
+                            : command.progress)}
                       </TableCell>
                       <TableCell>
                         <Status value={command.status} />
