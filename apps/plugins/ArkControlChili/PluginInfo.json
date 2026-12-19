@@ -1,0 +1,7 @@
+{
+  "FullName": "Ark Control Chili",
+  "Description": "Use full-level crafting skill while Focal Chili is active.",
+  "Version": 1,
+  "MinApiVersion": 3.55,
+  "Dependencies": []
+}
