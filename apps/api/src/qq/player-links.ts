@@ -554,9 +554,9 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       '【角色名字】 ' + (shortName(gameName ?? '') || '待采集'),
       '【角色等级】 ' + (character?.level ?? '待采集'),
       '【部落名称】 ' + (shortName(tribe?.name ?? '') || unknown),
-      '【所在地图】 【' +
+      '【所在地图】 ' +
         (location ? shortName(location.name) : '待采集') +
-        '】（' +
+        '（' +
         (online ? '在线' : '离线') +
         '）',
       '【角色ID】 ' + (character?.id ?? '待采集'),
