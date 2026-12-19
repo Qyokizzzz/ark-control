@@ -548,22 +548,22 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const unknown = tribe === null ? '无部落' : '待采集';
     const character = profile?.character?.value;
     return [
-      '[会员等级] ' + vip,
-      '[VIP时长] ' + duration,
-      '[金币余额] ' + balance,
-      '[角色名字] ' + (shortName(gameName ?? '') || '待采集'),
-      '[角色等级] ' + (character?.level ?? '待采集'),
-      '[部落名称] ' + (shortName(tribe?.name ?? '') || unknown),
-      '[所在地图] [' +
+      '【会员等级】 ' + vip,
+      '【VIP时长】 ' + duration,
+      '【金币余额】 ' + balance,
+      '【角色名字】 ' + (shortName(gameName ?? '') || '待采集'),
+      '【角色等级】 ' + (character?.level ?? '待采集'),
+      '【部落名称】 ' + (shortName(tribe?.name ?? '') || unknown),
+      '【所在地图】 【' +
         (location ? shortName(location.name) : '待采集') +
-        ']（' +
+        '】（' +
         (online ? '在线' : '离线') +
         '）',
-      '[角色ID] ' + (character?.id ?? '待采集'),
-      '[部落ID] ' + (tribe?.id ?? unknown),
-      '[SteamID] ' + player.steamId,
-      '[累计在线] ' + onlineTime(player.onlineSeconds),
-      '[绑定时间] ' + (boundAt ? bindingTime.format(new Date(boundAt)) : '未绑定'),
+      '【角色ID】 ' + (character?.id ?? '待采集'),
+      '【部落ID】 ' + (tribe?.id ?? unknown),
+      '【SteamID】 ' + player.steamId,
+      '【累计在线】 ' + onlineTime(player.onlineSeconds),
+      '【绑定时间】 ' + (boundAt ? bindingTime.format(new Date(boundAt)) : '未绑定'),
     ].join('\n');
   }
 
