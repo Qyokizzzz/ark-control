@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import {
   MAPS,
+  effectiveGameConfig,
   PARALLEL_MAPS_FEATURE,
   SHARED_MAP_FILES_FEATURE,
   createInstanceBatchSchema,
@@ -25,7 +26,7 @@ vi.mock('@/infrastructure', () => ({
   newToken: () => randomUUID(),
   parse: (schema: { parse: (input: unknown) => unknown }, input: unknown) => schema.parse(input),
 }));
-vi.mock('@/control/config-changes', () => ({ configurationChanges: vi.fn() }));
+vi.mock('@/control/config-changes', async () => import('./config-changes'));
 vi.mock('@/control/lifecycle', async () => import('./lifecycle'));
 vi.mock('@/workspaces/access', () => ({
   allowed: () => true,
@@ -58,7 +59,8 @@ function fixture() {
     put: async <T extends Row>(kind: string, row: T) => {
       resources.set(kind + '/' + row.id, structuredClone(row));
     },
-    listBy: async () => [],
+    listBy: async (kind: string, field: string, value: string) =>
+      (await list<Row & Record<string, unknown>>(kind)).filter((row) => row[field] === value),
     inStates: async (kind: string, states: string[]) =>
       (await list(kind)).filter((row) => states.includes(row.status ?? '')),
     async transaction<T>(run: (connection: never) => Promise<T>) {
@@ -433,4 +435,52 @@ it('queues graceful shutdowns independently, skips stopped maps and cancels a wa
   });
   expect(await queueMapStops(db as never, control, payload)).toEqual(results);
   expect(await db.list('commands')).toHaveLength(2);
+});
+
+it('applies a saved prefix to this group only and rolls back overlong names', async () => {
+  const { control, db, addHost } = fixture();
+  const host = await addHost();
+  const base = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  const actor = { id: randomUUID(), name: 'Admin', email: 'admin@example.com' } as Parameters<
+    typeof control.configureCluster
+  >[3];
+  const island = {
+    ...base,
+    clusterId: 'group',
+    name: '孤岛',
+    config: {
+      ...base.config,
+      sessionName: '自定义',
+      extraSettingsIni: '[SessionSettings]\nSessionName=Old\n[ServerSettings]\nServerPVE=True',
+    },
+  };
+  const center = { ...island, id: randomUUID(), name: '中心岛' };
+  const other = { ...island, id: randomUUID(), clusterId: 'other' };
+  for (const map of [island, center, other]) await db.put('instances', map);
+  const read = async (id: string) => (await db.get<Instance>('instances', id))!;
+  await control.configureCluster('group', '新区', false, actor);
+  expect(await read(island.id)).toEqual(island);
+  expect(await control.configureCluster('group', '新区', true, actor)).toMatchObject({
+    updatedMaps: 2,
+  });
+  expect(effectiveGameConfig((await read(island.id)).config)).toMatchObject({
+    sessionName: '新区-孤岛',
+    pve: true,
+  });
+  expect((await read(center.id)).config.sessionName).toBe('新区-中心岛');
+  expect(await read(other.id)).toEqual(other);
+  expect(await control.configureCluster('group', '新区', true, actor)).toMatchObject({
+    updatedMaps: 0,
+  });
+  expect(await db.list('config-audit-details')).toHaveLength(2);
+  expect(await db.list('commands')).toHaveLength(0);
+  await expect(control.configureCluster('group', 'a'.repeat(77), true, actor)).rejects.toThrow(
+    '80',
+  );
+  expect((await read(island.id)).config.sessionName).toBe('新区-孤岛');
+  expect(await db.get('cluster-settings', 'group')).toMatchObject({ serverNamePrefix: '新区' });
+  await control.configureCluster('group', '', true, actor);
+  expect((await read(center.id)).config.sessionName).toBe('中心岛');
 });

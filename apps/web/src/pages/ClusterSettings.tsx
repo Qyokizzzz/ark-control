@@ -175,21 +175,24 @@ function ClusterNaming({ group, reload }: { group: ClusterPresetGroup; reload: (
   const [error, setError] = useState('');
   const input = clusterSettingsSchema.safeParse({ serverNamePrefix: prefix });
   const example = defaultSteamServerName(t(MAPS[0].label), prefix);
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
+  const save = async (updateMaps: boolean) => {
     if (!group.canSave || !input.success || busy) return;
     setBusy(true);
     setError('');
     try {
-      const result = await request<{ serverNamePrefix: string }>(
+      const result = await request<{ serverNamePrefix: string; updatedMaps: number }>(
         '/clusters/' + encodeURIComponent(group.id) + '/settings',
         'PATCH',
-        input.data,
+        { ...input.data, updateMaps },
       );
       setSaved(result.serverNamePrefix);
       setPrefix(result.serverNamePrefix);
       reload();
-      notify(t('公共前缀已保存。'));
+      notify(
+        updateMaps
+          ? t('已更新 {{total}} 张地图的服名，下次启动时生效。', { total: result.updatedMaps })
+          : t('公共前缀已保存。'),
+      );
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('保存失败。'));
     } finally {
@@ -199,7 +202,14 @@ function ClusterNaming({ group, reload }: { group: ClusterPresetGroup; reload: (
 
   return (
     <Surface sx={{ p: { xs: 2, sm: 3 } }}>
-      <Stack component="form" onSubmit={save} gap={2}>
+      <Stack
+        component="form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save(false);
+        }}
+        gap={2}
+      >
         <Typography variant="h4" component="h2">
           {t('默认服名')}
         </Typography>
@@ -219,14 +229,35 @@ function ClusterNaming({ group, reload }: { group: ClusterPresetGroup; reload: (
         </Typography>
         {error && <Alert severity="error">{error}</Alert>}
         {group.canSave && (
-          <Button
-            type="submit"
-            variant="contained"
-            disabled={busy || !input.success || input.data.serverNamePrefix === saved}
-            sx={{ alignSelf: 'flex-start' }}
-          >
-            {t(busy ? '正在保存…' : '保存前缀')}
-          </Button>
+          <Stack gap={1}>
+            {group.mapCount > 0 && (
+              <Typography variant="body2" color="text.secondary">
+                {t(
+                  '批量应用将按后台地图名称重新生成组内服名，覆盖自定义服名和手写 SessionName。下次启动时生效，不会自动重启。',
+                )}
+              </Typography>
+            )}
+            <Stack direction={{ xs: 'column', sm: 'row' }} gap={1}>
+              <Button
+                type="submit"
+                variant="contained"
+                disabled={busy || !input.success || input.data.serverNamePrefix === saved}
+                sx={{ alignSelf: 'flex-start' }}
+              >
+                {t(busy ? '正在保存…' : '保存前缀')}
+              </Button>
+              {group.mapCount > 0 && (
+                <Button
+                  type="button"
+                  variant="outlined"
+                  disabled={busy || !input.success}
+                  onClick={() => void save(true)}
+                >
+                  {t('保存并应用到 {{total}} 张现有地图', { total: group.mapCount })}
+                </Button>
+              )}
+            </Stack>
+          </Stack>
         )}
       </Stack>
     </Surface>

@@ -35,6 +35,7 @@ import {
   canCancelPendingStart,
   canTerminateStartup,
   applyClusterPreset,
+  applySteamServerName,
   clusterGameConfig,
   defaultSteamServerName,
   effectiveGameConfig,
@@ -667,12 +668,18 @@ export class ControlService {
       .sort((left, right) => left.id.localeCompare(right.id));
   }
 
-  async configureCluster(clusterId: string, serverNamePrefix: string) {
+  async configureCluster(
+    clusterId: string,
+    serverNamePrefix: string,
+    updateMaps: boolean,
+    operator: Admin,
+  ) {
     const target = { kind: 'cluster', clusterId } as const;
     requireAccess('maps.configure', target);
     return this.db.transaction(async (connection) => {
       const previous = await this.db.get('cluster-settings', clusterId, connection);
-      if (previous?.serverNamePrefix === serverNamePrefix) return previous;
+      if (!updateMaps && previous?.serverNamePrefix === serverNamePrefix)
+        return { ...previous, updatedMaps: 0 };
       const members = await this.db.listBy('instances', 'clusterId', clusterId, connection);
       const map = members.find((item) => item.clusterId === clusterId);
       const branch = map
@@ -681,8 +688,44 @@ export class ControlService {
       if (!branch) throw new BusinessError('NOT_FOUND', '当前工作空间没有这个互通组。', 404);
       const settings = { id: clusterId, branch, serverNamePrefix };
       await this.db.put('cluster-settings', settings, connection);
-      await this.audit('编辑互通组设置', clusterId, '已保存 Steam 服名公共前缀。', connection);
-      return settings;
+      let updatedMaps = 0;
+      if (updateMaps) {
+        for (const before of members) {
+          if (before.clusterId !== clusterId) continue;
+          requireAccess('maps.configure', instanceTarget(before));
+          const sessionName = defaultSteamServerName(before.name, serverNamePrefix);
+          if (sessionName.length > STEAM_SERVER_NAME_LIMIT)
+            throw new BusinessError(
+              'SESSION_NAME_TOO_LONG',
+              '地图“' + before.name + '”的 Steam 服名超过 80 个字符，请缩短公共前缀。',
+            );
+          const config = applySteamServerName(before.config, sessionName);
+          if (
+            config.sessionName === before.config.sessionName &&
+            config.extraSettingsIni === before.config.extraSettingsIni &&
+            config.advancedIni?.settings === before.config.advancedIni?.settings
+          )
+            continue;
+          const updated = { ...before, config: parse(gameConfigSchema, config) };
+          await this.recordConfigChange(
+            before,
+            updated,
+            operator,
+            connection,
+            '应用互通组服名前缀',
+          );
+          await this.db.put('instances', updated, connection);
+          updatedMaps++;
+        }
+      }
+      await this.audit(
+        '编辑互通组设置',
+        clusterId,
+        '已保存 Steam 服名公共前缀。' +
+          (updateMaps ? '已更新 ' + updatedMaps + ' 张地图的服名。' : ''),
+        connection,
+      );
+      return { ...settings, updatedMaps };
     });
   }
 

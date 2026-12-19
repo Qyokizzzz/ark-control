@@ -58,6 +58,7 @@ export const gameAdminPasswordSchema = z
   .regex(/^[A-Za-z0-9_-]{1,128}$/, '游戏管理员密码需为 1–128 位字母、数字、短横线或下划线。');
 export const clusterIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{0,48}$/);
 export const clusterSettingsSchema = z.object({
+  updateMaps: z.boolean().default(false),
   serverNamePrefix: z
     .string()
     .trim()

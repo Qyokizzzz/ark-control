@@ -617,6 +617,11 @@ const en: Record<string, string> = {
   默认服名: 'Default server name',
   公共前缀: 'Server name prefix',
   保存前缀: 'Save prefix',
+  '保存并应用到 {{total}} 张现有地图': 'Save and apply to existing maps ({{total}})',
+  '已更新 {{total}} 张地图的服名，下次启动时生效。':
+    'Updated server names for {{total}} maps. Changes take effect on next launch.',
+  '批量应用将按后台地图名称重新生成组内服名，覆盖自定义服名和手写 SessionName。下次启动时生效，不会自动重启。':
+    'Applying to all maps regenerates server names from map names and replaces custom names and manual SessionName entries. Changes take effect on next launch. Maps will not restart automatically.',
   '公共前缀已保存。': 'Server name prefix saved.',
   '新建地图时，用公共前缀和后台地图名称生成 Steam 服名。':
     'New maps use the prefix and the control panel map name to generate the Steam server name.',

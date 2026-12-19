@@ -37,6 +37,23 @@ export function defaultSteamServerName(mapName: string, prefix = '') {
   return [prefix.trim(), mapName.trim()].filter(Boolean).join('-');
 }
 
+// A manual SessionName would otherwise take precedence on the next launch.
+export function applySteamServerName(config: GameConfig, sessionName: string): GameConfig {
+  const address = iniAddress(INI_SECTIONS.session, 'SessionName');
+  const clearOverride = (text: string) =>
+    iniEntries('settings', text).some((entry) => iniAddress(entry.section, entry.key) === address)
+      ? mergeIni('settings', { text, withoutKeys: new Set([address]) })
+      : text;
+  return {
+    ...config,
+    sessionName,
+    ...(config.advancedIni && {
+      advancedIni: { ...config.advancedIni, settings: clearOverride(config.advancedIni.settings) },
+    }),
+    ...(config.extraSettingsIni && { extraSettingsIni: clearOverride(config.extraSettingsIni) }),
+  };
+}
+
 const privateKeys = new Set([
   'sessionname',
   'port',

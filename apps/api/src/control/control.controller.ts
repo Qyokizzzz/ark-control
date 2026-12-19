@@ -104,9 +104,18 @@ export class ControlController {
       request.admin,
     );
   }
-  @Patch('clusters/:id/settings') configureCluster(@Param('id') id: string, @Body() body: unknown) {
-    const { serverNamePrefix } = parse(clusterSettingsSchema, body);
-    return this.control.configureCluster(parse(clusterIdSchema.min(1), id), serverNamePrefix);
+  @Patch('clusters/:id/settings') configureCluster(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: AdminRequest,
+  ) {
+    const { serverNamePrefix, updateMaps } = parse(clusterSettingsSchema, body);
+    return this.control.configureCluster(
+      parse(clusterIdSchema.min(1), id),
+      serverNamePrefix,
+      updateMaps,
+      request.admin,
+    );
   }
   @Patch('clusters/:id/admin-password') configureClusterAdmin(
     @Param('id') id: string,
