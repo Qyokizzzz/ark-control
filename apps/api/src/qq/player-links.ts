@@ -536,7 +536,8 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       .sort((a, b) => b.sampledAt.localeCompare(a.sampledAt))[0]?.map;
     const last = maps.find((map) => map.id === player.lastMapId);
     const location = online ?? last;
-    const gameName = player.names.join('，');
+    const steamName = player.steamName;
+    const gameName = player.names.filter((name) => name !== steamName).join('，');
     const { vip, duration, balance } = this.playerEconomy(player);
     const profile = location ? player.mapProfiles?.[location.id] : undefined;
     const tribe = profile?.tribe
@@ -561,7 +562,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       '【角色ID】 ' + (character?.id ?? '待采集'),
       '【部落ID】 ' + (tribe?.id ?? unknown),
       '【SteamID】 ' + player.steamId,
-      '【Steam名字】 ' + player.steamName,
+      '【Steam名字】 ' + steamName,
       '【累计在线】 ' + onlineTime(player.onlineSeconds),
       '【绑定时间】 ' + (boundAt ? bindingTime.format(new Date(boundAt)) : '未绑定'),
     ].join('\n');
