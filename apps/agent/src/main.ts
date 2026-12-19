@@ -346,6 +346,9 @@ async function main() {
       }
       connections.sync(data.connections ?? []);
       for (const command of data.commands) if (!running.has(command.id)) void execute(command);
+      void runtime.catalogs
+        .cycle(instances, activeMaps)
+        .catch((error: unknown) => console.error('商店配置同步失败', error));
       for (const task of data.fileTasks ?? [])
         if (!running.has(task.id)) {
           const operation = executeFile(task);

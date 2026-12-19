@@ -371,7 +371,7 @@ namespace ArkShop::Store
 
 				for (const auto& group : groups)
 				{
-					if (Permissions::IsPlayerInGroup(steam_id, group))
+					if (ArkApi::Tools::IsPluginLoaded("Permissions") && Permissions::IsPlayerInGroup(steam_id, group))
 					{
 						has_permissions = true;
 						break;

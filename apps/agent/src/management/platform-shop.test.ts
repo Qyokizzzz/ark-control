@@ -1,3 +1,5 @@
+import { PlatformCatalogs } from './platform-catalog';
+import { rcon } from '@/rcon';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -7,6 +9,81 @@ import type { AgentInstance } from '@ark-control/common';
 import { IndependentShopBridge, checkIndependentShop } from './independent-shop';
 import { pluginDirectory } from './shop';
 
+vi.mock('@/rcon', () => ({ rcon: vi.fn(async () => 'Reloaded config') }));
+
+it('points maps to one immutable group revision and refreshes running maps only once', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'catalog-'));
+  try {
+    let publication = randomUUID();
+    const maps = [1, 2].map(
+      () =>
+        ({
+          id: randomUUID(),
+          shopMode: 'platform',
+          status: 'running',
+          clusterId: 'demo',
+          platformPublication: publication,
+        }) as AgentInstance,
+    );
+    const file = (map: AgentInstance) =>
+      join(pluginDirectory(root, map.id, 'ArkShop'), 'config.json');
+    for (const map of maps) {
+      const folder = pluginDirectory(root, map.id, 'ArkShop');
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, 'ArkShop.dll'), 'test');
+      await writeFile(join(folder, 'PluginInfo.json'), '{"ArkControlPlatform":1,"Version":4.02}');
+      await writeFile(file(map), '{"Mysql":{"password":"private"}}');
+      const ui = pluginDirectory(root, map.id, 'ArkShopUI');
+      await mkdir(ui, { recursive: true });
+      await writeFile(join(ui, 'ArkShopUI.dll'), 'test');
+      await writeFile(join(ui, 'config.json'), '{"Other":1}');
+    }
+    const request = vi.fn().mockImplementation(async () => ({
+      id: publication,
+      scopeId: 'cluster:demo',
+      config: { ShopItems: {} },
+      uiKey: 'F3',
+    }));
+    const catalogs = new PlatformCatalogs(root, { request }, randomUUID());
+    await Promise.all(maps.map((m) => catalogs.prepare(m)));
+    expect(request).toHaveBeenCalledTimes(1);
+    const a = file(maps[0]!),
+      b = file(maps[1]!);
+    const before = await readFile(a, 'utf8');
+    expect(JSON.parse(before)).toEqual({ ArkControlCatalog: publication });
+    expect(
+      JSON.parse(
+        await readFile(join(root, 'arkshop-catalogs', publication, 'config.json'), 'utf8'),
+      ),
+    ).toMatchObject({
+      General: {},
+      Messages: {},
+      ShopItems: {},
+      ArkControlPublication: publication,
+    });
+    expect(await readFile(a, 'utf8')).toBe(await readFile(b, 'utf8'));
+    expect(
+      JSON.parse(
+        await readFile(
+          join(pluginDirectory(root, maps[0]!.id, 'ArkShopUI'), 'config.json'),
+          'utf8',
+        ),
+      ),
+    ).toEqual({ Other: 1, UiKey: 'F3' });
+    await expect(catalogs.prepare({ ...maps[0]!, clusterId: 'other' })).rejects.toThrow('互通组');
+    publication = randomUUID();
+    for (const map of maps) map.platformPublication = publication;
+    await catalogs.cycle(maps, new Set([maps[1]!.id]));
+    expect(await readFile(b, 'utf8')).toBe(before);
+    expect(JSON.parse(await readFile(a, 'utf8')).ArkControlCatalog).toBe(publication);
+    await catalogs.cycle(maps, new Set());
+    await catalogs.cycle(maps, new Set());
+    expect(rcon).toHaveBeenCalledTimes(2);
+    expect(await readFile(a, 'utf8')).toBe(await readFile(b, 'utf8'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 it('requires the matching plugin and routes the platform queue separately', async () => {
   const root = await mkdtemp(join(tmpdir(), 'shop-platform-'));
   try {

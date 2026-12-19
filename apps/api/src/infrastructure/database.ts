@@ -170,7 +170,7 @@ export interface RecordMap {
   ledger: LedgerEntry;
   'shop-drafts': ShopDraft;
   'shop-history': ShopDraft & { operationId: string };
-  'shop-modes': { id: string; mode: ShopMode };
+  'shop-modes': { id: string; mode: ShopMode; publicationId?: string };
   'independent-catalogs': IndependentCatalog;
   'independent-wallets': IndependentWallet;
   'shop-orders': ShopOrder;
@@ -547,6 +547,34 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     return rows.map(
       (row) => (typeof row.body === 'string' ? JSON.parse(row.body) : row.body) as RecordMap[K],
     );
+  }
+  async platformBalances(scopeId: string, steamIds: string[]) {
+    await this.ready;
+    if (!steamIds.length) return [];
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      'SELECT p.SteamId,p.Points,p.version,p.updated_at FROM arkshop_players p ' +
+        "JOIN resources m ON m.workspace_id=p.workspace_id AND m.kind='shop-modes' AND m.id=p.scope_id " +
+        "WHERE p.workspace_id=? AND p.scope_id=? AND p.SteamId IN (?) AND JSON_UNQUOTE(JSON_EXTRACT(m.body,'$.mode'))='platform'",
+      [this.workspaceId, scopeId, steamIds],
+    );
+    return rows.map((row) => ({
+      steamId: String(row.SteamId),
+      balance: Number(row.Points),
+      balanceVersion: Number(row.version),
+      balanceUpdatedAt: new Date(row.updated_at).toISOString(),
+    }));
+  }
+
+  async playerTasks(scopeId: string, steamIds: string[]) {
+    await this.ready;
+    if (!steamIds.length) return [];
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      "SELECT body FROM resources WHERE workspace_id=? AND kind='management-tasks' " +
+        "AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.scopeId'))=? AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.kind')) IN ('coins','sync','vip-grant','vip-revoke') " +
+        "AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.steamId')) IN (?) ORDER BY updated_at DESC LIMIT 100",
+      [this.workspaceId, scopeId, steamIds],
+    );
+    return rows.map(parseBody<RecordMap['management-tasks']>);
   }
   async findIdempotentCommand(key: string, connection: Connection): Promise<Command | null> {
     await this.ready;

@@ -17,6 +17,7 @@ import type { FileLibrary } from '@/server-files';
 import { atomicJson, inside, readJson } from '@/files';
 import { rcon } from '@/rcon';
 import { redactText } from '@/privacy';
+import { PlatformCatalogs } from '../management/platform-catalog';
 import { checkIndependentShop, prepareArkShopGroup, removeMapWithWallets } from '@/management';
 import { createBackup, restoreBackup } from '@/backups';
 import { delay, forceStop, pidInUse, processMatches, processMetrics } from '@/runtime/processes';
@@ -45,6 +46,7 @@ interface ProcessState {
   startup?: StartupProgress | null;
 }
 export class GameRuntime {
+  readonly catalogs: PlatformCatalogs;
   private state: Record<string, ProcessState> = {};
   private readonly statuses = new Map<string, InstanceReport['status']>();
   private pendingPersist: Promise<void> = Promise.resolve();
@@ -63,6 +65,7 @@ export class GameRuntime {
     private readonly files?: FileLibrary,
     private readonly maskLaunchPassword?: (instanceId: string, password: string) => void,
   ) {
+    this.catalogs = new PlatformCatalogs(config.root, client, config.hostId);
     this.plugins = new PluginRuntime(config.root, client, files);
   }
   async initialize() {
@@ -282,6 +285,7 @@ export class GameRuntime {
     report('正在检查配置和服务端文件。');
     await checkIndependentShop(this.config.root, instance);
     if (this.files) await this.files.prepareLaunch(instance, report, signal);
+    await this.catalogs.prepare(instance);
     const executable = serverExecutable(this.config.root, instance.id);
     if (!(await exists(executable))) throw new Error('服务端程序不存在，请先安装。');
     await prepareArkShopGroup(

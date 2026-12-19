@@ -75,8 +75,8 @@ export async function platformMessage(
     if (!map || map.hostId !== hostId)
       throw new BusinessError('MAP_NOT_FOUND', '未找到地图。', 404);
     const scope = playerScope(map);
-    if ((await db.get('shop-modes', scope, c))?.mode !== 'platform')
-      return invalid('请启用 ArkShop 平台账本。');
+    const mode = await db.get('shop-modes', scope, c);
+    if (mode?.mode !== 'platform') return invalid('请启用 ArkShop 平台账本。');
     const { id, steamId } = req;
     const saved = await db.get('platform-requests', id, c);
     const fingerprint = createHash('sha256').update(JSON.stringify(req)).digest('hex');
@@ -120,7 +120,15 @@ export async function platformMessage(
       return { ok: true, balance: row.points, version: row.version, kits: row.kits };
     }
     if (!player) return invalid('正在同步玩家，请稍后重试。');
-    const link = await db.get('economy-links', mapId, c);
+    const usesCatalog = ['buy', 'sell', 'kit', 'buy-kit', 'reward'].includes(req.kind);
+    if (usesCatalog && !mode.publicationId) return invalid('请在商店管理中发布共享配置。');
+    if (usesCatalog && mode.publicationId !== req.publicationId)
+      return invalid('此地图尚未载入最新商店，请等待助手同步后再试。');
+    const link =
+      usesCatalog && mode.publicationId
+        ? await db.get('shop-history', mode.publicationId, c)
+        : null;
+    if (usesCatalog && link?.scopeId !== scope) return invalid('未找到此互通组已发布的商店。');
     let debit = 0;
     const kind = req.kind;
     const pending = ['buy', 'sell', 'kit'].includes(kind);

@@ -135,8 +135,20 @@ type Dialog = {
 };
 export default function Players() {
   const { t } = useTranslation();
-  const { data, scopeId, query, filter, load, search, setFilter, setPage, error } =
-    useManagementStore();
+  const {
+    data,
+    scopeId,
+    query,
+    filter,
+    load,
+    applySettlement,
+    refreshBalances,
+    balanceError,
+    search,
+    setFilter,
+    setPage,
+    error,
+  } = useManagementStore();
   const workspace = useWorkspaceStore((state) => state.data);
   const notify = useUiStore((state) => state.notify);
   const [tab, setTab] = useState(0);
@@ -152,6 +164,9 @@ export default function Players() {
   );
   const [exporting, setExporting] = useState(false);
   const independentShop = data?.shopMode === 'independent';
+  const platformShop = data?.shopMode === 'platform';
+  const taskLabel = (kind: string) =>
+    platformShop && kind === 'sync' ? '同步 VIP 权限' : taskLabels[kind]!;
   const [review, setReview] = useState<{
     entry: LedgerEntry;
     outcome: 'delivered' | 'failed';
@@ -171,10 +186,34 @@ export default function Players() {
     void load();
   };
   useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), 8000);
+    const view = tab === 0 ? 'players' : 'full';
+    void load(view);
+    const timer = setInterval(() => {
+      if (!document.hidden && !useManagementStore.getState().loading) void load(view);
+    }, 8000);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, tab]);
+  useEffect(() => {
+    if (!platformShop || tab !== 0) return;
+    let pending = false;
+    const refresh = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        await refreshBalances();
+      } finally {
+        pending = false;
+      }
+    };
+    const timer = setInterval(refresh, 3000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [refreshBalances, platformShop, scopeId, tab]);
   const close = useCallback(() => setDialog(null), []);
   const add = useCallback(() => setDialog({ kind: 'add' }), []);
   const configure = useCallback(() => setDialog({ kind: 'settings' }), []);
@@ -273,8 +312,8 @@ export default function Players() {
           outcome: values.outcome,
           evidence: values.evidence,
         });
-      else
-        await request('/management/actions', 'POST', {
+      else {
+        const [task] = await request<(ManagementTask | null)[]>('/management/actions', 'POST', {
           scopeId,
           steamId: player?.steamId,
           kind: dialog.kind,
@@ -301,10 +340,16 @@ export default function Players() {
             : {}),
           ...(dialog.kind === 'unban' ? { banId: dialog.ban?.id } : {}),
         });
+        const balance = task && applySettlement(task);
+        if (typeof balance === 'number') {
+          notify(t('金币已调整，结算后余额 {{balance}}。', { balance }));
+          return;
+        }
+      }
       await load();
       notify(t('已提交，执行结果请查看任务与流水。'));
     },
-    [dialog, scopeId, load, notify, t],
+    [dialog, scopeId, load, applySettlement, notify, t],
   );
   const groups = data?.settings?.vipGroups ?? (independentShop ? ['VIP'] : []);
   const vipOptions =
@@ -367,7 +412,9 @@ export default function Players() {
                         step: '1',
                         helper: independentShop
                           ? '正数发放，负数扣除。直接更新本互通组的独立商店余额。'
-                          : '正数发放，负数扣除；以 ArkShop 实际余额为准。',
+                          : platformShop
+                            ? '正数发放，负数扣除。提交后直接更新平台余额。'
+                            : '正数发放，负数扣除；以 ArkShop 实际余额为准。',
                       },
                     ]
                   : []),
@@ -509,14 +556,23 @@ export default function Players() {
               ))}
             </TextField>
           </Stack>
-          <Alert severity="info" sx={{ mb: 3 }}>
-            {t(
-              independentShop
-                ? '金币和 VIP 来自当前互通组的独立商店。已采集的 IP 与玩家绑定的设备会显示在档案中。'
-                : '在线玩家的金币会定期从 ArkShop 读取。离线玩家可手动同步余额与权限。',
-            )}
-          </Alert>
-          {data?.shopMode === 'arkshop' && !groups.length && (
+          {data?.shopMode && (
+            <Alert severity="info" sx={{ mb: 3 }}>
+              {t(
+                platformShop
+                  ? '金币由平台统一结算。主机助手离线时仍可查询和调整余额，VIP 权限需单独同步。'
+                  : independentShop
+                    ? '金币和 VIP 来自当前互通组的独立商店。已采集的 IP 与玩家绑定的设备会显示在档案中。'
+                    : '在线玩家的金币会定期从 ArkShop 读取。离线玩家可手动同步余额与权限。',
+              )}
+            </Alert>
+          )}
+          {platformShop && balanceError && (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              {t('余额刷新失败，显示上次查询结果。')} {balanceError}
+            </Alert>
+          )}
+          {(platformShop || data?.shopMode === 'arkshop') && !groups.length && (
             <Alert severity="info" sx={{ mb: 3 }}>
               {t('请在商店管理的定时奖励配置中添加可发放的 VIP 权限组。')}
             </Alert>
@@ -674,7 +730,7 @@ export default function Players() {
                             }
                             onClick={() => action(kind, player)}
                           >
-                            {t(taskLabels[kind]!)}
+                            {t(taskLabel(kind))}
                           </Button>
                         ))}
                         <Button size="small" onClick={() => action('note', player)}>
@@ -749,7 +805,7 @@ export default function Players() {
                           color={economyTask.error ? 'error' : 'text.secondary'}
                           sx={{ mt: 1, overflowWrap: 'anywhere' }}
                         >
-                          {t(taskLabels[economyTask.kind]!)} · {t(states[economyTask.status]!)} ·{' '}
+                          {t(taskLabel(economyTask.kind))} · {t(states[economyTask.status]!)} ·{' '}
                           {formatDate(economyTask.completedAt ?? economyTask.createdAt)}
                           {economyTask.error && ` · ${economyTask.error}`}
                         </Typography>
@@ -825,7 +881,7 @@ export default function Players() {
                 {data?.tasks.map((task) => (
                   <Box key={task.id} sx={{ borderBottom: 1, borderColor: 'divider', pb: 2 }}>
                     <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-                      <Typography fontWeight={650}>{t(taskLabels[task.kind]!)}</Typography>
+                      <Typography fontWeight={650}>{t(taskLabel(task.kind))}</Typography>
                       <Chip
                         size="small"
                         color={
@@ -969,10 +1025,23 @@ export default function Players() {
                   ? 'VIP 设置'
                   : dialog.kind === 'resolve'
                     ? '核实未知结果'
-                    : taskLabels[dialog.kind]!
+                    : taskLabel(dialog.kind)
           }
           description={
-            dialog.player ? `${dialog.player.name} · ${dialog.player.steamId}` : undefined
+            dialog.player
+              ? [
+                  dialog.player.name,
+                  dialog.player.steamId,
+                  platformShop &&
+                    dialog.kind === 'coins' &&
+                    t('当前余额 {{balance}}', {
+                      balance:
+                        data?.players.find((p) => p.id === dialog.player!.id)?.balance ?? '—',
+                    }),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined
           }
           fields={fields}
           initial={initial}

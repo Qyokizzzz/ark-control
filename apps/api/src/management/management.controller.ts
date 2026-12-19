@@ -94,11 +94,26 @@ export class ManagementController {
         scopeId: scopeId.optional(),
         q: z.string().max(200).default(''),
         page: z.coerce.number().int().min(1).max(100000).default(1),
+        view: z.enum(['players', 'full']).default('full'),
         filter: z.enum(['all', 'online', 'banned', 'vip']).default('all'),
       }),
       query,
     );
-    return this.management.state(input.scopeId, input.q, input.page, input.filter);
+    return this.management.state(input.scopeId, input.q, input.page, input.filter, input.view);
+  }
+  @Get('platform/balances') balances(@Query() query: unknown) {
+    const input = parse(
+      z.object({
+        scopeId,
+        ids: z
+          .string()
+          .max(450)
+          .transform((value) => value.split(','))
+          .pipe(z.array(steamId).min(1).max(25)),
+      }),
+      query,
+    );
+    return this.management.platformBalances(input.scopeId, input.ids);
   }
   @Post('players') player(@Body() body: unknown) {
     return this.management.player(
@@ -118,6 +133,17 @@ export class ManagementController {
   }
   @Post('shop/wallet') bindWallet(@Body() body: unknown) {
     return this.management.bindWallet(parse(z.object({ scopeId }), body).scopeId);
+  }
+  @Post('shop/platform') publishPlatform(@Body() body: unknown) {
+    const input = parse(
+      z.object({
+        scopeId,
+        revision: z.number().int().positive(),
+        reason: z.string().trim().min(1).max(500).optional(),
+      }),
+      body,
+    );
+    return this.management.publishPlatform(input.scopeId, input.revision, input.reason);
   }
   @Post('shop/preflight') prepareShop(@Body() body: unknown) {
     const input = parse(
@@ -211,6 +237,39 @@ export class AgentManagementController {
   @Get('poll') poll(@Req() request: AgentRequest) {
     const features = String(request.headers['x-ark-agent-features'] ?? '').split(',');
     return this.management.poll(request.agentHostId, features);
+  }
+  @Get('platform/:instanceId/catalog/:publicationId') platformCatalog(
+    @Req() request: AgentRequest,
+    @Param('instanceId') id: string,
+    @Param('publicationId') publication: string,
+  ) {
+    return this.management.platformCatalog(
+      request.agentHostId,
+      parse(z.uuid(), id),
+      parse(z.uuid(), publication),
+    );
+  }
+  @Post('platform/:instanceId/catalog/:publicationId/status') platformStatus(
+    @Req() request: AgentRequest,
+    @Param('instanceId') id: string,
+    @Param('publicationId') publication: string,
+    @Body() body: unknown,
+  ) {
+    return this.management.platformCatalog(
+      request.agentHostId,
+      parse(z.uuid(), id),
+      parse(z.uuid(), publication),
+      parse(
+        z.object({
+          permissionsDatabase: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .nullable(),
+          error: z.string().max(500).optional(),
+        }),
+        body,
+      ),
+    );
   }
   @Post('platform/:instanceId/request') platformRequest(
     @Req() request: AgentRequest,

@@ -60,8 +60,10 @@ export default function Shop() {
     !!scopeId && (can('commerce.read', target) || can('commerce.write', target));
   const canResolveOrders = !!scopeId && can('commerce.write', target);
   useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), 8000);
+    void load('full');
+    const timer = setInterval(() => {
+      if (!useManagementStore.getState().loading) void load('full');
+    }, 8000);
     return () => clearInterval(timer);
   }, [load]);
   const handleModeChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
@@ -71,11 +73,10 @@ export default function Shop() {
   const handleCloseMode = useCallback(() => setNext(null), []);
   const handleSwitchMode = useCallback(async () => {
     if (!next) return;
-    await request('/management/shop/mode', 'POST', { scopeId, mode: next });
-    await load();
+    await useManagementStore.getState().switchMode(scopeId, next);
     setShowOrders(false);
     notify(t('商店模式已切换。'));
-  }, [load, next, notify, scopeId, t]);
+  }, [next, notify, scopeId, t]);
 
   return (
     <>
@@ -89,7 +90,7 @@ export default function Shop() {
               label={t('商店模式')}
               value={mode}
               onChange={handleModeChange}
-              disabled={!canEdit}
+              disabled={!canEdit || dirty}
               helperText={
                 canEdit
                   ? t(dirty ? '保存或放弃草稿后可切换。' : '切换前请停止组内地图。')
@@ -151,7 +152,7 @@ export default function Shop() {
           ) : (
             <>
               {mode === 'arkshop' && <ArkShopWalletSettings key={scopeId} canEdit={canEdit} />}
-              <ArkShopEditor key={scopeId} canEdit={canEdit} />
+              <ArkShopEditor key={mode + '-' + scopeId} canEdit={canEdit} />
             </>
           )}
         </>
@@ -423,15 +424,26 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
     },
     [edit, t, draftText, setDraft],
   );
+  const platform = data?.shopMode === 'platform';
+  const targets = data?.scopes.find((scope) => scope.id === scopeId)?.instanceIds ?? [];
+  const synced =
+    data?.links.filter(
+      (link) => link.platformPublication === data.platformPublication && !link.syncError,
+    ).length ?? 0;
+  const errors = data?.links.filter((link) => link.syncError) ?? [];
   const current = edit && typeof edit === 'object' ? edit : null;
   return (
     <>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-        {t('数据库和通知凭据保留在游戏主机，编辑和导出的 JSON 会隐藏这些字段。')}
+        {platform
+          ? t('同一互通组共享商品、礼包、回收和热键。草稿仅在发布后生效。')
+          : t('数据库和通知凭据保留在游戏主机，编辑和导出的 JSON 会隐藏这些字段。')}
       </Typography>
       <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center" sx={{ mb: 3 }}>
         <Chip label={`${t('草稿版本')} ${draftRevision}${dirty ? ' · ' + t('未保存') : ''}`} />
-        <Chip label={`${t('已发布版本')} ${data?.shop?.publishedRevision ?? '—'}`} />
+        <Chip
+          label={`${t('已发布版本')} ${platform && !data?.platformPublication ? '—' : (data?.shop?.publishedRevision ?? '—')}`}
+        />
         <TextField
           select
           size="small"
@@ -459,10 +471,16 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
         </Button>
         <Button
           variant="contained"
-          disabled={!canEdit || busy || (dirty && !draftRevision) || !scopeId || !!parseError}
+          disabled={
+            !canEdit ||
+            busy ||
+            (!draftRevision && (platform ? !dirty : dirty)) ||
+            !scopeId ||
+            !!parseError
+          }
           onClick={() => void handlePublish()}
         >
-          {t('发布到组内地图')}
+          {t(platform ? '发布共享配置' : '发布到组内地图')}
         </Button>
         <input
           type="file"
@@ -472,29 +490,39 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
           onChange={(event) => void importFile(event)}
         />
       </Stack>
-      {data?.links.map((link) => (
-        <Alert
-          key={link.id}
-          severity={link.shopDatabase ? 'success' : 'info'}
-          sx={{ mb: 1 }}
-          action={
-            <Button size="small" disabled={!canEdit || dirty} onClick={() => loadHostConfig(link)}>
-              {t('载入此配置到草稿')}
-            </Button>
-          }
-        >
-          {workspace?.instances.find((instance) => instance.id === link.id)?.name ?? link.id} ·{' '}
-          {t(
-            data?.shopMode === 'platform'
-              ? '平台共享玩家表'
-              : link.shopDatabase
-                ? '已读取共享数据库配置'
-                : '未确认共享数据库',
-          )}{' '}
-          · {formatDate(link.checkedAt)}
-          {link.shopUi?.key && ` · ${t('商店热键 {{key}}', { key: link.shopUi.key })}`}
-        </Alert>
-      ))}
+      {platform && data.platformPublication && (
+        <Typography variant="body2" color="text.secondary">
+          {t('已同步')} {synced} / {targets.length} · {t('停服地图将在启动时同步')}
+        </Typography>
+      )}
+      {platform &&
+        errors.map((link) => (
+          <Alert key={link.id} severity="warning" sx={{ mt: 1 }}>
+            {workspace?.instances.find((i) => i.id === link.id)?.name ?? link.id} · {link.syncError}
+          </Alert>
+        ))}
+      {!platform &&
+        data?.links.map((link) => (
+          <Alert
+            key={link.id}
+            severity={link.shopDatabase ? 'success' : 'info'}
+            sx={{ mb: 1 }}
+            action={
+              <Button
+                size="small"
+                disabled={!canEdit || dirty}
+                onClick={() => loadHostConfig(link)}
+              >
+                {t('载入此配置到草稿')}
+              </Button>
+            }
+          >
+            {workspace?.instances.find((instance) => instance.id === link.id)?.name ?? link.id} ·{' '}
+            {t(link.shopDatabase ? '已读取共享数据库配置' : '未确认共享数据库')} ·{' '}
+            {formatDate(link.checkedAt)}
+            {link.shopUi?.key && ` · ${t('商店热键 {{key}}', { key: link.shopUi.key })}`}
+          </Alert>
+        ))}
       {parseError && (
         <Alert severity="error" sx={{ my: 2, whiteSpace: 'pre-wrap' }}>
           {parseError}
@@ -568,6 +596,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       </Stack>
       {publishing && (
         <ShopPublishDialog
+          platform={platform}
           scopeId={scopeId}
           revision={draftRevision}
           onClose={() => {
@@ -577,7 +606,13 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
           onPublished={() => {
             setPublishing(false);
             void load();
-            notify(t('发布任务已提交，每张地图会分别返回执行结果。'));
+            notify(
+              t(
+                platform
+                  ? '共享配置已发布，主机助手将自动同步。'
+                  : '发布任务已提交，每张地图会分别返回执行结果。',
+              ),
+            );
           }}
         />
       )}

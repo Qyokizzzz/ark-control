@@ -58,6 +58,12 @@ export async function checkIndependentShop(root: string, instance: AgentInstance
       throw new Error(
         '平台账本需要平台版 ArkShop.dll 和配套 PluginInfo.json，请在服务端插件中安装。',
       );
+    if (
+      platform &&
+      instance.platformPublication &&
+      (!('Version' in metadata) || !(Number(metadata.Version) >= 4.02))
+    )
+      throw new Error('共享商店配置需要平台版 ArkShop 4.02 或更高版本。');
     if (platform && instance.shopMode !== 'platform')
       throw new Error('已安装平台版 ArkShop，请切换至平台账本模式后再启动。');
     return;

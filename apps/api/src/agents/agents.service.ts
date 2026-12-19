@@ -81,7 +81,8 @@ export class AgentsService {
       if (instance.hostId !== hostId) continue;
       const scopeId = playerScope(instance);
       const credential = await this.db.get('instance-credentials', instance.id, connection);
-      const shopMode = (await this.db.get('shop-modes', scopeId, connection))?.mode;
+      const mode = await this.db.get('shop-modes', scopeId, connection);
+      const shopMode = mode?.mode;
       let arkShopGroup: AgentInstance['arkShopGroup'];
       if (instance.clusterId && (shopMode ?? defaultShopMode) === 'arkshop') {
         const binding = bindings.get(scopeId);
@@ -136,6 +137,7 @@ export class AgentsService {
           {
             ...instance,
             shopMode,
+            platformPublication: shopMode === 'platform' ? mode?.publicationId : undefined,
             arkShopGroup,
             qqCommands,
             guardBuildingZones: instance.plugins?.installed.includes(PLAYER_GUARD_PLUGIN)

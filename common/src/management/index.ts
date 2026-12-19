@@ -97,6 +97,8 @@ export function emptyPlayer(
 export function publicShopConfig(input: Record<string, Json>): Record<string, Json> {
   const result = JSON.parse(JSON.stringify(input)) as Record<string, Json>;
   for (const key of Object.keys(result)) if (/mysql|database/i.test(key)) delete result[key];
+  delete result.ArkControlPublication;
+  delete result.ArkControlCatalog;
   const general = result.General;
   if (general && typeof general === 'object' && !Array.isArray(general)) {
     delete general.Discord;

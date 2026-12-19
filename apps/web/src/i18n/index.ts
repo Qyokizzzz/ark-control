@@ -315,6 +315,14 @@ const en: Record<string, string> = {
   商店界面: 'Shop interface',
   同一互通组共享用户和经济: 'Maps in the same cluster share players and economy',
   未同步: 'Not synced',
+  '同步 VIP 权限': 'Sync VIP permissions',
+  '金币由平台统一结算。主机助手离线时仍可查询和调整余额，VIP 权限需单独同步。':
+    'Platform balances can be viewed and adjusted even when the host agent is offline. Sync VIP permissions separately.',
+  '正数发放，负数扣除。提交后直接更新平台余额。':
+    'Enter a positive amount to credit or a negative amount to debit the platform balance.',
+  '金币已调整，结算后余额 {{balance}}。': 'Coins adjusted. Balance after settlement: {{balance}}.',
+  '当前余额 {{balance}}': 'Current balance {{balance}}',
+  '余额刷新失败，显示上次查询结果。': 'Balance refresh failed. Showing the last known balance.',
   '在线玩家的金币会定期从 ArkShop 读取。离线玩家可手动同步余额与权限。':
     'Online balances refresh from ArkShop. Use Sync balance and permissions to check an offline player.',
   '互通组 / 独立服': 'Cluster / Standalone server',

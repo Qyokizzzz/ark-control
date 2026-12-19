@@ -152,7 +152,7 @@ void Tick(){
   }
   for(auto& [steam,row]:online){
     if(!row.ready && Clock::now()>=row.retry){
-      if(Submit(steam,"login"))row.retry=Clock::now()+35s;
+      row.retry=Clock::now()+(Submit(steam,"login")?35s:5s);
     }else if(row.ready&&row.spawn){
       auto* pc=ArkApi::GetApiUtils().FindPlayerFromSteamId(steam);
       if(!pc||!pc->GetPlayerCharacter())continue;
@@ -187,8 +187,14 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
       {"quantity",quantity},{"groups",json::array({"Default"})},
       {"expiresAt",std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()+25s).count()}};
+    if(config.contains("ArkControlPublication") && config.at("ArkControlPublication").is_string())
+      request["publicationId"]=config.at("ArkControlPublication");
     if(!product.empty())request["product"]=product;
     if(target)request["target"]=std::to_string(target);
+    if (!ArkApi::Tools::IsPluginLoaded("Permissions")) {
+      if (kind != "login") Whisper(pc,"Permissions 未加载，平台商店暂不可用。");
+      return false;
+    }
     auto groups=Permissions::GetPlayerGroups(steam);
     for(const auto& group:groups) request["groups"].push_back(group.ToString());
     if(!orders->Submit(id,steam,!!deliver,Clock::now()+30s,std::move(request))){

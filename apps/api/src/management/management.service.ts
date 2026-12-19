@@ -187,13 +187,35 @@ export class ManagementService {
     const wallet = await this.db.get('independent-wallets', player.id, connection);
     return { mode, data: { ...player, ...independentEconomy(wallet) } };
   }
-  async state(scopeId = '', query = '', page = 1, filter = 'all'): Promise<ManagementState> {
+  async platformBalances(scopeId: string, steamIds: string[]) {
+    const map = scopeId.startsWith('instance:')
+      ? await this.db.get('instances', scopeId.slice(9))
+      : null;
+    const target = scopeId.startsWith('cluster:')
+      ? { kind: 'cluster' as const, clusterId: scopeId.slice(8) }
+      : map && !map.clusterId
+        ? gameTarget(map)
+        : null;
+    if (!target || (!allowed('commerce.read', target) && !allowed('commerce.write', target)))
+      throw new BusinessError('WORKSPACE_FORBIDDEN', '没有查看此互通组金币的权限。', 403);
+    return this.db.platformBalances(scopeId, steamIds);
+  }
+
+  async state(
+    scopeId = '',
+    query = '',
+    page = 1,
+    filter = 'all',
+    view: 'players' | 'full' = 'full',
+  ): Promise<ManagementState> {
+    const playerView = view === 'players';
     const instances = await this.db.list('instances');
     const targets = new Map<string, ReturnType<typeof groupWalletTarget>>(
       instances.map((instance) => [playerScope(instance), gameTarget(instance)]),
     );
     const allScopes = playerScopes(instances);
-    for (const shop of await this.db.list('shop-modes')) {
+    const modes = await this.db.list('shop-modes');
+    for (const shop of modes) {
       if (shop.mode !== 'platform' || !shop.id.startsWith('cluster:') || targets.has(shop.id))
         continue;
       const clusterId = shop.id.slice(8);
@@ -226,7 +248,8 @@ export class ManagementService {
     const commerce =
       !!target && (allowed('commerce.read', target) || allowed('commerce.write', target));
     const shopRead = !!target && (allowed('shop.read', target) || allowed('shop.write', target));
-    const shopMode = commerce || shopRead ? await this.independent.mode(selected) : null;
+    const mode = modes.find((item) => item.id === selected);
+    const shopMode = commerce || shopRead ? (mode?.mode ?? 'arkshop') : null;
     const arkShopWallet =
       shopMode === 'arkshop'
         ? (savedWallets.find((wallet) => wallet.id === selected) ?? null)
@@ -235,9 +258,10 @@ export class ManagementService {
       shopMode === 'arkshop' || shopMode === 'platform'
         ? await this.db.get('shop-drafts', selected)
         : null;
-    const links = (commerce || shopRead ? await this.db.list('economy-links') : []).filter((link) =>
-      scope?.instanceIds.includes(link.id),
-    );
+    const includeLinks = (commerce || shopRead) && (!playerView || shopMode === 'arkshop');
+    const links = includeLinks
+      ? (await this.db.list('economy-links')).filter((link) => scope?.instanceIds.includes(link.id))
+      : [];
     const storedSettings = commerce ? await this.db.get('management-settings', selected) : null;
     const settings =
       commerce && (shopMode === 'arkshop' || shopMode === 'platform')
@@ -327,6 +351,7 @@ export class ManagementService {
         ...(!commerce
           ? {
               balance: null,
+              balanceVersion: undefined,
               balanceUpdatedAt: null,
               vip: [],
               vipUpdatedAt: null,
@@ -401,11 +426,20 @@ export class ManagementService {
       page: current,
       total: all.length,
       bans,
-      tasks: (target ? await this.db.listBy('management-tasks', 'scopeId', selected) : [])
+      tasks: (playerView
+        ? commerce
+          ? await this.db.playerTasks(selected, [...playerIds])
+          : []
+        : target
+          ? await this.db.listBy('management-tasks', 'scopeId', selected)
+          : []
+      )
         .filter(
           (item) =>
             target &&
             item.kind !== 'wallet-notify' &&
+            (shopMode === 'arkshop' ||
+              !['wallet-bind', 'shop-publish', 'shop-read'].includes(item.kind)) &&
             (allowed(managementPermission[item.kind], target) ||
               (playerDetails && ['ban', 'unban'].includes(item.kind)) ||
               (commerce && ledgerKinds.some((kind) => kind === item.kind)) ||
@@ -419,8 +453,9 @@ export class ManagementService {
             Object.entries(task.payload).filter(([key]) => key !== 'config'),
           ),
         })),
-      ledger: commerce ? (await this.ledger(selected, 1, '', '', nowIso())).entries : [],
-      ...(shopMode === 'platform' && target && allowed('commerce.write', target)
+      ledger:
+        !playerView && commerce ? (await this.ledger(selected, 1, '', '', nowIso())).entries : [],
+      ...(!playerView && shopMode === 'platform' && target && allowed('commerce.write', target)
         ? {
             platformReview: (await this.db.inStates('ledger', ['pending', 'uncertain']))
               .filter(
@@ -432,16 +467,25 @@ export class ManagementService {
               .slice(0, 100),
           }
         : {}),
-      shop: shopRead ? shop : null,
+      shop: !playerView && shopRead ? shop : null,
       shopMode,
+      platformPublication: shopMode === 'platform' ? mode?.publicationId : undefined,
       arkShopWallet,
       independentCatalog:
-        shopRead && shopMode === 'independent'
+        !playerView && shopRead && shopMode === 'independent'
           ? await this.db.get('independent-catalogs', selected)
           : null,
-      links,
+      links: playerView
+        ? []
+        : shopMode === 'platform'
+          ? links
+              .filter(
+                (link) => link.platformPublication === mode?.publicationId && !!mode?.publicationId,
+              )
+              .map((link) => ({ ...link, config: {} }))
+          : links.filter((link) => !link.platformPublication),
       settings,
-      rollouts: (canReadRollout ? await this.db.list('branch-rollouts') : [])
+      rollouts: (!playerView && canReadRollout ? await this.db.list('branch-rollouts') : [])
         .filter(
           (item) =>
             scope?.instanceIds.some((id) => item.instanceIds.includes(id)) &&
@@ -568,8 +612,11 @@ export class ManagementService {
         if ((draft?.revision ?? 0) !== input.preflightRevision)
           throw new BusinessError('REVISION_CONFLICT', '商店草稿已变化，请刷新后重新预检。', 409);
       }
-      const settings = await this.db.get('management-settings', input.scopeId, connection);
       const shopMode = await this.independent.mode(input.scopeId, connection);
+      const settings =
+        shopMode === 'independent' || input.kind.startsWith('vip-')
+          ? await this.db.get('management-settings', input.scopeId, connection)
+          : null;
       const independentMode = shopMode === 'independent';
       const multiplier = input.shopRewardMultiplier;
       if (multiplier !== undefined && independentMode)
@@ -623,6 +670,8 @@ export class ManagementService {
         );
         return [task];
       }
+      if (shopMode === 'platform' && ['shop-read', 'shop-publish'].includes(input.kind))
+        throw new BusinessError('SHOP_MODE', '平台商店按互通组发布，请刷新管理页面。', 409);
       if (shopMode === 'platform' && input.kind === 'wallet-bind')
         throw new BusinessError('SHOP_MODE', '平台商店使用后台玩家表。', 409);
       const tasks =
@@ -663,7 +712,7 @@ export class ManagementService {
       if (input.preflightRevision !== undefined)
         payload.preflightRevision = input.preflightRevision;
       const savedBinding =
-        input.kind === 'coins' || input.kind === 'sync'
+        shopMode === 'arkshop' && (input.kind === 'coins' || input.kind === 'sync')
           ? await this.db.get('arkshop-wallets', input.scopeId, connection)
           : null;
       const existingBinding =
@@ -695,8 +744,13 @@ export class ManagementService {
           payload.shopRewardMultiplier = multiplier;
           const draft = await this.db.get('shop-drafts', input.scopeId, connection);
           if (draft?.publishedRevision) {
-            const published =
-              draft.revision === draft.publishedRevision
+            const publicationId =
+              shopMode === 'platform'
+                ? (await this.db.get('shop-modes', input.scopeId, connection))?.publicationId
+                : undefined;
+            const published = publicationId
+              ? await this.db.get('shop-history', publicationId, connection)
+              : draft.revision === draft.publishedRevision
                 ? draft
                 : (await this.db.listBy('shop-history', 'scopeId', input.scopeId, connection)).find(
                     (revision) => revision.revision === draft.publishedRevision,
@@ -1148,6 +1202,98 @@ export class ManagementService {
         if ((modes.get(scopeId) ?? 'arkshop') !== 'arkshop') continue;
         await queueGroupWallet(this.db, scopeId, instances, hosts, binding ?? null, connection);
       }
+    });
+  }
+
+  async publishPlatform(
+    scopeId: string,
+    revision: number,
+    reason?: string,
+  ): Promise<ShopPublishPreview> {
+    return this.db.transaction(async (c) => {
+      await requireGameAccess(this.db, 'shop.write', scopeId, c);
+      const mode = await this.db.get('shop-modes', scopeId, c);
+      if (mode?.mode !== 'platform')
+        throw new BusinessError('SHOP_MODE', '请先切换到平台账本。', 409);
+      const draft = await this.db.get('shop-drafts', scopeId, c);
+      if (!draft || draft.revision !== revision)
+        throw new BusinessError('REVISION_CONFLICT', '草稿已变化，请刷新后重新预检。', 409);
+      const current = mode.publicationId
+        ? await this.db.get('shop-history', mode.publicationId, c)
+        : null;
+      if (mode.publicationId && current?.scopeId !== scopeId)
+        throw new BusinessError('SHOP_HISTORY', '找不到此互通组的已发布配置。', 409);
+      if (reason && current?.revision !== revision) {
+        const id = randomUUID();
+        const published = { ...draft, publishedRevision: revision };
+        await this.db.put('shop-history', { ...published, id, operationId: id }, c);
+        await this.db.put('shop-modes', { ...mode, publicationId: id }, c);
+        await this.db.put('shop-drafts', published, c);
+        await this.control.audit('发布平台商店', scopeId, '版本 ' + revision + ' · ' + reason, c);
+      }
+      return {
+        current: true,
+        pending: false,
+        ready: true,
+        maps: [
+          {
+            id: scopeId,
+            name: scopeId.startsWith('cluster:') ? scopeId.slice(8) : '独立地图',
+            progress: '',
+            error: null,
+            changes: shopChanges(
+              current?.config ?? { General: {}, ShopItems: {}, Kits: {}, SellItems: {} },
+              draft.config,
+            ),
+            hotkey: draft.uiKey
+              ? { current: current?.uiKey ?? null, target: draft.uiKey, skipped: false }
+              : undefined,
+          },
+        ],
+      };
+    });
+  }
+
+  async platformCatalog(
+    hostId: string,
+    mapId: string,
+    id: string,
+    status?: { permissionsDatabase: string | null; error?: string },
+  ) {
+    return this.db.transaction(async (c) => {
+      const map = await this.db.get('instances', mapId, c);
+      if (!map || map.hostId !== hostId)
+        throw new BusinessError('MAP_NOT_FOUND', '未找到此主机的地图。', 404);
+      const scope = playerScope(map);
+      const mode = await this.db.get('shop-modes', scope, c);
+      if (mode?.mode !== 'platform' || mode.publicationId !== id)
+        throw new BusinessError('SHOP_VERSION', '互通组或商店版本已变更。', 409);
+      if (status) {
+        await this.db.put(
+          'economy-links',
+          {
+            id: mapId,
+            platformPublication: id,
+            shopHash: id,
+            checkedAt: nowIso(),
+            shopDatabase: null,
+            permissionsDatabase: status.permissionsDatabase,
+            config: {},
+            syncError: status.error,
+          },
+          c,
+        );
+        return { saved: true };
+      }
+      const published = await this.db.get('shop-history', id, c);
+      if (published?.scopeId !== scope)
+        throw new BusinessError('SHOP_HISTORY', '找不到此互通组的已发布配置。', 409);
+      return {
+        id,
+        scopeId: scope,
+        config: publicShopConfig(published.config),
+        uiKey: published.uiKey,
+      };
     });
   }
 
@@ -1827,6 +1973,7 @@ export class ManagementService {
       result &&
       input.status === 'succeeded' &&
       ['shop-read', 'shop-publish'].includes(task.kind) &&
+      (await this.independent.mode(task.scopeId, connection)) === 'arkshop' &&
       typeof result.shopHash === 'string' &&
       result.config &&
       typeof result.config === 'object' &&

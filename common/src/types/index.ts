@@ -326,6 +326,7 @@ export interface Dashboard {
 }
 export interface AgentInstance extends Instance {
   shopMode?: import('@common/management').ShopMode;
+  platformPublication?: string;
   qqCommands?: import('@common/management').GamePlayerCommands;
   guardBuildingZones?: import('@common/management').GuardBuildingZone[];
   rconPassword: string;
@@ -536,6 +537,7 @@ export interface ManagedPlayer {
   balance: number | null;
   balanceUpdatedAt: string | null;
   balanceWalletSignature?: string;
+  balanceVersion?: number;
   vip: { group: string; expiresAt: string | null }[];
   vipUpdatedAt: string | null;
 }
@@ -637,6 +639,12 @@ export interface ClusterAdminSettings {
     status: 'individual' | 'restart' | 'verifying' | 'failed' | 'applied' | 'update-agent';
   }[];
 }
+export interface PlatformBalance {
+  steamId: string;
+  balance: number;
+  balanceVersion: number;
+  balanceUpdatedAt: string;
+}
 export interface ManagementState {
   scopes: PlayerScope[];
   players: (ManagedPlayer & { qqBinding?: import('@common/management').ManagedPlayerQqBinding })[];
@@ -650,6 +658,7 @@ export interface ManagementState {
   ledger: LedgerEntry[];
   platformReview?: LedgerEntry[];
   shop: ShopDraft | null;
+  platformPublication?: string;
   shopMode: import('@common/management').ShopMode | null;
   independentCatalog: import('@common/management').IndependentCatalog | null;
   links: EconomyLink[];
@@ -662,6 +671,8 @@ export interface ManagementSettings {
   vipGroups: string[];
 }
 export interface EconomyLink {
+  platformPublication?: string;
+  syncError?: string;
   id: string;
   shopDatabase: string | null;
   permissionsDatabase: string | null;

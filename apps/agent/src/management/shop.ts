@@ -54,7 +54,7 @@ async function readOptionalConfig(path: string) {
   });
 }
 
-async function readShopUi(root: string, id: string) {
+export async function readShopUi(root: string, id: string) {
   const directory = pluginDirectory(root, id, 'ArkShopUI');
   const dll = await stat(join(directory, 'ArkShopUI.dll')).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
@@ -91,8 +91,7 @@ export async function readArkShopConfiguration(root: string, id: string) {
   return { text, config };
 }
 
-export async function readShop(root: string, id: string, hostIdentity?: string) {
-  const { text, config } = await readArkShopConfiguration(root, id);
+export async function permissionsSignature(root: string, id: string, hostIdentity?: string) {
   const permissionsText = await readFile(
     join(pluginDirectory(root, id, 'Permissions'), 'config.json'),
     'utf8',
@@ -101,6 +100,10 @@ export async function readShop(root: string, id: string, hostIdentity?: string) 
     throw new Error('无法读取 Permissions 配置。');
   });
   const permissions = parsePlugin(permissionsText, 'Permissions');
+  return databaseSignature(permissions, 'Permissions', hostIdentity);
+}
+export async function readShop(root: string, id: string, hostIdentity?: string) {
+  const { text, config } = await readArkShopConfiguration(root, id);
   const shopUi: ArkShopUiSnapshot = await readShopUi(root, id)
     .then((file) => file?.snapshot ?? { installed: false, key: null, hash: null })
     .catch((error: unknown) => ({
@@ -114,7 +117,7 @@ export async function readShop(root: string, id: string, hostIdentity?: string) 
     shopUi,
     config: publicShopConfig(config),
     shopDatabase: databaseSignature(config, 'ArkShop', hostIdentity),
-    permissionsDatabase: databaseSignature(permissions, 'Permissions', hostIdentity),
+    permissionsDatabase: await permissionsSignature(root, id, hostIdentity),
   };
 }
 export async function publishShop(

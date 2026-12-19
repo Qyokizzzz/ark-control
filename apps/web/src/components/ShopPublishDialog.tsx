@@ -26,11 +26,13 @@ const sectionNames: Record<string, string> = {
 
 export default function ShopPublishDialog({
   scopeId,
+  platform,
   revision,
   onClose,
   onPublished,
 }: {
   scopeId: string;
+  platform: boolean;
   revision: number;
   onClose: () => void;
   onPublished: () => void;
@@ -66,6 +68,19 @@ export default function ShopPublishDialog({
         fail(failure);
       }
     };
+    if (platform) {
+      void request<ShopPublishPreview>('/management/shop/platform', 'POST', {
+        scopeId,
+        revision: review.revision,
+      })
+        .then((result) => {
+          if (!closed) setPreview(result);
+        })
+        .catch(fail);
+      return () => {
+        closed = true;
+      };
+    }
     void request('/management/shop/preflight', 'POST', {
       scopeId,
       revision: review.revision,
@@ -79,7 +94,7 @@ export default function ShopPublishDialog({
       closed = true;
       clearTimeout(timer);
     };
-  }, [review, scopeId, t]);
+  }, [review, scopeId, platform, t]);
 
   function retry() {
     setPreview(null);
@@ -97,14 +112,21 @@ export default function ShopPublishDialog({
     setSending(true);
     setError('');
     try {
-      await request('/management/actions', 'POST', {
-        scopeId,
-        kind: 'shop-publish',
-        reason: reason.trim(),
-        revision: review.revision,
-        preflightId: review.preflightId,
-        idempotencyKey: review.publishId,
-      });
+      if (platform)
+        await request('/management/shop/platform', 'POST', {
+          scopeId,
+          revision: review.revision,
+          reason: reason.trim(),
+        });
+      else
+        await request('/management/actions', 'POST', {
+          scopeId,
+          kind: 'shop-publish',
+          reason: reason.trim(),
+          revision: review.revision,
+          preflightId: review.preflightId,
+          idempotencyKey: review.publishId,
+        });
       onPublished();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('发布失败。'));
@@ -126,18 +148,27 @@ export default function ShopPublishDialog({
       <DialogContent dividers>
         <Stack gap={1.5}>
           <Typography variant="body2" color="text.secondary">
-            {t('先读取各地图的 ArkShop 配置。确认发布后逐图备份，运行中的地图会重新加载商店。')}
+            {platform
+              ? t('全组共用一份配置。运行中的地图会自动重载，已停止的地图在下次启动时加载。')
+              : t('先读取各地图的 ArkShop 配置。确认发布后逐图备份，运行中的地图会重新加载商店。')}
           </Typography>
-          {loading && <LinearProgress aria-label={t('正在读取主机配置')} />}
+          {loading && (
+            <LinearProgress aria-label={t(platform ? '正在比较发布版本' : '正在读取主机配置')} />
+          )}
           {preflightError && <Alert severity="error">{preflightError}</Alert>}
           {(draftChanged || (preview && !preview.current)) && (
             <Alert severity="warning">{t('草稿或组内地图已变化，请重新预检。')}</Alert>
           )}
           {preview?.maps.map((map) => (
             <Stack key={map.id} gap={0.5} sx={{ borderBottom: 1, borderColor: 'divider', pb: 1 }}>
-              <Typography fontWeight={600}>{map.name}</Typography>
+              <Typography fontWeight={600}>
+                {map.name}
+                {platform && ' · ' + t('版本') + ' ' + revision}
+              </Typography>
               <Typography variant="body2" color={map.error ? 'error.main' : 'text.secondary'}>
-                {map.error || (map.changes ? t('配置已读取') : t(map.progress))}
+                {platform
+                  ? t('与已发布版本对比')
+                  : map.error || (map.changes ? t('配置已读取') : t(map.progress))}
               </Typography>
               {map.changes?.map(({ section, added, modified, removed }) => (
                 <Typography key={section} variant="body2">

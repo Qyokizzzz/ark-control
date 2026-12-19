@@ -199,7 +199,7 @@ export async function prepareArkShopGroup(
   isRunning: (mapId: string) => Promise<boolean>,
   report: (message: string) => void,
 ) {
-  if (!instance.arkShopGroup || instance.shopMode === 'independent') return;
+  if (!instance.arkShopGroup || (instance.shopMode ?? 'arkshop') !== 'arkshop') return;
   const config = join(pluginDirectory(root, instance.id, 'ArkShop'), 'config.json');
   if (!(await fileInfo(config))?.isFile()) return;
   await withWalletConnection(root, async () => {

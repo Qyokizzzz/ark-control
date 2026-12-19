@@ -1,10 +1,11 @@
-export const platformShopFeature = 'platform-shop-v1';
+export const platformShopFeature = 'platform-shop-v2';
 import { z } from 'zod';
 import { maxCoinChange } from './qq-coin-activities';
 const steam = z.string().regex(/^765\d{14}$/);
 const base = z.object({ id: z.uuid(), steamId: steam });
 export const platformRequestSchema = base.extend({
   kind: z.enum(['login', 'buy', 'sell', 'kit', 'buy-kit', 'reward', 'adjust', 'transfer']),
+  publicationId: z.uuid().optional(),
   product: z
     .string()
     .regex(/^[a-zA-Z0-9_-]{1,80}$/)

@@ -24,6 +24,7 @@ type Client = Pool | PoolConnection;
 export async function saveProfile(client: Client, workspace: string, player: ManagedPlayer) {
   // Profile updates (presence, notes, permissions) must never replace account data.
   const profile = { ...player };
+  delete profile.balanceVersion;
   if (profile.balanceWalletSignature === 'platform') {
     profile.balance = null;
     profile.balanceUpdatedAt = null;
@@ -54,7 +55,7 @@ export async function readProfiles(
     args.push(filter.value!);
   }
   const [rows] = await client.query<RowDataPacket[]>(
-    `SELECT p.profile,p.Points,p.updated_at,JSON_UNQUOTE(JSON_EXTRACT(m.body,'$.mode')) AS mode
+    `SELECT p.profile,p.Points,p.version,p.updated_at,JSON_UNQUOTE(JSON_EXTRACT(m.body,'$.mode')) AS mode
      FROM arkshop_players p LEFT JOIN resources m ON m.workspace_id=p.workspace_id
        AND m.kind='shop-modes' AND m.id=p.scope_id
      WHERE p.workspace_id=?` +
@@ -67,6 +68,7 @@ export async function readProfiles(
       typeof row.profile === 'string' ? JSON.parse(row.profile) : row.profile;
     if (row.mode === 'platform') {
       profile.balance = row.Points;
+      profile.balanceVersion = Number(row.version);
       profile.balanceUpdatedAt = new Date(row.updated_at).toISOString();
       profile.balanceWalletSignature = 'platform';
     }

@@ -2,6 +2,7 @@
 
 #include "ArkShop.h"
 #include "RandomDinoStats.h"
+#include "SharedCatalog.h"
 
 #include <fstream>
 #include <shellapi.h>
@@ -763,16 +764,7 @@ void ArkShop::ToogleStore(bool enabled, const FString& reason)
 
 void ReadConfig()
 {
-	const std::string config_path = ArkApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/ArkShop/config.json";
-	std::ifstream file{ config_path };
-	if (!file.is_open())
-	{
-		throw std::runtime_error("Can't open config.json");
-	}
-
-	file >> ArkShop::config;
-
-	file.close();
+	ArkShop::config = ArkShop::LoadCatalog(ArkApi::Tools::GetCurrentDir());
 }
 
 void ReloadConfig(APlayerController* player_controller, FString* /*unused*/, bool /*unused*/)
