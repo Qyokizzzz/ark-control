@@ -111,7 +111,19 @@ export interface RecordMap {
     zones: import('@ark-control/common').GuardBuildingZone[];
   };
   'managed-players': ManagedPlayer;
+  'courier-mail': {
+    id: string;
+    sender: string;
+    scopeId: string;
+    product: string;
+    quantity: number;
+    pending?: string;
+    closed?: boolean;
+  };
+  'courier-attempts': { id: string; since: number; count: number };
   'platform-requests': {
+    courierCode?: string;
+    sending?: boolean;
     id: string;
     instanceId: string;
     steamId: string;

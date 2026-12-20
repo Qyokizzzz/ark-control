@@ -54,6 +54,8 @@ const taskLabels: Record<string, string> = {
   ban: '封禁用户',
   unban: '解除封禁',
   logout: '玩家自助下线',
+  'platform-courier-send': '寄快递',
+  'platform-courier-claim': '收快递',
   'platform-suicide': '自杀扣费',
   'platform-buy': '购买商品',
   'platform-transfer': '转账',
@@ -878,14 +880,22 @@ export default function Players() {
                 <Stack direction="row" flexWrap="wrap">
                   <Button onClick={() => setReview({ entry, outcome: 'delivered' })}>
                     {t(
-                      entry.kind === 'platform-sell' ? '已收回物资，发放金币' : '已发货，完成结算',
+                      entry.kind === 'platform-courier-send'
+                        ? '已扣物品，确认寄出'
+                        : entry.kind === 'platform-sell'
+                          ? '已收回物资，发放金币'
+                          : '已发货，完成结算',
                     )}
                   </Button>
                   <Button color="error" onClick={() => setReview({ entry, outcome: 'failed' })}>
                     {t(
-                      entry.kind === 'platform-sell'
-                        ? '未收回物资，取消出售'
-                        : '未发货，退回金币或次数',
+                      entry.kind === 'platform-courier-send'
+                        ? '未扣物品，退回运费'
+                        : entry.kind === 'platform-courier-claim'
+                          ? '未收到，恢复待领取'
+                          : entry.kind === 'platform-sell'
+                            ? '未收回物资，取消出售'
+                            : '未发货，退回金币或次数',
                     )}
                   </Button>
                 </Stack>

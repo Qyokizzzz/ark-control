@@ -8,7 +8,7 @@ find_path(ARKAPI_INCLUDE API/ARK/Ark.h HINTS "${ARKAPI_SDK}" "${ARKAPI_SDK}/vers
 find_library(ARKAPI_LIBRARY ArkApi HINTS "${ARKAPI_SDK}" "${ARKAPI_SDK}/out_lib" REQUIRED)
 set(QUEUE "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 add_library(ArkShop SHARED Private/ArkShop.cpp Private/DBHelper.cpp Private/Kits.cpp Private/Points.cpp
-  Private/Store.cpp Private/StoreSell.cpp Private/TimedRewards.cpp Private/Platform.cpp Private/Potion.cpp "${QUEUE}/Orders.cpp")
+  Private/Store.cpp Private/StoreSell.cpp Private/TimedRewards.cpp Private/Platform.cpp Private/Potion.cpp Private/Courier.cpp "${QUEUE}/Orders.cpp")
 target_compile_features(ArkShop PRIVATE cxx_std_20)
 target_include_directories(ArkShop PRIVATE Public "${QUEUE}" "${ARKAPI_INCLUDE}")
 target_compile_definitions(ArkShop PRIVATE SHOP_EXPORTS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR _SILENCE_ALL_CXX17_DEPRECATION_WARNINGS)

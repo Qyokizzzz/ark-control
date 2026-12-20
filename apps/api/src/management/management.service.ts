@@ -379,9 +379,14 @@ export class ManagementService {
               .filter(
                 (row) =>
                   row.scopeId === selected &&
-                  ['platform-buy', 'platform-sell', 'platform-kit', 'platform-suicide'].includes(
-                    row.kind,
-                  ) &&
+                  [
+                    'platform-buy',
+                    'platform-sell',
+                    'platform-kit',
+                    'platform-suicide',
+                    'platform-courier-send',
+                    'platform-courier-claim',
+                  ].includes(row.kind) &&
                   (row.status === 'uncertain' || Date.now() - Date.parse(row.createdAt) >= 120000),
               )
               .slice(0, 100),

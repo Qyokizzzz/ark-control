@@ -1,3 +1,4 @@
+import { courierPrice, reserveCode, claimParcel, settleParcel } from './courier';
 import { activeVipGroups } from './arkshop-players';
 import { createHash } from 'node:crypto';
 import type { PlatformRequest as Request, PlatformReceipt as Receipt } from '@ark-control/common';
@@ -140,9 +141,25 @@ export async function platformMessage(
         groups: activeVipGroups(player ?? { vip: [] }),
       };
     }
+    if (req.kind === 'courier-list') {
+      const row = await account(...key);
+      const sent = (await db.listBy('courier-mail', 'sender', steamId, c)).filter(
+        (p) => p.scopeId === scope && !p.closed && !p.pending,
+      );
+      return {
+        ok: true,
+        balance: row.points,
+        version: row.version,
+        parcels: sent
+          .slice(0, 10)
+          .map((p) => ({ code: p.id, product: p.product, quantity: p.quantity })),
+      };
+    }
     if (!player) return invalid('正在同步玩家，请稍后重试。');
     const groups = activeVipGroups(player);
-    const usesCatalog = ['buy', 'sell', 'kit', 'buy-kit', 'reward'].includes(req.kind);
+    const usesCatalog = ['buy', 'sell', 'kit', 'buy-kit', 'reward', 'courier-send'].includes(
+      req.kind,
+    );
     const publicationId = usesCatalog
       ? (await db.get('shop-publications', scope, c))?.publicationId
       : undefined;
@@ -154,9 +171,35 @@ export async function platformMessage(
     if (usesCatalog && link?.scopeId !== scope) return invalid('未找到此互通组已发布的商店。');
     let debit = 0;
     const kind = req.kind;
-    const pending = ['buy', 'sell', 'kit', 'suicide'].includes(kind);
+    const pending = ['buy', 'sell', 'kit', 'suicide', 'courier-send', 'courier-claim'].includes(
+      kind,
+    );
     let result;
-    if (kind === 'reward') {
+    let parcel: { code: string; product: string; quantity: number } | undefined;
+    if (kind === 'courier-send') {
+      debit = courierPrice(link?.config ?? {}, groups, req.product, req.quantity);
+      result = await applyChange(...key, { kind: 'adjust', amount: -debit }, { reserve: debit });
+      const code = await reserveCode(db, c);
+      parcel = { code, product: req.product!, quantity: req.quantity };
+      await db.put(
+        'courier-mail',
+        {
+          id: code,
+          scopeId: scope,
+          sender: steamId,
+          product: parcel.product,
+          quantity: parcel.quantity,
+          pending: id,
+        },
+        c,
+      );
+    } else if (kind === 'courier-claim') {
+      const found = await claimParcel(db, c, scope, steamId, id, (req.product ?? '').toUpperCase());
+      if (typeof found === 'string') return { ok: false, message: found };
+      parcel = { code: found.id, product: found.product, quantity: found.quantity };
+      const row = await account(...key);
+      result = { balance: row.points, version: row.version, kits: row.kits };
+    } else if (kind === 'reward') {
       const config = link?.config ?? {};
       const reward = object(object(config.General).TimedPointsReward);
       if (
@@ -209,7 +252,7 @@ export async function platformMessage(
     }
     if (kind === 'suicide') await push(scope, steamId, result.balance, result.version, c);
     const { kits, ...detail } = result;
-    const reply = { ok: true, ...detail, kits, groups };
+    const reply = { ok: true, ...detail, kits, groups, ...(parcel ? { parcel, fee: debit } : {}) };
     const entry: LedgerEntry = {
       id,
       scopeId: scope,
@@ -222,9 +265,10 @@ export async function platformMessage(
       status: pending ? 'pending' : 'succeeded',
       detail: {
         ...detail,
-        product: req.product ?? null,
+        product: parcel?.product ?? req.product ?? null,
         target: req.target ?? null,
-        quantity: req.quantity,
+        quantity: parcel?.quantity ?? req.quantity,
+
         price: debit,
       },
     };
@@ -240,6 +284,7 @@ export async function platformMessage(
         status: pending ? 'pending' : 'completed',
         createdAt: at,
         fingerprint,
+        ...(parcel ? { courierCode: parcel.code, sending: kind === 'courier-send' } : {}),
         debit,
         kit: kind === 'kit' ? req.product : undefined,
       },
@@ -276,6 +321,8 @@ export async function finishPlatformOrder(
   const { outcome } = req;
   if (outcome !== 'uncertain') {
     const refund = outcome === 'failed';
+    if (saved.courierCode)
+      await settleParcel(db, c, saved.courierCode, id, !!saved.sending, !refund);
     const amount = refund ? Math.max(0, saved.debit) : Math.max(0, -saved.debit);
     if (saved.debit > 0 || amount || (refund && saved.kit)) {
       const updated = await applyChange(...key, amount ? { kind: 'adjust', amount } : null, {

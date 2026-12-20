@@ -6,6 +6,7 @@ import { ManagementService } from './management.service';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
 import { Database } from '../infrastructure/database';
 import { finishPlatformOrder, platformMessage } from './platform-shop';
+import { courierPrice, newCode } from './courier';
 import { applyChange } from './platform-wallet';
 
 const settings = vi.hoisted(() => ({
@@ -35,6 +36,40 @@ vi.mock('@/infrastructure/errors', async () => import('@/infrastructure'));
 vi.mock('@/infrastructure/schema', async () => import('../infrastructure/schema'));
 vi.mock('@/workspaces/context', async () => import('../workspaces/context'));
 
+const element = {
+  Type: 'item',
+  Price: 1000,
+  Items: [
+    {
+      Amount: 100,
+      Blueprint:
+        "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/PrimalItemResource_Element.PrimalItemResource_Element'",
+    },
+  ],
+};
+it('prices actual units using permitted offers, rounds once, and uses mixed codes', () => {
+  const config = {
+    ShopItems: {
+      element,
+      vip: { ...element, Price: 850, Permissions: 'vip2' },
+      shard: {
+        ...element,
+        Items: [
+          {
+            Amount: 10000,
+            Blueprint: element.Items[0]!.Blueprint.replaceAll('Element', 'ElementShard'),
+          },
+        ],
+      },
+    },
+  };
+  expect(courierPrice(config, [], 'element', 100)).toBe(500);
+  expect(courierPrice(config, ['vip2'], 'element', 3)).toBe(13);
+  expect(courierPrice(config, [], 'shard', 1)).toBe(1);
+  expect(courierPrice(config, [], 'shard', 10000)).toBe(500);
+  expect(() => courierPrice({}, [], 'shard', 1)).toThrow();
+  for (let i = 0; i < 100; i++) expect(newCode()).toMatch(/^(?=.*[A-Z])(?=.*[0-9])[A-Z0-9]{4}$/);
+});
 it('checks platform-only item attributes', () => {
   expect(
     validateShopConfig({
@@ -106,6 +141,7 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             updatedAt: new Date().toISOString(),
             config: {
               ShopItems: {
+                element,
                 food: { Type: 'item', Price: 100, GroupId: 'food' },
                 premium: { Type: 'item', Price: 50, GroupId: 'food', Permissions: 'VIP' },
               },
@@ -126,15 +162,17 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           send(request('buy', { amount: 100, product: 'premium', groups: ['VIP'] })),
         ).rejects.toThrow('权限');
         expect((await read()).balance).toBe(500);
-        await db.put('managed-players', {
-          ...(await read()),
-          vip: [{ group: 'VIP', expiresAt: null }],
-        });
+        const setVip = (vip: typeof stale.vip) =>
+          db.pool.execute(
+            'UPDATE arkshop_players SET VIP=? WHERE workspace_id=? AND scope_id=? AND SteamId=?',
+            [JSON.stringify(vip), a, scope, steamId],
+          );
+        await setVip([{ group: 'VIP', expiresAt: null }]);
         expect(await send(request('login'))).toMatchObject({ groups: ['Default', 'VIP'] });
         await expect(send(request('buy', { amount: 100, product: 'food' }))).rejects.toThrow(
           '更优惠',
         );
-        await db.put('managed-players', { ...(await read()), vip: [] });
+        await setVip([]);
         const buy = request('buy', { amount: 100, product: 'food' });
         const responses = await Promise.all([send(buy), send(buy)]);
         expect(responses[0]).toEqual(responses[1]);
@@ -203,6 +241,53 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
         await send({ ...refund, steamId: target, id: success.id, outcome: 'delivered' });
         await send({ ...refund, steamId: target, id: success.id });
         expect((await read(target)).balance).toBe(70);
+        await db.put('shop-publications', { id: scope, publicationId: initialPublication });
+        const fail = refund;
+        const otherMap = randomUUID();
+        await db.put('instances', {
+          id: otherMap,
+          hostId: host,
+          status: 'running',
+          clusterId: 'dazzle',
+        } as never);
+        const receive = (r: Parameters<typeof platformMessage>[3]) =>
+          platformMessage(db, host, otherMap, r, push);
+        const post = request('courier-send', {
+          product: 'element',
+          quantity: 2,
+          steamId: target,
+          amount: 1,
+        });
+        const posted = await send(post);
+        expect(posted).toMatchObject({ balance: 60, fee: 10 });
+        const code = (posted as { parcel: { code: string } }).parcel.code;
+        const claim = () => request('courier-claim', { product: code.toLowerCase() });
+        expect((await receive(claim())).ok).toBe(false);
+        const confirm = { ...fail, id: post.id, steamId: target, outcome: 'delivered' as const };
+        await send(confirm);
+        await send(confirm);
+        expect(await send(request('courier-list', { steamId: target }))).toMatchObject({
+          parcels: [{ code }],
+        });
+        expect(await receive(request('courier-list'))).toMatchObject({ parcels: [] });
+        const first = claim();
+        expect(await receive(first)).toMatchObject({
+          parcel: { quantity: 2, product: 'element' },
+          fee: 0,
+        });
+        expect((await send(claim())).ok).toBe(false);
+        await receive({ ...fail, id: first.id });
+        const second = claim();
+        expect((await receive(second)).ok).toBe(true);
+        await receive({ ...fail, id: second.id, outcome: 'delivered' });
+        expect((await receive(claim())).ok).toBe(false);
+        expect((await read(target)).balance).toBe(60);
+        const cancel = request('courier-send', { product: 'element', steamId: target });
+        await send(cancel);
+        await send({ ...fail, id: cancel.id, steamId: target });
+        expect((await read(target)).balance).toBe(60);
+        await send(request('adjust', { steamId: target, amount: 10 }));
+        await db.remove('instances', otherMap);
         await db.remove('instances', map);
         await db.put('shop-publications', { id: scope });
         await db.remove('shop-history', initialPublication);

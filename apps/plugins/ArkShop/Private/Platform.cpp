@@ -1,4 +1,5 @@
 #include "ArkShop.h"
+#include "Courier.h"
 #include <Tools.h>
 #include <ArkShopUIHelper.h>
 #include <Kits.h>
@@ -123,23 +124,27 @@ void Handle(Shop::Order& order){
   if(kind=="login")row.ready=true;
   if(kind=="login"||kind=="kit"||kind=="buy-kit")Kits::InitKitData(steam);
   if(!order.purchase){
+    if(kind=="courier-list")Courier::Show(pc,result.at("parcels"));
     if(kind=="transfer")Whisper(pc,"转账成功。");
     if(kind=="reward"||kind=="adjust"||kind=="transfer")Whisper(pc,"当前余额 "+std::to_string(row.points)+" 金币");
     order.Finish(std::nullopt);
     return;
   }
   bool success=false;
-  if(!delivery.empty()&&!ArkApi::IApiUtils::IsPlayerDead(pc)&&pc->GetPlayerCharacter()&&
+  const bool courier = kind=="courier-send" || kind=="courier-claim";
+  if((courier || !delivery.empty())&&!ArkApi::IApiUtils::IsPlayerDead(pc)&&pc->GetPlayerCharacter()&&
       pc->GetPlayerInventoryComponent() && IsStoreEnabled(pc)&&!ShouldPreventStoreUse(pc)){
     order.attempted=true;
     delivering=steam;
-    success=delivery.mapped()(pc);
+    success=courier ? Courier::Execute(pc,order.request,result) : delivery.mapped()(pc);
     delivering=0;
   }
   order.Finish(success?Shop::Outcome{"delivered","已完成交付"}:Shop::Outcome{"failed","未发货，解除预扣"});
   if(!success){
       if(kind=="kit"){row.ready=false;row.retry=Clock::now()+5s;}
-      Whisper(pc,"未发货，已提交撤销请求。");
+      if(kind=="courier-claim")Whisper(pc,"未领取，请检查背包空间和人物状态，稍后用原码重试。");
+      else if(kind=="courier-send")Whisper(pc,"未寄出，已申请退回运费。");
+      else Whisper(pc,"未发货，已提交撤销请求。");
   }
 }
 void Tick(){
@@ -196,7 +201,8 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
       request["publicationId"]=config.at("ArkControlPublication");
     if(!product.empty())request["product"]=product;
     if(target)request["target"]=std::to_string(target);
-    if(!orders->Submit(id,steam,!!deliver,Clock::now()+30s,std::move(request))){
+    const bool receipt=!!deliver || kind=="courier-send" || kind=="courier-claim";
+    if(!orders->Submit(id,steam,receipt,Clock::now()+30s,std::move(request))){
       if(kind!="login")Whisper(pc,"上一笔订单正在处理，请稍后再试。");
       return false;
     }
@@ -214,11 +220,13 @@ void Start(){
   orders=new Shop::Orders(root/L"Saved/ArkShopPlatform");
   ArkApi::GetCommands().AddOnTimerCallback(timer,&Tick);
   ArkApi::GetCommands().AddRconCommand(balanceCommand,&Balance);
+  Courier::Commands(true);
   Potions(true);
 }
 void Stop(){
   ArkApi::GetCommands().RemoveOnTimerCallback(timer);
   ArkApi::GetCommands().RemoveRconCommand(balanceCommand);
+  Courier::Commands(false);
   Potions(false);
   delete std::exchange(orders,nullptr);
   callbacks.clear();
