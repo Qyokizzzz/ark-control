@@ -1,7 +1,10 @@
 #pragma once
 #include <functional>
+#include <vector>
+#include <string>
 namespace ArkShop::Platform {
 using Delivery=std::function<bool(AShooterPlayerController*)>;
+std::vector<std::string> Groups(uint64 steam);
 void Start();
 void Stop();
 void Logout(uint64 steam);

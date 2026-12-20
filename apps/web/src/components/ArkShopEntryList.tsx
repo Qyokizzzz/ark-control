@@ -36,6 +36,7 @@ function EntryRow({
         <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
           <Typography fontWeight={650}>{entryName(entry)}</Typography>
           <Typography variant="body2" color="text.secondary">
+            {value.ItemNumber ? '#' + String(value.ItemNumber) + ' · ' : ''}
             {id} · {t('价格')} {String(value.Price ?? '—')} · {String(value.Type ?? category)}
           </Typography>
         </Box>
@@ -133,6 +134,10 @@ function ArkShopEntryList({
         ? rows.filter(
             (entry) =>
               entry[0].toLowerCase().includes(query) ||
+              String(entry[1].ItemNumber ?? '') === query ||
+              String(entry[1].GroupId ?? '')
+                .toLowerCase()
+                .includes(query) ||
               entryName(entry).toLowerCase().includes(query),
           )
         : rows,

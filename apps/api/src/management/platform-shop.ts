@@ -15,6 +15,13 @@ import { account, applyChange, invalid } from './platform-wallet';
 
 const object = (v?: Json): Record<string, Json> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+function allowed(item: Record<string, Json>, groups: string[]) {
+  return (
+    !item.Permissions ||
+    (typeof item.Permissions === 'string' &&
+      item.Permissions.split(',').some((group) => groups.includes(group.trim())))
+  );
+}
 function quote(config: Record<string, Json>, req: Request, groups: string[]) {
   const { product, kind, quantity } = req;
   if (!product || ['__proto__', 'prototype', 'constructor'].includes(product))
@@ -23,12 +30,21 @@ function quote(config: Record<string, Json>, req: Request, groups: string[]) {
   const catalog = object(config[section]);
   if (!Object.hasOwn(catalog, product)) return invalid('请发布当前地图的商店配置。');
   const item = object(catalog[product]);
+  if (!allowed(item, groups)) return invalid('缺少商品所需权限。');
+  // A VIP change after login must never cause a higher charge.
   if (
-    typeof item.Permissions === 'string' &&
-    item.Permissions &&
-    !item.Permissions.split(',').some((group) => groups.includes(group.trim()))
+    kind === 'buy' &&
+    item.GroupId &&
+    Object.values(catalog).some((value) => {
+      const other = object(value);
+      return (
+        other.GroupId === item.GroupId &&
+        Number(other.Price) < Number(item.Price) &&
+        allowed(other, groups)
+      );
+    })
   )
-    return invalid('缺少商品所需权限。');
+    return invalid('当前有更优惠的价格，请刷新商店后重试。');
   if (
     (kind === 'kit' || (kind === 'buy' && (item.Type !== 'item' || item.ImprintPotion === true))) &&
     quantity !== 1
@@ -116,7 +132,13 @@ export async function platformMessage(
         c,
       );
       const row = await account(...key);
-      return { ok: true, balance: row.points, version: row.version, kits: row.kits };
+      return {
+        ok: true,
+        balance: row.points,
+        version: row.version,
+        kits: row.kits,
+        groups: activeVipGroups(player ?? { vip: [] }),
+      };
     }
     if (!player) return invalid('正在同步玩家，请稍后重试。');
     const groups = activeVipGroups(player);
@@ -187,7 +209,7 @@ export async function platformMessage(
     }
     if (kind === 'suicide') await push(scope, steamId, result.balance, result.version, c);
     const { kits, ...detail } = result;
-    const reply = { ok: true, ...detail, kits };
+    const reply = { ok: true, ...detail, kits, groups };
     const entry: LedgerEntry = {
       id,
       scopeId: scope,

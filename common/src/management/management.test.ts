@@ -33,6 +33,15 @@ describe('player scopes and shop drafts', () => {
     expect(safe.General).toEqual({ WelcomeMessage: 'hello' });
     expect(host.Mysql.MysqlPass).toBe('private');
   });
+  it('allows shared shop numbers only inside one group', () => {
+    const item = { Price: 10, GroupId: 'food', ItemNumber: 7 };
+    const check = (other: typeof item) =>
+      validateShopConfig({ ShopItems: { food: item, vip: other } });
+    expect(check({ ...item, Price: 5 })).toEqual([]);
+    expect(check({ ...item, GroupId: 'stone' })).toHaveLength(1);
+    expect(check({ ...item, ItemNumber: 8 })).toHaveLength(1);
+    expect(validateShopConfig({ ShopItems: { food: item, '7': { Price: 1 } } })).toHaveLength(1);
+  });
   it('rejects invalid price, ID, category and level ranges while preserving unknown item fields', () => {
     expect(
       validateShopConfig({ ShopItems: { stone: { Price: 10, CustomPluginField: true } } }),

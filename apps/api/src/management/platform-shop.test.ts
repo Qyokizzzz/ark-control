@@ -106,8 +106,8 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             updatedAt: new Date().toISOString(),
             config: {
               ShopItems: {
-                food: { Type: 'item', Price: 100 },
-                premium: { Type: 'item', Price: 100, Permissions: 'VIP' },
+                food: { Type: 'item', Price: 100, GroupId: 'food' },
+                premium: { Type: 'item', Price: 50, GroupId: 'food', Permissions: 'VIP' },
               },
               Kits: { starter: { DefaultAmount: 1 } },
             },
@@ -126,6 +126,15 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           send(request('buy', { amount: 100, product: 'premium', groups: ['VIP'] })),
         ).rejects.toThrow('权限');
         expect((await read()).balance).toBe(500);
+        await db.put('managed-players', {
+          ...(await read()),
+          vip: [{ group: 'VIP', expiresAt: null }],
+        });
+        expect(await send(request('login'))).toMatchObject({ groups: ['Default', 'VIP'] });
+        await expect(send(request('buy', { amount: 100, product: 'food' }))).rejects.toThrow(
+          '更优惠',
+        );
+        await db.put('managed-players', { ...(await read()), vip: [] });
         const buy = request('buy', { amount: 100, product: 'food' });
         const responses = await Promise.all([send(buy), send(buy)]);
         expect(responses[0]).toEqual(responses[1]);

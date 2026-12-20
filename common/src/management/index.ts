@@ -109,11 +109,43 @@ export function validateShopConfig(config: Record<string, Json>): string[] {
       errors.push(`${category} 必须是对象。`);
       continue;
     }
+    const numbers = new Map<number, string>();
+    const groupNumbers = new Map<string, number>();
     for (const [id, value] of Object.entries(entries)) {
       if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) errors.push(`商品 ID 格式无效：${id}`);
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         errors.push(`${id} 必须是商品对象。`);
         continue;
+      }
+      if (category === 'ShopItems') {
+        const { GroupId: group = id, ItemNumber: number, Permissions: permissions } = value;
+        if (permissions !== undefined && typeof permissions !== 'string')
+          errors.push(id + ' 的 Permissions 必须为字符串。');
+        if (
+          typeof group !== 'string' ||
+          (value.GroupId !== undefined && !/^[a-zA-Z0-9_-]{1,80}$/.test(group))
+        )
+          errors.push(id + ' 的 GroupId 格式无效。');
+        else if (number !== undefined) {
+          if (
+            typeof number !== 'number' ||
+            !Number.isInteger(number) ||
+            number < 1 ||
+            number > 2147483647
+          )
+            errors.push(id + ' 的 ItemNumber 必须为正整数且不超过 2147483647。');
+          else {
+            if (
+              Object.hasOwn(entries, String(number)) ||
+              (numbers.has(number) && numbers.get(number) !== group)
+            )
+              errors.push(id + ' 的商品编号与其他组或数字 Key 冲突。');
+            if (groupNumbers.has(group) && groupNumbers.get(group) !== number)
+              errors.push(id + ' 同组商品编号必须一致。');
+            numbers.set(number, group);
+            groupNumbers.set(group, number);
+          }
+        }
       }
       if (
         value.ImprintPotion !== undefined &&

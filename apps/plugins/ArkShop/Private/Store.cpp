@@ -1,4 +1,6 @@
 #include <Store.h>
+#include "Catalog.h"
+#include <cwctype>
 
 #include <Points.h>
 
@@ -425,7 +427,9 @@ namespace ArkShop::Store
 	}
 
     bool Buy(AShooterPlayerController* pc, const FString& id, int amount) {
-        return BuyNow(pc,id,amount,nullptr);
+        const auto steam = ArkApi::IApiUtils::GetSteamIdFromController(pc);
+        const auto key = Catalog::Resolve(config["ShopItems"], Platform::Groups(steam), id.ToString());
+        return BuyNow(pc,FString(key),amount,nullptr);
     }
 
 	void ChatBuy(AShooterPlayerController* player_controller, FString* message, EChatSendMode::Type /*unused*/)
@@ -509,32 +513,25 @@ namespace ArkShop::Store
 			return;
 		}
 
-		const auto& items_list = config["ShopItems"];
+		const auto items_list = Catalog::Visible(config["ShopItems"], Platform::Groups(ArkApi::IApiUtils::GetSteamIdFromController(player_controller)));
 
 		const int items_per_page = config["General"].value("ItemsPerPage", 20);
 		const float display_time = config["General"].value("ShopDisplayTime", 15.0f);
 		const float text_size = config["General"].value("ShopTextSize", 1.3f);
 
-		const unsigned start_index = page * items_per_page;
+		if (items_per_page <= 0) return;
+		const size_t start_index = static_cast<size_t>(page) * items_per_page;
 		if (start_index >= items_list.size())
 		{
 			return;
 		}
 
-		auto start = items_list.begin();
-		advance(start, start_index);
-
 		FString store_str = "";
 
-		for (auto iter = start; iter != items_list.end(); ++iter)
+		for (size_t index = start_index; index < items_list.size() && index < start_index + items_per_page; ++index)
 		{
-			const size_t i = distance(items_list.begin(), iter);
-			if (i == start_index + items_per_page)
-			{
-				break;
-			}
-
-			auto item = iter.value();
+			const auto& [number, iter] = items_list[index];
+			const auto& item = iter.value();
 
 			const int price = item["Price"];
 			const std::string type = item["Type"];
@@ -544,12 +541,12 @@ namespace ArkShop::Store
 			{
 				const int level = item["Level"];
 
-				store_str += FString::Format(*GetText("StoreListDino"), i + 1, description, level,
+				store_str += FString::Format(*GetText("StoreListDino"), number, description, level,
 					ArkApi::Tools::Utf8Decode(iter.key()), price);
 			}
 			else
 			{
-				store_str += FString::Format(*GetText("StoreListItem"), i + 1, description,
+				store_str += FString::Format(*GetText("StoreListItem"), number, description,
 					ArkApi::Tools::Utf8Decode(iter.key()),
 					price);
 			}
@@ -575,8 +572,8 @@ namespace ArkShop::Store
 
 	bool findCaseInsensitive(std::wstring data, std::wstring toSearch, size_t pos = 0)
 	{
-		std::transform(data.begin(), data.end(), data.begin(), ::tolower);
-		std::transform(toSearch.begin(), toSearch.end(), toSearch.begin(), ::tolower);
+		std::transform(data.begin(), data.end(), data.begin(), [](wchar_t ch) { return std::towlower(ch); });
+		std::transform(toSearch.begin(), toSearch.end(), toSearch.begin(), [](wchar_t ch) { return std::towlower(ch); });
 
 		if (data.find(toSearch, pos) != std::wstring::npos)
 			return true;
@@ -600,22 +597,19 @@ namespace ArkShop::Store
 			return;
 		}
 
-		const auto& items_list = config["ShopItems"];
+		const auto items_list = Catalog::Visible(config["ShopItems"], Platform::Groups(ArkApi::IApiUtils::GetSteamIdFromController(player_controller)));
 
-		const int items_per_page = config["General"].value("ItemsPerPage", 20);
-		const float display_time = config["General"].value("ShopDisplayTime", 15.0f);
+		const int items_per_page = config["General"].value("ShopFindLimit", config["General"].value("ItemsPerPage", 20));
+		const float display_time = config["General"].value("ShopFindDisplayTime", config["General"].value("ShopDisplayTime", 15.0f));
 		const float text_size = config["General"].value("ShopTextSize", 1.3f);
 
 		FString store_str = "";
 
 		int count = 0;
-		for (auto iter = items_list.begin(); iter != items_list.end(); ++iter)
+		for (const auto& [number, iter] : items_list)
 		{
-			bool found = false;
-
-			const size_t i = distance(items_list.begin(), iter);
-
-			auto item = iter.value();
+			bool found = std::to_wstring(number) == searchTerm;
+			const auto& item = iter.value();
 			std::wstring key = ArkApi::Tools::Utf8Decode(iter.key());
 			if (findCaseInsensitive(key, searchTerm))
 				found = true;
@@ -638,12 +632,12 @@ namespace ArkShop::Store
 				{
 					const int level = item["Level"];
 
-					store_str += FString::Format(*GetText("StoreListDino"), i + 1, description, level,
+					store_str += FString::Format(*GetText("StoreListDino"), number, description, level,
 						ArkApi::Tools::Utf8Decode(iter.key()), price);
 				}
 				else
 				{
-					store_str += FString::Format(*GetText("StoreListItem"), i + 1, description,
+					store_str += FString::Format(*GetText("StoreListItem"), number, description,
 						ArkApi::Tools::Utf8Decode(iter.key()),
 						price);
 				}

@@ -21,6 +21,7 @@ constexpr auto balanceCommand="ArkShop.PlatformBalance";
 constexpr auto timer="ArkShop.Platform";
 struct Player {
   bool ready{};
+  std::vector<std::string> groups{"Default"};
   bool spawn{};
   int points{};
   uint64 version{},kitVersion{};
@@ -106,12 +107,14 @@ void Handle(Shop::Order& order){
   auto& result=order.reply;
   const auto kind=order.request.at("kind").get<std::string>();
   if(!result.is_object()||!result.value("ok",false)){
+    if(kind=="buy"){row.ready=false;row.retry=Clock::now();}
     if(kind=="login")row.retry=Clock::now()+8s;
     else Whisper(pc,result.is_object()?result.value("message","结算失败"):"响应超时，请查看流水。");
     order.Finish(Shop::Outcome{"failed","未收到购买授权，未发货。"});
     return;
   }
   const auto version=result.at("version").get<uint64>();
+  if(version>=row.kitVersion && result.contains("groups"))row.groups=result.at("groups").get<std::vector<std::string>>();
   Apply(steam,result.at("balance").get<int>(),version);
   if(version>=row.kitVersion && result.contains("kits")){
     row.kitVersion=version;
@@ -170,6 +173,9 @@ void Tick(){
 }
 }
 
+std::vector<std::string> Groups(uint64 steam){
+  return online.contains(steam)?online.at(steam).groups:std::vector<std::string>{"Default"};
+}
 bool Delivering(uint64 steam){return steam && delivering==steam;}
 void Logout(uint64 steam){online.erase(steam);}
 void Spawn(uint64 steam){online[steam].spawn=true;}
