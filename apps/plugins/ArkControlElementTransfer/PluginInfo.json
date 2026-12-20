@@ -1,7 +1,7 @@
 {
   "FullName": "Ark Control Element Transfer",
   "Description": "Allow Element and Element Shards in survivor transfers.",
-  "Version": 1,
+  "Version": 2,
   "MinApiVersion": 3.55,
   "Dependencies": []
 }
