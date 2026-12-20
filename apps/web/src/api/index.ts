@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { AxiosError, AxiosProgressEvent, InternalAxiosRequestConfig } from 'axios';
-import type { Admin, ApiEnvelope } from '@ark-control/common';
+import type { Admin, ApiEnvelope, PublicShop } from '@ark-control/common';
 import { useAuthStore } from '@/store/auth';
 import { useWorkspaceSelection } from '@/store/workspace-selection';
 import { apiBase } from '@/deployment';
@@ -30,6 +30,7 @@ type ScopedRequest = InternalAxiosRequestConfig & {
   _retried?: boolean;
   _workspaceRevision?: number;
 };
+const publicShopPath = '/shop-public/';
 const globalPath = /^\/(?:auth|workspaces|platform)(?:\/|$)/;
 function sameWorkspace(request?: ScopedRequest) {
   return (
@@ -39,6 +40,7 @@ function sameWorkspace(request?: ScopedRequest) {
 }
 http.interceptors.request.use(
   (request: ScopedRequest) => {
+    if (request.url?.startsWith(publicShopPath)) return request;
     const token = useAuthStore.getState().accessToken;
     if (token) request.headers.Authorization = `Bearer ${token}`;
     if (!globalPath.test(request.url ?? '')) {
@@ -66,6 +68,7 @@ http.interceptors.response.use(
       error.response?.status === 401 &&
       request &&
       !request._retried &&
+      !request.url?.startsWith(publicShopPath) &&
       !request.url?.startsWith('/auth/')
     ) {
       request._retried = true;
@@ -107,6 +110,15 @@ export async function request<T>(
   data?: unknown,
 ): Promise<T> {
   return (await http.request<ApiEnvelope<T>>({ url: path, method, data })).data.data;
+}
+export async function getPublicShop(url: string, signal: AbortSignal) {
+  const response = await http.get<ApiEnvelope<PublicShop>>(url, {
+    signal,
+    adapter: 'fetch',
+    withCredentials: false,
+    fetchOptions: { referrerPolicy: 'no-referrer' },
+  });
+  return response.data.data;
 }
 export async function downloadBackup(id: string) {
   const response = await http.get<Blob>(`/backups/${id}/download`, {

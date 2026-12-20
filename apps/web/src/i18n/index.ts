@@ -2,6 +2,34 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const en: Record<string, string> = {
+  方舟商店: 'ARK Shop',
+  显示全部报价: 'All offers',
+  商品种类: 'Category',
+  全部种类: 'All categories',
+  搜索商品: 'Search products',
+  '名称、编号或 Key': 'Name, number or key',
+  'VIP 等级': 'VIP level',
+  普通玩家: 'Standard',
+  商品: 'Product',
+  '合计 · 金币': 'Total · coins',
+  '数量 / 份': 'Quantity',
+  游戏指令: 'Game command',
+  金币: 'Coins',
+  购买数量: 'Quantity',
+  减少数量: 'Decrease quantity',
+  增加数量: 'Increase quantity',
+  复制指令: 'Copy command',
+  已复制: 'Copied',
+  请手动复制: 'Copy manually',
+  '共 {{total}} 项': '{{total}} items',
+  没有符合条件的商品: 'No matching products',
+  '商店暂时不可用。': 'The shop is unavailable.',
+  '已按玩家权限显示每组最低价。复制指令后，粘贴到游戏聊天框发送。':
+    'Showing your lowest eligible prices. Copy a command and send it in game chat.',
+  '正在预览该等级的最低价。复制指令后，粘贴到游戏聊天框发送。':
+    'Previewing the lowest prices for this tier. Copy a command and send it in game chat.',
+  '按份购买，实际价格以游戏内结算为准。复制指令后，粘贴到游戏聊天框发送。':
+    'Prices are per bundle and confirmed in game. Copy a command and send it in game chat.',
   性能监控: 'Performance',
   游戏模式: 'Game mode',
   游戏状态: 'Game state',
