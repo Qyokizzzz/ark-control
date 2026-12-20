@@ -749,7 +749,7 @@ export class DinoGrantsService {
           outcome === 'no-items-delivered'
         )
           return { accepted: false };
-        if (job.mode === 'soul' && outcome === 'delivered' && mode !== 'soul')
+        if (job.mode === 'soul' && outcome === 'delivered' && mode !== 'soul' && mode !== 'spawn')
           return { accepted: false };
         await this.db.put(
           'dino-grants',

@@ -1,5 +1,6 @@
 #include "GrantIO.h"
 #include "DinoGender.h"
+#include "DinoDelivery.h"
 #include <chrono>
 
 namespace fs = std::filesystem;
@@ -21,6 +22,21 @@ struct TestDino {
 };
 
 int main() {
+  static_assert(VerifyTrap(true, true, 1, 2) == TrapOutcome::Delivered);
+  static_assert(VerifyTrap(false, true, 1, 1) == TrapOutcome::KeepNearby);
+  static_assert(VerifyTrap(true, true, 1, 1) == TrapOutcome::Uncertain);
+  static_assert(VerifyTrap(false, true, 1, 2) == TrapOutcome::Uncertain);
+  static_assert(VerifyTrap(false, false, 1, 1) == TrapOutcome::Uncertain);
+  int preparations = 0, inserts = 0, traps = 0;
+  auto prepare = [&] { ++preparations; return true; };
+  auto insert = [&] { ++inserts; return "uncertain"; };
+  auto trap = [&] { ++traps; return "soul"; };
+  Check(std::string(DeliverCreature(true, prepare, insert, trap)) == "soul");
+  Check(preparations == 0 && inserts == 0 && traps == 1);
+  Check(std::string(DeliverCreature(false, [] { return false; }, insert, trap)) == "soul");
+  Check(inserts == 0 && traps == 2);
+  Check(std::string(DeliverCreature(false, prepare, insert, trap)) == "uncertain");
+  Check(preparations == 1 && inserts == 1 && traps == 2);
   TestDino dino{{true}, {true}};
   Check(ApplyDinoGender(dino, {{"female", false}}) && !dino.female());
   Check(ApplyDinoGender(dino, {{"female", true}}) && dino.female());

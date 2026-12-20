@@ -64,8 +64,6 @@ const soulDelivery = new Set([
   'chalkgolem_character_bp',
   'megamek_character_bp',
   STRYDER_SPECIES_ID,
-]);
-const landDelivery = new Set([
   'titanosaur_character_bp',
   'icegolem_character_bp',
   'liopleurodon_character_bp',
@@ -84,7 +82,7 @@ export const dinoGrantSpecies = aseDinoCatalog.map(
       mapCapExempt,
       fixedLevel,
       speciesMax,
-      mode: soulDelivery.has(id) ? 'soul' : landDelivery.has(id) ? 'spawn' : 'pod',
+      mode: soulDelivery.has(id) ? 'soul' : 'pod',
       levelOffset: /^[RX]-/.test(name) ? 50 : 0,
       reservedLevels: speciesMax ? 0 : 88,
       stats: fixedLevel

@@ -107,7 +107,16 @@ describe('Player grants', () => {
         mode: 'soul',
         stats: [],
       });
-    expect(getDinoGrantSpecies('titanosaur_character_bp')?.mapCapExempt).toBe(false);
+    for (const id of [
+      'titanosaur_character_bp',
+      'icegolem_character_bp',
+      'liopleurodon_character_bp',
+    ]) {
+      expect(getDinoGrantSpecies(id)).toMatchObject({ mode: 'soul', mapCapExempt: false });
+      expect(needsUpdatedSoulGrant(id)).toBe(true);
+    }
+    expect(getDinoGrantSpecies('titanosaur_character_bp')?.fixedLevel).toBe(5);
+    expect(dinoGrantSpecies.every(({ mode }) => ['soul', 'pod'].includes(mode))).toBe(true);
     expect(getDinoGrantSpecies('mek_character_bp')).toMatchObject({
       fixedLevel: 0,
       speciesMax: 471,

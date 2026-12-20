@@ -139,9 +139,7 @@ export default function DinoGrantDialog({
       (inspection.value.outcome === 'plugin-unavailable'
         ? '请在目标地图安装新版恐龙与物资发放插件并重启地图。'
         : '暂时无法读取目标地图的等级配置。'));
-  const canSubmit = Boolean(
-    species && profile && !capTooLow && !soulMissing && !invalid && remaining >= 0,
-  );
+  const canSubmit = Boolean(species && profile && !capTooLow && !invalid && remaining >= 0);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -383,7 +381,9 @@ export default function DinoGrantDialog({
               </Alert>
             )}
             {soulMissing && (
-              <Alert severity="warning">{dinoGrantOutcomeLabels['soul-mod-unavailable']}</Alert>
+              <Alert severity="warning">
+                目标地图未启用 Dino Storage v2，该生物将在玩家附近生成。
+              </Alert>
             )}
             {profile && (
               <>
@@ -442,17 +442,12 @@ export default function DinoGrantDialog({
                     玩家上线后发放，届时会再次核对实际所在地图的等级规则。
                   </Typography>
                 )}
-                {profile.mode === 'spawn' ? (
-                  <Alert severity="info">
-                    此物种无法装入低温舱。它会在目标玩家附近生成，请先让玩家留出安全空间。
-                  </Alert>
-                ) : (
-                  <Typography variant="body2" color="text.secondary">
-                    {profile.mode === 'soul'
-                      ? '装有该生物的 Dino Storage v2 灵魂球会发到玩家背包。'
-                      : '低温舱会发到玩家背包。'}
-                  </Typography>
-                )}
+                <Typography variant="body2" color="text.secondary">
+                  {profile.mode === 'soul'
+                    ? '优先使用 Soul Traps (DS) 灵魂球发到玩家背包。'
+                    : '优先发放低温舱，无法装舱时改用 Soul Traps (DS) 灵魂球。'}
+                  背包已满或无法封装时，生物将在玩家附近生成，请预留安全空间。
+                </Typography>
               </>
             )}
             {error && <Alert severity="error">{error}</Alert>}

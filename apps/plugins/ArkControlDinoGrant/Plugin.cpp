@@ -2,6 +2,7 @@
 #include <json.hpp>
 #include "GrantIO.h"
 #include "DinoGender.h"
+#include "DinoDelivery.h"
 
 #include <algorithm>
 #include <array>
@@ -333,15 +334,13 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
   if (!prototype) return {{"outcome", "species-unavailable"}};
 
   auto profile = Profile(request, mode, *prototype, IsExtinctionTitan(blueprint));
-  const auto expectedMode = request.value("expectedMode", std::string("pod"));
+  auto expectedMode = request.value("expectedMode", std::string("pod"));
+  // Try DS first even for legacy ground-delivery requests.
+  if (profile.mode == "spawn") profile.mode = "soul";
+  if (expectedMode == "spawn") expectedMode = "soul";
   if (profile.mapCapExempt && (inspection || expectedMode == "soul")) profile.mode = "soul";
   if (!inspection && expectedMode != profile.mode) return {{"outcome", "species-unavailable"}};
   const bool soul = profile.mode == "soul";
-  UClass* soulClass = nullptr;
-  if (soul) {
-    soulClass = LoadClass(soulTrapBlueprint, UPrimalItem::GetPrivateStaticClass());
-    if (!soulClass) return {{"outcome", "soul-mod-unavailable"}};
-  }
   if (profile.cap && (profile.fixed ? profile.fixed > profile.cap : profile.cap <= profile.reserved))
     return {{"outcome", "level-limit"}};
   if (inspection) {
@@ -379,19 +378,10 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
   if (used > profile.budget) return {{"outcome", "level-limit"}};
   const int level = profile.fixed ? profile.fixed : used + 1;
   if (request.value("expectedLevel", level) != level) return {{"outcome", "level-limit"}};
-  const bool toInventory = profile.mode != "spawn";
-  auto* inventory = toInventory ? player->GetPlayerInventoryComponent() : nullptr;
-  if (toInventory && !inventory) return {{"outcome", "not-ready"}};
-  if (inventory && inventory->AbsoluteMaxInventoryItemsField() > 0 &&
-      inventory->InventoryItemsField().Num() >= inventory->AbsoluteMaxInventoryItemsField())
-    return {{"outcome", "inventory-full"}};
-
-  UShooterCheatManager* cheatManager = nullptr;
-  if (soul) {
-    cheatManager = connection.CheatManagerField();
-    if (!cheatManager) cheatManager = mode.GlobalCommandsCheatManagerField();
-    if (!cheatManager) return {{"outcome", "soul-failed"}};
-  }
+  auto* inventory = player->GetPlayerInventoryComponent();
+  if (!inventory) return {{"outcome", "not-ready"}};
+  const bool full = inventory->AbsoluteMaxInventoryItemsField() > 0 &&
+      inventory->InventoryItemsField().Num() >= inventory->AbsoluteMaxInventoryItemsField();
 
   auto& api = ArkApi::GetApiUtils();
   const bool reaperPod = profile.mode == "pod" && IsTamedReaper(blueprint);
@@ -437,16 +427,26 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
                       "chest attachment index", stryderBodyRigs[bodyRig], bodyRig)))
     return {{"outcome", "rigs-rejected"}};
 
-  if (!toInventory) {
+  // SpawnDino created this exact tame at the player. Keep it instead of spawning another.
+  const auto keepNearby = [&]() -> json {
+    if (!dino || dino->IsPendingKillPending() || dino->IsDead() ||
+        api.FindPlayerFromSteamId(steamId) != player ||
+        dino->TargetingTeamField() != player->TargetingTeamField())
+      return {{"outcome", "uncertain"}, {"mode", "spawn"}};
     attempted = true;
     dino.release();
     return {{"outcome", "delivered"}, {"mode", "spawn"}};
-  }
-
-  if (soul) {
+  };
+  if (full) return keepNearby();
+  const auto trap = [&]() -> json {
+    auto* soulClass = LoadClass(soulTrapBlueprint, UPrimalItem::GetPrivateStaticClass());
+    if (!soulClass) return keepNearby();
+    auto* cheatManager = connection.CheatManagerField();
+    if (!cheatManager) cheatManager = mode.GlobalCommandsCheatManagerField();
+    if (!cheatManager) return keepNearby();
     const auto id1 = dino->DinoID1Field();
     const auto id2 = dino->DinoID2Field();
-    if (!id1 && !id2) return {{"outcome", "soul-failed"}};
+    if (!id1 && !id2) return keepNearby();
     const auto before = ItemCount(*inventory, soulClass);
     const auto text = "TrapDino_DS " + std::to_string(id1) + ',' + std::to_string(id2) +
         ',' + std::to_string(steamId);
@@ -457,35 +457,44 @@ json Dino(const json& request, bool inspection, AShooterPlayerController* player
     const bool trapped = dino->IsPendingKillPending();
     if (trapped) dino.release();
     auto* recipient = api.FindPlayerFromSteamId(steamId);
-    const bool delivered = trapped && recipient == player &&
-        recipient->GetPlayerInventoryComponent() == inventory &&
-        ItemCount(*inventory, soulClass) > before;
-    return {{"outcome", delivered ? "delivered" : "uncertain"}, {"mode", "soul"}};
-  }
+    const bool sameInventory = recipient == player &&
+        recipient->GetPlayerInventoryComponent() == inventory;
+    const auto result = VerifyTrap(trapped, sameInventory, before,
+        sameInventory ? ItemCount(*inventory, soulClass) : 0);
+    if (result == TrapOutcome::KeepNearby) return keepNearby();
+    return {{"outcome", result == TrapOutcome::Delivered ? "delivered" : "uncertain"}, {"mode", "soul"}};
+  };
 
-  // The confirmed vanilla tame classes can be serialized directly for an admin grant.
-  const bool directReaperPod = reaperPod && dino->ClassField() == type && !dino->bIsBaby()();
-  if (!directReaperPod && !dino->CanCryo(player)) return PodFailure(blueprint, "creature declined");
-  auto* cryopodClass = LoadClass(cryopodBlueprint, UPrimalItem::GetPrivateStaticClass());
-  if (!cryopodClass) return PodFailure(blueprint, "item class unavailable");
   FCustomItemData data{};
-  if (!MakePodData(data, *dino, *status, world.TimeSecondsField()))
-    return PodFailure(blueprint, "creature serialization failed");
-  auto* item = UPrimalItem::AddNewItem(cryopodClass, nullptr, false, true, 0, true, 1, false, 0,
-                                     false, nullptr, 0, false, false);
-  if (!item) return PodFailure(blueprint, "item creation failed");
-
-  attempted = true;
-  if (!InsertPod(*inventory, *item, data))
-    return PodFailure(blueprint, "inventory verification failed", "uncertain");
-  if (reaperPod) {
-    try {
-      api.SendChatMessage(player, L"[方舟控制台]", L"死神之王的低温舱已发送到你的背包。");
-    } catch (...) {
-      std::fprintf(stderr, "[ArkControlDinoGrant] Could not display the delivery confirmation.\n");
+  UPrimalItem* item = nullptr;
+  const auto prepare = [&]() {
+    const auto fallback = [&](const char* stage) {
+      std::fprintf(stderr, "[ArkControlDinoGrant] Cryopod %s, trying DS: %s\n", stage, blueprint.c_str());
+      return false;
+    };
+    if (!dino->CanCryo(player)) return fallback("creature declined");
+    auto* cryopodClass = LoadClass(cryopodBlueprint, UPrimalItem::GetPrivateStaticClass());
+    if (!cryopodClass) return fallback("item class unavailable");
+    if (!MakePodData(data, *dino, *status, world.TimeSecondsField()))
+      return fallback("creature serialization failed");
+    item = UPrimalItem::AddNewItem(cryopodClass, nullptr, false, true, 0, true, 1, false, 0,
+                                  false, nullptr, 0, false, false);
+    return item != nullptr || fallback("item creation failed");
+  };
+  const auto insert = [&]() -> json {
+    attempted = true;
+    if (!InsertPod(*inventory, *item, data))
+      return PodFailure(blueprint, "inventory verification failed", "uncertain");
+    if (reaperPod) {
+      try {
+        api.SendChatMessage(player, L"[方舟控制台]", L"死神之王的低温舱已发送到你的背包。");
+      } catch (...) {
+        std::fprintf(stderr, "[ArkControlDinoGrant] Could not display the delivery confirmation.\n");
+      }
     }
-  }
-  return {{"outcome", "delivered"}, {"mode", "pod"}};
+    return {{"outcome", "delivered"}, {"mode", "pod"}};
+  };
+  return DeliverCreature(soul, prepare, insert, trap);
 }
 
 struct Material {
