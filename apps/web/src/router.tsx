@@ -7,6 +7,7 @@ import {
   PlayerGuardPage,
   ShopPage,
   PublicShopPage,
+  StructuresKavPage,
   ConnectionsPage,
   ClusterSettingsPage,
   BotsPage,
@@ -30,7 +31,8 @@ import {
 } from '@/pages';
 
 const routes: RouteObject[] = [
-  { path: '/shop-public/:groupId', element: <PublicShopPage /> },
+  { path: '/guides/structures-kav', element: <StructuresKavPage />, handle: { guest: true } },
+  { path: '/shop-public/:groupId', handle: { guest: true }, element: <PublicShopPage /> },
   { path: '/login', element: <LoginPage /> },
   {
     path: '/',

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router';
+import { Link as RouterLink, useParams, useSearchParams } from 'react-router';
 import {
   Alert,
   Box,
@@ -19,6 +19,7 @@ import {
   Typography,
 } from '@mui/material';
 import {
+  BookOpenIcon,
   MagnifyingGlassIcon,
   CoinsIcon,
   CopyIcon,
@@ -494,7 +495,16 @@ export default function PublicShopPage() {
         title="方舟商店"
         description={description}
         action={
-          <Chip label={groupId} variant="outlined" color="primary" sx={{ maxWidth: '100%' }} />
+          <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+            <Chip label={groupId} variant="outlined" color="primary" sx={{ maxWidth: '100%' }} />
+            <Button
+              component={RouterLink}
+              to="/guides/structures-kav"
+              startIcon={<BookOpenIcon size={18} />}
+            >
+              Structures Kav
+            </Button>
+          </Stack>
         }
       />
       <PublicView key={url} url={url} personal={personal} filters={filters} />

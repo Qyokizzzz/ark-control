@@ -2,6 +2,19 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const en: Record<string, string> = {
+  'Structures Kav 玩家指南': 'Structures Kav Player Guide',
+  '按操作、物品名或游戏里的英文提示搜索。展开问题查看步骤，按 / 快速搜索。':
+    'Search by task, item or in-game label. Expand a question for steps, or press / to search.',
+  搜索指南: 'Search guide',
+  清空搜索: 'Clear search',
+  '试试“拉不到材料”、Nanny 或 TCU': 'Try Nanny, TCU or Pull Resources',
+  指南分类: 'Guide categories',
+  复制条目链接: 'Copy link',
+  条目链接已复制: 'Link copied',
+  全部条目: 'All topics',
+  分享条目: 'Shared topic',
+  搜索结果: 'Results',
+  '试试更短的关键词，或切换到全部分类。': 'Try a shorter term or select all categories.',
   方舟商店: 'ARK Shop',
   显示全部报价: 'All offers',
   商品种类: 'Category',
