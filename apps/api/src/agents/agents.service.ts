@@ -1,3 +1,4 @@
+import { startCapacity } from '@/control/start-capacity';
 import { commandBatch } from './command-batch';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -277,7 +278,11 @@ export class AgentsService {
         .sort(
           (a, b) =>
             Number(b.payload.terminateStartup === true) -
-              Number(a.payload.terminateStartup === true) || a.createdAt.localeCompare(b.createdAt),
+              Number(a.payload.terminateStartup === true) ||
+            // A waiting launch must not block a shutdown that can free memory.
+            Number(a.payload.waitForCapacity === true) -
+              Number(b.payload.waitForCapacity === true) ||
+            a.createdAt.localeCompare(b.createdAt),
         );
       const commands: AgentPoll['commands'] = [];
       let requiresUpdate = false;
@@ -371,6 +376,41 @@ export class AgentsService {
           instance = undefined;
         }
         if (instance) {
+          if (
+            candidate.payload.waitForCapacity === true &&
+            ['start', 'restart'].includes(candidate.kind)
+          ) {
+            const capacity = startCapacity(
+              host,
+              instance,
+              instances,
+              all.filter((c) => ['queued', 'leased', 'executing', 'cancelling'].includes(c.status)),
+            );
+            if (capacity.reason) {
+              if (capacity.diskFull)
+                await this.db.put(
+                  'commands',
+                  {
+                    ...candidate,
+                    status: 'failed',
+                    error: capacity.reason,
+                    completedAt: now,
+                    leaseUntil: null,
+                  },
+                  connection,
+                );
+              else if (candidate.progress !== capacity.waiting)
+                await this.db.put(
+                  'commands',
+                  { ...candidate, progress: capacity.waiting },
+                  connection,
+                );
+              continue;
+            }
+            // Later candidates in this same poll must count this reservation.
+            candidate.status = 'leased';
+            candidate.progress = '启动资源已就绪，正在下发。';
+          }
           if (candidate.kind === 'sync-config' && !instance.configFilesTouched) {
             // A never-installed map may now have private INIs to recycle on deletion.
             const live = await this.db.get('instances', instance.id, connection);

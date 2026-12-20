@@ -43,6 +43,7 @@ vi.mock('@/qq/platform-bot', () => ({ withPlatformBot: vi.fn() }));
 vi.mock('@/qq/businesses', () => ({ attachBotBusinesses: vi.fn() }));
 
 import { ControlService } from './control.service';
+import { startCapacity } from './start-capacity';
 import { advanceMapStarts, queueMapStarts, queueMapStops } from './map-starts';
 import { requireAccess } from '@/workspaces/access';
 
@@ -513,4 +514,103 @@ it('queues RCON only for running maps on compatible hosts and rejects duplicate 
   await expect(control.enqueue(map.id, { ...input, idempotencyKey: randomUUID() })).rejects.toThrow(
     '已有执行中的任务',
   );
+});
+
+it('waits for real host capacity after seven 15 GB reservations and resumes automatically', async () => {
+  const { control, db, addHost, tick } = fixture();
+  const host = await addHost();
+  const metrics = { freeMemoryMb: Math.round(119.4 * 1024), cpuPercent: 15 };
+  await db.put('hosts', { ...host, features: [...host.features!, PARALLEL_MAPS_FEATURE], metrics });
+  const ids: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const map = await control.createInstance(
+      createInstanceSchema.parse({
+        hostId: host.id,
+        map: 'TheIsland',
+        gamePort: 7777 + i * 2,
+        queryPort: 27015 + i,
+        rconPort: 28015 + i,
+        config: { maxPlayers: 72 },
+      }),
+    );
+    await db.put('instances', { ...map, installed: true });
+    ids.push(map.id);
+  }
+  await queueMapStarts(
+    db as never,
+    startMapBatchSchema.parse({ instanceIds: ids, batchId: randomUUID() }),
+  );
+  await tick();
+  await tick();
+  const commands = await db.list<Command>('commands');
+  expect(commands).toHaveLength(7);
+  expect(await db.get<MapStartJob>('map-start-jobs', ids[7]!)).toMatchObject({
+    status: 'queued',
+    commandId: null,
+    error: null,
+    waitReason: expect.stringMatching(/105.0 GB.*11.4 GB.*15.0 GB.*3.6 GB/),
+  });
+  const first = await db.get<Instance>('instances', ids[0]!);
+  await db.put('instances', { ...first!, status: 'running', pid: 123, memoryMb: 8192 });
+  await db.put('commands', { ...commands[0]!, status: 'succeeded' });
+  await db.put('hosts', {
+    ...host,
+    features: [...host.features!, PARALLEL_MAPS_FEATURE],
+    metrics: { ...metrics, freeMemoryMb: metrics.freeMemoryMb - 8192 },
+  });
+  await tick();
+  expect(await db.list('commands')).toHaveLength(8);
+  expect(await db.get<MapStartJob>('map-start-jobs', ids[7]!)).toMatchObject({
+    status: 'starting',
+    error: null,
+  });
+});
+
+it('queues individual starts on temporary pressure and rejects a full disk', async () => {
+  const { control, db, addHost } = fixture();
+  const host = await addHost();
+  const map = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  await db.put('instances', { ...map, installed: true });
+  const input = commandSchema.parse({ kind: 'start', idempotencyKey: randomUUID() });
+  const metrics = {
+    freeMemoryMb: 1024,
+    cpuPercent: 91,
+    diskFreeGb: 0,
+    diskTotalGb: 100,
+    gameDiskMeasured: true,
+  };
+  await db.put('hosts', { ...host, metrics });
+  await expect(control.enqueue(map.id, input)).rejects.toThrow('工作盘已满');
+  await db.put('hosts', { ...host, metrics: { ...metrics, diskFreeGb: 40 } });
+  expect(await control.enqueue(map.id, input)).toMatchObject({
+    status: 'queued',
+    payload: { waitForCapacity: true },
+    progress: expect.stringContaining('自动重试'),
+  });
+});
+
+it('excludes waiting peers but reserves a launch leased in the same poll', async () => {
+  const { control, db, addHost } = fixture();
+  const host = await addHost();
+  const map = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  await db.put('instances', { ...map, installed: true });
+  await db.put('hosts', { ...host, metrics: { freeMemoryMb: 2048, cpuPercent: 1 } });
+  const first = await control.enqueue(
+    map.id,
+    commandSchema.parse({ kind: 'start', idempotencyKey: randomUUID() }),
+  );
+  const waiting = (await db.get<Instance>('instances', map.id))!;
+  const target = { ...map, id: randomUUID() };
+  const recovered = {
+    ...host,
+    metrics: { freeMemoryMb: 16 * 1024, cpuPercent: 1 } as NonNullable<Host['metrics']>,
+  };
+  expect(startCapacity(recovered, target, [waiting], [first]).waiting).toBe('');
+  expect(
+    startCapacity(recovered, target, [waiting], [{ ...first, status: 'leased' }]).waiting,
+  ).toContain('自动重试');
 });

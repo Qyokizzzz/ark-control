@@ -1,3 +1,4 @@
+import { startCapacity } from './start-capacity';
 import { Inject, Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { CronExpressionParser } from 'cron-parser';
@@ -40,7 +41,6 @@ import {
   applySteamServerName,
   clusterGameConfig,
   defaultSteamServerName,
-  effectiveGameConfig,
   estimateCapacity,
   gameConfigSchema,
   isHostOnline,
@@ -1094,9 +1094,12 @@ export class ControlService {
     instanceId: string,
     input: CommandInput,
     connection?: Connection,
+    source: 'command' | 'batch' = 'command',
   ): Promise<Command> {
     if (!connection)
-      return this.db.transaction((transaction) => this.enqueue(instanceId, input, transaction));
+      return this.db.transaction((transaction) =>
+        this.enqueue(instanceId, input, transaction, source),
+      );
     const previous = await this.db.findIdempotentCommand(input.idempotencyKey, connection);
     const terminateStartup = input.kind === 'force-stop' && input.terminateStartup === true;
     if (
@@ -1288,28 +1291,19 @@ export class ControlService {
       !(input.kind === 'update' && input.maintenance && instance.status === 'running')
     )
       throw new BusinessError('STOP_REQUIRED', '此操作需要先停止地图。');
+    let waiting = '';
     if (input.kind === 'start' || (input.kind === 'restart' && !instance.pid)) {
       if (instance.status === 'running')
         throw new BusinessError('ALREADY_RUNNING', '地图已经在运行。');
-      const pendingStarts = new Set(
-        commands
-          .filter((item) => ['start', 'restart'].includes(item.kind))
-          .map((item) => item.instanceId),
+      const capacity = startCapacity(
+        host,
+        instance,
+        await this.db.list('instances', connection),
+        commands,
       );
-      const instances = (await this.db.list('instances', connection))
-        .filter((item) => item.id !== instance.id)
-        .map((item): Instance =>
-          pendingStarts.has(item.id) && !item.pid ? { ...item, status: 'starting' } : item,
-        );
-      const settings = effectiveGameConfig(instance.config);
-      const estimate = estimateCapacity(
-        { ...host, status: 'online' },
-        instances,
-        settings.maxPlayers,
-        settings.modIds.length,
-      );
-      if (estimate.blockingReasons.length)
-        throw new BusinessError('CAPACITY_INSUFFICIENT', estimate.blockingReasons.join(' '));
+      if (capacity.diskFull) throw new BusinessError('CAPACITY_INSUFFICIENT', capacity.reason);
+      waiting = capacity.waiting;
+      if (waiting && source === 'batch') throw new BusinessError('START_CAPACITY_WAIT', waiting);
     }
     if (input.kind === 'restore') {
       const backup = input.backupId
@@ -1349,7 +1343,9 @@ export class ControlService {
     } else if (input.message) payload.message = input.message;
     if (input.playerId) payload.playerId = input.playerId;
     if (input.backupId) payload.backupId = input.backupId;
+    if (waiting) payload.waitForCapacity = true;
     const command = newInstanceCommand(instance, input, payload);
+    if (waiting) command.progress = waiting;
     if (terminateStartup) {
       const startup = instanceCommands[0];
       if (startup) {

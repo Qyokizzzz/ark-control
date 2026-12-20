@@ -286,6 +286,7 @@ export default function BulkMapActionsDialog({
                   const command = job.commandId ? commands.get(job.commandId) : undefined;
                   const progress =
                     job.error ??
+                    (job.status === 'queued' ? job.waitReason : undefined) ??
                     (activeMapStart(job)
                       ? host?.lastSeenAt && host.status !== 'online'
                         ? '等待主机助手重新连接。'

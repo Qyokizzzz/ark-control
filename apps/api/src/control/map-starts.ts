@@ -261,12 +261,14 @@ export async function advanceMapStarts(
           maintenance: false,
         },
         connection,
+        'batch',
       );
       await db.put(
         'map-start-jobs',
         {
           ...job,
           commandId: task.id,
+          waitReason: undefined,
           status: kind === 'install' ? 'preparing' : 'starting',
           error: null,
         },
@@ -277,6 +279,15 @@ export async function advanceMapStarts(
         blockedHosts.add(job.hostId);
     } catch (error) {
       if (!(error instanceof BusinessError)) throw error;
+      if (error.code === 'START_CAPACITY_WAIT') {
+        if (job.status !== 'queued' || job.waitReason !== error.message)
+          await db.put(
+            'map-start-jobs',
+            { ...job, status: 'queued', commandId: null, error: null, waitReason: error.message },
+            connection,
+          );
+        continue;
+      }
       if (['INSTANCE_BUSY', 'FILES_BUSY', 'MANAGEMENT_BUSY'].includes(error.code)) continue;
       await finish(job, 'failed', error.message);
     }

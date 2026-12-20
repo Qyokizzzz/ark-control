@@ -189,6 +189,7 @@ export interface Delivery {
   createdAt: string;
 }
 export interface MapStartJob {
+  waitReason?: string;
   id: string;
   hostId: string;
   clusterId: string;
