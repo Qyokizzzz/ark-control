@@ -433,6 +433,17 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     );
     return rows.length === 1 ? String(rows[0]!.workspace_id) : null;
   }
+  async publishedShopWorkspace(scopeId: string, workspace?: string) {
+    await this.ready;
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT p.workspace_id FROM resources p
+       JOIN resources w ON w.kind='workspaces' AND w.workspace_id='' AND w.id=p.workspace_id AND w.state='active'
+       WHERE p.kind='shop-publications' AND p.id=? AND JSON_TYPE(JSON_EXTRACT(p.body,'$.publicationId'))='STRING'
+       AND (? IS NULL OR p.workspace_id=?) LIMIT 2`,
+      [scopeId, workspace ?? null, workspace ?? null],
+    );
+    return rows.length === 1 ? String(rows[0]!.workspace_id) : null;
+  }
   async locateEnrollment(codeHash: string) {
     await this.ready;
     const [rows] = await this.pool.execute<RowDataPacket[]>(

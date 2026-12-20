@@ -1,0 +1,124 @@
+import {
+  maxCoinChange,
+  playerKey,
+  productResourceType,
+  resourceTypes,
+  shopRecord,
+  type Json,
+  type ManagedPlayer,
+  type PublicProduct,
+  type PublicShop,
+} from '@ark-control/common';
+import { BusinessError, type Database } from '@/infrastructure';
+import { runInWorkspace } from '@/workspaces/context';
+import { activeVipGroups } from './arkshop-players';
+import { allowed } from './platform-shop';
+
+export function publicCatalog(
+  config: Record<string, Json>,
+  player?: ManagedPlayer | null,
+  vip?: string,
+): PublicShop {
+  // Undefined means a guest browsing offers. Unknown Steam IDs have only Default access.
+  const offers = shopRecord(config.ShopItems);
+  const rewards = shopRecord(shopRecord(config.General).TimedPointsReward);
+  const levels = new Set(Object.keys(shopRecord(rewards.Groups)));
+  for (const raw of Object.values(offers)) {
+    const permissions = shopRecord(raw).Permissions;
+    if (typeof permissions === 'string')
+      for (const name of permissions.split(',')) levels.add(name.trim());
+  }
+  const vipLevels = [...levels]
+    .filter((name) => /^s?vip\d*$/i.test(name))
+    .sort(
+      (a, b) =>
+        Number(/^s/i.test(a)) - Number(/^s/i.test(b)) ||
+        a.localeCompare(b, 'en', { numeric: true }),
+    );
+  const selected = player === undefined ? vip : undefined;
+  const requested = selected?.replace(/^(\d+)$/, 'vip$1').toLowerCase();
+  const previewVip = vipLevels.find((v) => v.toLowerCase() === requested);
+  if (selected && !previewVip)
+    throw new BusinessError('INVALID_VIP', '此商店没有该 VIP 等级。', 400);
+  const groups = previewVip ? ['Default', previewVip] : activeVipGroups(player ?? { vip: [] });
+  const personalized = player !== undefined || !!previewVip;
+  const level = player?.lastMapId
+    ? player.mapProfiles?.[player.lastMapId]?.character?.value.level
+    : undefined;
+  const rows = new Map<string, PublicProduct>();
+  for (const [key, value] of Object.entries(offers)) {
+    const item = shopRecord(value);
+    if (
+      !/^[a-zA-Z0-9_-]{1,80}$/.test(key) ||
+      ['__proto__', 'prototype', 'constructor'].includes(key)
+    )
+      continue;
+    const price = Number(item.Price);
+    if (!Number.isSafeInteger(price) || price < 1 || price > maxCoinChange) continue;
+    const minLevel = Number(item.MinLevel ?? 1);
+    const maxLevel = Number(item.MaxLevel ?? 999);
+    if (
+      personalized &&
+      (!allowed(item, groups) || (level !== undefined && (level < minLevel || level > maxLevel)))
+    )
+      continue;
+    const group = !personalized ? key : String(item.GroupId ?? key);
+    const current = rows.get(group);
+    if (current && (current.price < price || (current.price === price && current.key < key)))
+      continue;
+    rows.set(group, {
+      key,
+      number: typeof item.ItemNumber === 'number' ? item.ItemNumber : null,
+      description: typeof item.Description === 'string' ? item.Description : key,
+      price,
+      minLevel,
+      maxLevel,
+      restricted: !allowed(item, ['Default']),
+      resourceType: productResourceType(item),
+      maxQuantity:
+        item.Type === 'item' && !item.ImprintPotion
+          ? Math.min(10000, Math.floor(maxCoinChange / price))
+          : 1,
+    });
+  }
+  const items = [...rows.values()].sort(
+    (a, b) =>
+      (a.number ?? Infinity) - (b.number ?? Infinity) ||
+      Number(a.restricted) - Number(b.restricted) ||
+      b.price - a.price,
+  );
+  const used = new Set(items.map((item) => item.resourceType));
+  const command = shopRecord(config.Messages).BuyCmd;
+  return {
+    items,
+    vipLevels,
+    previewVip,
+    resourceTypes: resourceTypes(config).filter((t) => used.has(t.resourceType)),
+    command: typeof command === 'string' && /^\/[^\s/]{1,48}$/u.test(command) ? command : '/buy',
+  };
+}
+
+export async function loadPublicShop(
+  db: Database,
+  groupId: string,
+  steamId?: string,
+  workspace?: string,
+  vip?: string,
+) {
+  const scope = 'cluster:' + groupId;
+  const tenant = await db.publishedShopWorkspace(scope, workspace);
+  const missing = () =>
+    new BusinessError(
+      'PUBLIC_SHOP_UNAVAILABLE',
+      '未找到已发布的商店，请核对互通组或使用管理页分享的链接。',
+      404,
+    );
+  if (!tenant) throw missing();
+  return runInWorkspace(tenant, async () => {
+    const publication = (await db.get('shop-publications', scope))?.publicationId;
+    const shop = publication ? await db.get('shop-history', publication) : null;
+    if (!shop || shop.scopeId !== scope) throw missing();
+    const player = steamId ? await db.get('managed-players', playerKey(scope, steamId)) : undefined;
+    return publicCatalog(shop.config, player, vip);
+  });
+}

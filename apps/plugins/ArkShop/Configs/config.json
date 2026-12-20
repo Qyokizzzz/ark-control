@@ -24,7 +24,17 @@
     "PreventUseNoglin": true,
     "PreventUseUnconscious": true,
     "PreventUseHandcuffed": true,
-    "PreventUseCarried": true
+    "PreventUseCarried": true,
+    "resourceTypes": [
+      {
+        "resourceType": "creature",
+        "description": "生物"
+      },
+      {
+        "resourceType": "consumable",
+        "description": "消耗品"
+      }
+    ]
   },
   "Kits": {},
   "ShopItems": {
@@ -40,7 +50,8 @@
           "Quality": 0,
           "ForceBlueprint": false
         }
-      ]
+      ],
+      "resourceType": "consumable"
     },
     "ac_giga": {
       "Type": "dino",
@@ -48,7 +59,8 @@
       "Price": 10500,
       "Level": 225,
       "Blueprint": "Blueprint'/Game/PrimalEarth/Dinos/Giganotosaurus/Gigant_Character_BP.Gigant_Character_BP'",
-      "RandomBaseStatPoints": 69
+      "RandomBaseStatPoints": 69,
+      "resourceType": "creature"
     }
   },
   "SellItems": {},

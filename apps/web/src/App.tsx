@@ -16,7 +16,7 @@ export default function App() {
   const language = usePreferences((state) => state.language);
   const theme = useMemo(() => makeTheme(name), [name]);
   useEffect(() => {
-    void restoreSession();
+    if (!router.state.location.pathname.startsWith('/shop-public/')) void restoreSession();
   }, []);
   useEffect(() => {
     void i18n.changeLanguage(language);

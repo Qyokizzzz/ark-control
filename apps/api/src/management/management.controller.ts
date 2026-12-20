@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Inject, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Inject,
+  Param,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { z } from 'zod';
 import {
   arkShopUiKeySchema,
@@ -8,7 +19,8 @@ import {
 import { Public } from '@/auth';
 import { AgentGuard } from '@/agents/agent.guard';
 import type { AgentRequest } from '@/agents/agent.guard';
-import { parse } from '@/infrastructure';
+import { parse, Database } from '@/infrastructure';
+import { loadPublicShop } from './public-shop';
 import { ManagementService } from '@/management/management.service';
 import { BranchUpdatesService } from './branches.service';
 
@@ -39,6 +51,38 @@ const actionSchema = z.object({
     .optional(),
   banId: z.string().uuid().optional(),
 });
+@Public()
+@Controller('shop-public')
+export class PublicShopController {
+  constructor(@Inject(Database) private readonly db: Database) {}
+  @Get(':groupId')
+  @Header('Cache-Control', 'private, no-store')
+  catalog(
+    @Param('groupId') id: string,
+    @Query('steamid') steam?: string,
+    @Query('workspace') workspace?: string,
+    @Query('vip') vip?: string,
+  ) {
+    return loadPublicShop(
+      this.db,
+      parse(z.string().regex(/^[A-Za-z0-9_-]{1,48}$/), id),
+      parse(steamId.optional(), steam),
+      parse(z.uuid().optional(), workspace),
+      steam
+        ? undefined
+        : parse(
+            z
+              .string()
+              .trim()
+              .max(40)
+              .regex(/^(?:s?vip\d*|\d+)$/i, '请填写 VIP 等级，例如 vip3 或 svip。')
+              .optional(),
+            vip,
+          ),
+    );
+  }
+}
+
 @Controller('management')
 export class ManagementController {
   constructor(

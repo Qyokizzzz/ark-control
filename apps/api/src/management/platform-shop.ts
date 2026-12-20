@@ -16,7 +16,7 @@ import { account, applyChange, invalid } from './platform-wallet';
 
 const object = (v?: Json): Record<string, Json> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-function allowed(item: Record<string, Json>, groups: string[]) {
+export function allowed(item: Record<string, Json>, groups: string[]) {
   return (
     !item.Permissions ||
     (typeof item.Permissions === 'string' &&

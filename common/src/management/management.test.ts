@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Instance } from '@common/types';
 import {
+  classifyShop,
   emptyPlayer,
   playerScope,
   playerScopes,
@@ -32,6 +33,39 @@ describe('player scopes and shop drafts', () => {
     expect(safe.UseMysql).toBeUndefined();
     expect(safe.General).toEqual({ WelcomeMessage: 'hello' });
     expect(host.Mysql.MysqlPass).toBe('private');
+  });
+  it('preserves custom labels and fills in legacy resource types', () => {
+    const config = {
+      General: { resourceTypes: [{ resourceType: 'custom', description: '精选' }] },
+      ShopItems: {
+        dino: { Description: '生物-霸王龙' },
+        wall: { Description: '建筑-金属墙' },
+        custom: { resourceType: 'custom' },
+      },
+    };
+    const result = classifyShop(config);
+    expect(result).toMatchObject({
+      General: {
+        resourceTypes: [
+          { resourceType: 'custom', description: '精选' },
+          { resourceType: 'creature', description: '生物' },
+          { resourceType: 'structure', description: '建筑' },
+        ],
+      },
+      ShopItems: {
+        wall: { resourceType: 'structure' },
+        dino: { resourceType: 'creature' },
+        custom: { resourceType: 'custom' },
+      },
+    });
+    expect(classifyShop(result)).toEqual(result);
+    expect(
+      validateShopConfig({
+        General: {
+          resourceTypes: [...config.General.resourceTypes, ...config.General.resourceTypes],
+        },
+      }),
+    ).toHaveLength(1);
   });
   it('allows shared shop numbers only inside one group', () => {
     const item = { Price: 10, GroupId: 'food', ItemNumber: 7 };

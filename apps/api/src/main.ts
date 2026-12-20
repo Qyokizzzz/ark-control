@@ -59,6 +59,7 @@ import {
   ManagementService,
   ManagementController,
   AgentManagementController,
+  PublicShopController,
   BranchUpdatesService,
 } from '@/management';
 import {
@@ -97,6 +98,7 @@ class HealthController {
     PlatformWorkspacesController,
     ManagementController,
     AgentManagementController,
+    PublicShopController,
     DinoGrantsController,
     AgentDinoGrantsController,
     AgentPlayerGuardController,

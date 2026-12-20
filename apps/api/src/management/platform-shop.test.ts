@@ -6,6 +6,7 @@ import { ManagementService } from './management.service';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
 import { Database } from '../infrastructure/database';
 import { finishPlatformOrder, platformMessage } from './platform-shop';
+import { publicCatalog, loadPublicShop } from './public-shop';
 import { courierPrice, newCode } from './courier';
 import { applyChange } from './platform-wallet';
 
@@ -69,6 +70,51 @@ it('prices actual units using permitted offers, rounds once, and uses mixed code
   expect(courierPrice(config, [], 'shard', 10000)).toBe(500);
   expect(() => courierPrice({}, [], 'shard', 1)).toThrow();
   for (let i = 0; i < 100; i++) expect(newCode()).toMatch(/^(?=.*[A-Z])(?=.*[0-9])[A-Z0-9]{4}$/);
+});
+it('projects only public fields and filters offers by type, permission and bundle limits', () => {
+  const config = {
+    General: {
+      resourceTypes: [{ resourceType: 'custom', description: '自定' }],
+      Discord: 'secret',
+    },
+    ShopItems: {
+      pet: {
+        Type: 'dino',
+        Description: '生物-霸王龙',
+        Price: 20,
+        GroupId: 'pet',
+        ItemNumber: 7,
+        Blueprint: 'secret',
+      },
+      member: {
+        Type: 'dino',
+        Description: '生物-霸王龙',
+        Price: 10,
+        GroupId: 'pet',
+        ItemNumber: 7,
+        Permissions: 'vip2',
+      },
+      item: { Type: 'item', resourceType: 'custom', Price: 12, Commands: ['secret'] },
+      potion: { Type: 'item', ImprintPotion: true, Price: 2 },
+    },
+  };
+  const guest = publicCatalog(config);
+  expect(JSON.stringify(guest)).not.toContain('secret');
+  expect(guest.resourceTypes).toContainEqual({ resourceType: 'custom', description: '自定' });
+  expect(guest.items.find((i) => i.key === 'pet')).toMatchObject({
+    resourceType: 'creature',
+    maxQuantity: 1,
+  });
+  expect(guest.items.find((i) => i.key === 'item')?.maxQuantity).toBe(10000);
+  expect(guest.items.find((i) => i.key === 'potion')?.maxQuantity).toBe(1);
+  for (const vip of ['2', 'vip2', 'VIP2']) {
+    const preview = publicCatalog(config, undefined, vip);
+    expect(preview.previewVip).toBe('vip2');
+    expect(preview.items.filter((i) => i.number === 7).map((i) => i.key)).toEqual(['member']);
+  }
+  expect(() => publicCatalog(config, undefined, 'admin')).toThrow();
+  expect(publicCatalog(config, null, 'vip2').items.map((i) => i.key)).not.toContain('member');
+  expect(publicCatalog(config, null).items.map((i) => i.key)).not.toContain('member');
 });
 it('checks platform-only item attributes', () => {
   expect(
@@ -167,6 +213,21 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             'UPDATE arkshop_players SET VIP=? WHERE workspace_id=? AND scope_id=? AND SteamId=?',
             [JSON.stringify(vip), a, scope, steamId],
           );
+        await expect(loadPublicShop(db, 'dazzle')).rejects.toThrow('未找到');
+        await setVip([{ group: 'VIP', expiresAt: null }]);
+        const preview = await loadPublicShop(db, 'dazzle', undefined, a, 'vip');
+        expect(preview.items.map((i) => i.key)).toEqual(['element', 'premium']);
+        const before = await loadPublicShop(db, 'dazzle', steamId, a);
+        expect(before.items.map((i) => i.key)).toEqual(['element', 'premium']);
+        expect((await loadPublicShop(db, 'dazzle', steamId, b)).items.map((i) => i.key)).toEqual([
+          'element',
+          'food',
+        ]);
+        await setVip([{ group: 'VIP', expiresAt: '2020-01-01T00:00:00Z' }]);
+        expect((await loadPublicShop(db, 'dazzle', steamId, a)).items.map((i) => i.key)).toEqual([
+          'element',
+          'food',
+        ]);
         await setVip([{ group: 'VIP', expiresAt: null }]);
         expect(await send(request('login'))).toMatchObject({ groups: ['Default', 'VIP'] });
         await expect(send(request('buy', { amount: 100, product: 'food' }))).rejects.toThrow(
@@ -217,6 +278,7 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
         await expect(management.platformBalances(scope, [steamId])).rejects.toThrow('权限');
 
         await db.remove('shop-publications', scope);
+        expect((await loadPublicShop(db, 'dazzle')).items).toHaveLength(3);
         await db.put('player-link-settings', {
           id: scope,
           suicide: { enabled: true, prices: { normal: 50, handcuffed: 500, noglin: 100 } },

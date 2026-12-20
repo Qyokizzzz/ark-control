@@ -6,6 +6,7 @@ import {
   PlayersPage,
   PlayerGuardPage,
   ShopPage,
+  PublicShopPage,
   ConnectionsPage,
   ClusterSettingsPage,
   BotsPage,
@@ -29,6 +30,7 @@ import {
 } from '@/pages';
 
 const routes: RouteObject[] = [
+  { path: '/shop-public/:groupId', element: <PublicShopPage /> },
   { path: '/login', element: <LoginPage /> },
   {
     path: '/',

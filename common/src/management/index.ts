@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { GameBranch, Instance, Json, PlayerScope } from '@common/types';
 
+export * from './shop-catalog';
 export * from './dino-grants';
 export * from './player-grants';
 export * from './player-guard';
@@ -102,6 +103,24 @@ export function validateShopConfig(config: Record<string, Json>): string[] {
     (!config.General || typeof config.General !== 'object' || Array.isArray(config.General))
   )
     errors.push('General 必须是对象。');
+  const general = config.General;
+  if (
+    general &&
+    typeof general === 'object' &&
+    !Array.isArray(general) &&
+    general.resourceTypes !== undefined
+  ) {
+    const types = z
+      .array(
+        z.object({
+          resourceType: z.string().trim().min(1).max(64),
+          description: z.string().trim().min(1).max(80),
+        }),
+      )
+      .safeParse(general.resourceTypes);
+    if (!types.success || new Set(types.data.map((t) => t.resourceType)).size !== types.data.length)
+      errors.push('General.resourceTypes 必须包含唯一的 resourceType 和非空 description。');
+  }
   for (const category of ['ShopItems', 'SellItems', 'Kits']) {
     const entries = config[category];
     if (entries === undefined) continue;
@@ -118,6 +137,13 @@ export function validateShopConfig(config: Record<string, Json>): string[] {
         continue;
       }
       if (category === 'ShopItems') {
+        if (
+          value.resourceType !== undefined &&
+          (typeof value.resourceType !== 'string' ||
+            !value.resourceType.trim() ||
+            value.resourceType.length > 64)
+        )
+          errors.push(id + ' 的 resourceType 无效。');
         const { GroupId: group = id, ItemNumber: number, Permissions: permissions } = value;
         if (permissions !== undefined && typeof permissions !== 'string')
           errors.push(id + ' 的 Permissions 必须为字符串。');

@@ -33,7 +33,7 @@ import {
   Surface,
 } from '@/components';
 import type { FormValues } from '@/components';
-import { useWorkspaceCan } from '@/store/workspace-selection';
+import { useWorkspaceCan, useWorkspaceSelection } from '@/store/workspace-selection';
 
 export default function Shop() {
   const { t } = useTranslation();
@@ -134,6 +134,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
     resetDraft,
   } = useManagementStore();
   const workspace = useWorkspaceStore((state) => state.data);
+  const workspaceId = useWorkspaceSelection((state) => state.active?.id);
   const notify = useUiStore((state) => state.notify);
   const [edit, setEdit] = useState<Edit>(null);
   const [collapsedLists, setCollapsedLists] = useState<Partial<Record<ShopCategory, boolean>>>({});
@@ -278,6 +279,23 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
         {t('同一互通组共享商品、礼包、回收和热键。草稿仅在发布后生效。')}
       </Typography>
       <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center" sx={{ mb: 3 }}>
+        {scopeId.startsWith('cluster:') && data?.platformPublication && workspaceId && (
+          <Button
+            component={Link}
+            variant="outlined"
+            size="small"
+            target="_blank"
+            rel="noopener noreferrer"
+            to={
+              '/shop-public/' +
+              encodeURIComponent(scopeId.slice(8)) +
+              '?workspace=' +
+              encodeURIComponent(workspaceId)
+            }
+          >
+            {t('打开公开商店')}
+          </Button>
+        )}
         <Chip label={`${t('草稿版本')} ${draftRevision}${dirty ? ' · ' + t('未保存') : ''}`} />
         <Chip
           label={`${t('已发布版本')} ${!data?.platformPublication ? '—' : (data?.shop?.publishedRevision ?? '—')}`}
