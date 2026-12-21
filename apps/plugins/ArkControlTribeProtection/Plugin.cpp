@@ -2,6 +2,7 @@
 #include "../shared/ConfigWatcher.h"
 #include "Schedule.h"
 #include <ctime>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -35,19 +36,71 @@ Rules Parse(const std::optional<std::string>& text) {
   return next;
 }
 
+using Time = ArkControl::Clock::time_point;
+struct Attack { Time seen{}, notified{}; int team{}; bool blocked{}; };
+std::unordered_map<unsigned long long, Attack> attacks;
+constexpr auto statusCommand = L"/tpstatus";
+bool statusRegistered{}, timerRegistered{}, received{};
+
+bool Covered(int team) {
+  return Protection::Protected(rules, team, std::time(nullptr), [](int id) {
+    auto* mode = ArkApi::GetApiUtils().GetShooterGameMode();
+    return mode && mode->TribesIdsField().Contains(static_cast<unsigned>(id));
+  });
+}
+
 void Refresh() {
-  if (auto next = watcher.Take()) rules.swap(*next);
+  if (auto next = watcher.Take()) {
+    rules.swap(*next);
+    std::fprintf(stderr, "[ArkControlTribeProtection] enabled rules: %zu\n", rules.size());
+    received = true;
+  }
+  const auto cutoff = ArkControl::Clock::now() - std::chrono::minutes(2);
+  std::erase_if(attacks, [&](const auto& entry) { return entry.second.seen < cutoff; });
+}
+
+void Status(AShooterPlayerController* pc, FString*, EChatSendMode::Type) {
+  if (!pc) return;
+  try {
+    auto& api = ArkApi::GetApiUtils();
+    const int team = pc->TargetingTeamField();
+    const auto it = attacks.find(api.GetSteamIdFromController(pc));
+    const auto* last = it == attacks.end() ? nullptr : &it->second;
+    api.SendChatMessage(pc, L"部落保护", L"V2 拦截器={} 配置已检查={} 已启用规则={} 自身队伍={} 当前受保护={} 近两分钟最近攻击建筑队伍={} 已拦截={}",
+        int(installed && timerRegistered), int(received), int(rules.size()), team,
+        int(Covered(team)), last ? last->team : 0, int(last && last->blocked));
+  } catch (...) { ArkControl::LogStatus("ArkControlTribeProtection", "status", false); }
+}
+
+void Feedback(AController* instigator, AActor* source, int team, bool blocked) noexcept {
+  try {
+    auto* pc = ArkControl::Controller(instigator);
+    if (!pc && source && !source->IsPendingKillPending())
+      pc = ArkControl::Controller(source->GetInstigatorController());
+    if (!pc) return;
+    auto& api = ArkApi::GetApiUtils();
+    const auto id = api.GetSteamIdFromController(pc);
+    if (!id) return;
+    auto& last = attacks[id];
+    const auto now = ArkControl::Clock::now();
+    last.seen = now;
+    last.team = team;
+    last.blocked = blocked;
+    if (!blocked || (last.notified != Time{} && now - last.notified < std::chrono::seconds(2))) return;
+    last.notified = now;
+    api.SendNotification(pc, FColorList::Yellow, 1.2f, 2.f, nullptr, L"目标部落的建筑处于保护中");
+  } catch (...) { /* A notification failure must never allow damage. */ }
 }
 
 DECLARE_HOOK(Protect, float, APrimalStructure*, float, FDamageEvent*, AController*, AActor*);
 float Hook_Protect(APrimalStructure* target, float damage, FDamageEvent* event,
                    AController* instigator, AActor* source) {
-  if (damage > 0 && target && !rules.empty()) {
+  if (damage > 0 && target) {
     try {
-      if (Protection::Protected(rules, target->TargetingTeamField(), std::time(nullptr), [](int team) {
-        auto* mode = ArkApi::GetApiUtils().GetShooterGameMode();
-        return mode && mode->TribesIdsField().Contains(static_cast<unsigned>(team));
-      })) return 0.f;
+      const int team = target->TargetingTeamField();
+      const bool blocked = Covered(team);
+      Feedback(instigator, source, team, blocked);
+      if (blocked) return 0.f;
     } catch (...) {
       static bool reported = false;
       if (!reported) ArkControl::LogStatus("ArkControlTribeProtection", "tribe-lookup", false);
@@ -59,7 +112,11 @@ float Hook_Protect(APrimalStructure* target, float damage, FDamageEvent* event,
 }
 
 extern "C" __declspec(dllexport) void Plugin_Init() {
-  if (installed) return;
+  if (installed || statusRegistered) return;
+  try {
+    ArkApi::GetCommands().AddChatCommand(statusCommand, &Status);
+    statusRegistered = true;
+  } catch (...) { ArkControl::LogStatus("ArkControlTribeProtection", "command", false); }
   try {
     const auto address = GetAddress(hook);
     installed = address && address != GetModuleHandleW(nullptr) &&
@@ -71,6 +128,7 @@ extern "C" __declspec(dllexport) void Plugin_Init() {
     watcher.Start(ArkControl::SavedDirectory(L"ArkControlTribeProtection") / L"rules.json",
       65536, &Parse, [] { ArkControl::LogStatus("ArkControlTribeProtection", "rules", false); });
     ArkApi::GetCommands().AddOnTimerCallback(timer, &Refresh);
+    timerRegistered = true;
   } catch (...) {
     watcher.Stop();
     ArkApi::GetHooks().DisableHook(hook, &Hook_Protect);
@@ -80,8 +138,12 @@ extern "C" __declspec(dllexport) void Plugin_Init() {
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload() {
+  if (statusRegistered) ArkApi::GetCommands().RemoveChatCommand(statusCommand);
+  statusRegistered = false;
   if (!installed) return;
-  ArkApi::GetCommands().RemoveOnTimerCallback(timer);
+  if (timerRegistered) ArkApi::GetCommands().RemoveOnTimerCallback(timer);
+  timerRegistered = received = false;
+  attacks.clear();
   ArkApi::GetHooks().DisableHook(hook, &Hook_Protect);
   watcher.Stop();
   rules.clear();

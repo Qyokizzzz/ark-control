@@ -2,13 +2,25 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const en: Record<string, string> = {
+  '主机尚未上报部落保护能力，请更新或重启 Agent 后刷新页面。':
+    'This host has not reported tribe protection support. Update or restart the agent and refresh.',
+  '尚未收到插件检测报告，请确认主机助手已更新并在线。':
+    'No plugin report yet. Check that the host agent is updated and online.',
+  '主机助手将部落保护识别为自定义插件，请更新并重启助手。':
+    'The agent reports Tribe Protection as a custom plugin. Update and restart the agent.',
+  '未检测到部落保护插件，请在服务端插件管理中检查此地图的安装情况。':
+    'Tribe Protection was not detected. Check the installation in Server Plugins.',
+  '插件已安装，请启动地图并等待加载完成。':
+    'Plugin installed. Start the map and wait for loading to finish.',
+  '尚未确认当前地图进程的插件加载状态，请等待助手重新检测。':
+    'Waiting for the agent to verify the current map process.',
+  '部落保护插件未加载，请检查此地图的 ArkApi 启动日志。':
+    'Tribe Protection is not loaded. Check the ArkApi startup log for this map.',
+  '计划按设备时间预览。请在游戏中输入 /tpstatus 核对 V2 插件实际加载的规则和最近攻击。':
+    'Preview uses your device clock. Enter /tpstatus in game to check V2 rules and the last attack.',
   部落保护: 'Tribe protection',
   '按地图保护部落建筑。多条规则重叠时，任一规则生效即可免伤。保护结束后恢复地图原有伤害规则。':
     'Protect tribe structures per map. Any active rule blocks damage. Normal map rules resume when all protection ends.',
-  '尚未检测到部落保护插件。可以先保存规则，安装并加载插件后才会生效。':
-    'Tribe Protection has not been detected. You can save rules now. They take effect once the plugin is installed and loaded.',
-  '状态按当前设备时间计算，实际保护以服务器时间和已同步的规则为准。':
-    'The preview uses your device clock. The server uses its own clock and the last synced rules.',
   '插件已安装，尚未检测到加载。': 'Plugin installed. Loading has not been confirmed.',
   插件已加载: 'Plugin loaded',
   '规则已保存，等待地图同步。': 'Saved. Waiting for map sync.',

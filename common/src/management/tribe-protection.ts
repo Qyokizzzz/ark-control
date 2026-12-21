@@ -38,3 +38,20 @@ export function activeTribeRule({ enabled, days, start, end }: TribeRule, now: n
   if (start < end) return today && start <= time && time < end;
   return (today && time >= start) || (!!(days & (1 << ((weekday + 6) % 7))) && time < end);
 }
+
+export function tribeProtectionIssue(
+  map: Pick<import('@common/types').Instance, 'plugins' | 'pid' | 'status'>,
+) {
+  const report = map.plugins;
+  if (!report) return '尚未收到插件检测报告，请确认主机助手已更新并在线。';
+  if (report.installed.includes('custom:arkcontroltribeprotection'))
+    return '主机助手将部落保护识别为自定义插件，请更新并重启助手。';
+  if (!report.installed.includes(TRIBE_PROTECTION_PLUGIN))
+    return '未检测到部落保护插件，请在服务端插件管理中检查此地图的安装情况。';
+  if (map.status !== 'running' || !map.pid) return '插件已安装，请启动地图并等待加载完成。';
+  if (report.pid !== map.pid || !report.loaded)
+    return '尚未确认当前地图进程的插件加载状态，请等待助手重新检测。';
+  if (!report.loaded.includes(TRIBE_PROTECTION_PLUGIN))
+    return '部落保护插件未加载，请检查此地图的 ArkApi 启动日志。';
+  return null;
+}

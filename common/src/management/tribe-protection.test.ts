@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { activeTribeRule, tribeRuleSchema, tribeProtectionSchema } from './tribe-protection';
+import {
+  tribeProtectionIssue,
+  TRIBE_PROTECTION_PLUGIN,
+  activeTribeRule,
+  tribeRuleSchema,
+  tribeProtectionSchema,
+} from './tribe-protection';
 
 describe('tribe protection', () => {
   const monday = Date.parse('2026-12-21T00:00:00+08:00') / 1000;
@@ -45,4 +51,26 @@ describe('tribe protection', () => {
       rules: [],
     });
   });
+});
+
+it('requires the installed plugin in the current running process', () => {
+  const map = { pid: 12, status: 'running' as const };
+  const report: import('@common/server-plugins').PluginReport = {
+    pid: 12,
+    checkedAt: new Date().toISOString(),
+    installed: [TRIBE_PROTECTION_PLUGIN],
+    loaded: [TRIBE_PROTECTION_PLUGIN],
+  };
+  expect(tribeProtectionIssue(map)).toBeTruthy();
+  for (const patch of [
+    { pid: 11 },
+    { installed: [] },
+    { loaded: null },
+    { loaded: [] },
+    { installed: ['custom:arkcontroltribeprotection' as const] },
+  ]) {
+    expect(tribeProtectionIssue({ ...map, plugins: { ...report, ...patch } })).toBeTruthy();
+  }
+  expect(tribeProtectionIssue({ ...map, status: 'stopped', plugins: report })).toBeTruthy();
+  expect(tribeProtectionIssue({ ...map, plugins: report })).toBeNull();
 });

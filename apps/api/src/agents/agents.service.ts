@@ -11,7 +11,8 @@ import {
   SHARED_MAP_FILES_FEATURE,
   QQ_COMMAND_ALIASES_FEATURE,
   PLAYER_GUARD_PLUGIN,
-  TRIBE_PROTECTION_PLUGIN,
+  tribeProtectionIssue,
+  TRIBE_PROTECTION_FEATURE,
   defaultPlayerCommandAliases,
   defaultPlayerSuicideSettings,
   gamePlayerCommands,
@@ -59,6 +60,7 @@ export class AgentsService {
     hostId: string,
     connection: Connection,
     withQqAliases: boolean,
+    supportsProtection: boolean,
   ): Promise<AgentInstance[]> {
     const results: AgentInstance[] = [];
     const commandSettings = new Map<string, Pick<PlayerLinkSettings, 'aliases' | 'suicide'>>();
@@ -98,9 +100,10 @@ export class AgentsService {
             ...instance,
             platformPublication: publication?.publicationId,
             qqCommands,
-            tribeProtection: instance.plugins?.installed.includes(TRIBE_PROTECTION_PLUGIN)
-              ? (protection.get(instance.id) ?? [])
-              : undefined,
+            tribeProtection:
+              supportsProtection && !tribeProtectionIssue(instance)
+                ? (protection.get(instance.id) ?? [])
+                : undefined,
             guardBuildingZones: instance.plugins?.installed.includes(PLAYER_GUARD_PLUGIN)
               ? (buildingZones.get(instance.id) ?? [])
               : undefined,
@@ -154,6 +157,7 @@ export class AgentsService {
         connection,
         features.includes(QQ_COMMAND_ALIASES_FEATURE) ||
           host.features?.includes(QQ_COMMAND_ALIASES_FEATURE) === true,
+        features.includes(TRIBE_PROTECTION_FEATURE),
       );
       if (host?.status === 'disconnecting')
         return {

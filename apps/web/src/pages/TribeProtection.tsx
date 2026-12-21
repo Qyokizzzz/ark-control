@@ -11,7 +11,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useTranslation } from 'react-i18next';
-import { activeTribeRule, instanceTarget, TRIBE_PROTECTION_PLUGIN } from '@ark-control/common';
+import { activeTribeRule, instanceTarget, tribeProtectionIssue } from '@ark-control/common';
 import type { TribeRule, TribeProtection, TribeProtectionView } from '@ark-control/common';
 import { request } from '@/api';
 import { ConfirmDialog, Empty, PageHeading, PageLoading, Surface } from '@/components';
@@ -23,7 +23,7 @@ const stamp = (n: number) =>
   new Date((n + 28800) * 1000).toISOString().slice(0, 19).replace('T', ' ');
 const clock = (n: number) =>
   n === 86400 ? '24:00:00' : new Date(n * 1000).toISOString().slice(11, 19);
-function Rules({ id }: { id: string }) {
+function ProtectionPanel({ id }: { id: string }) {
   const { t } = useTranslation();
   const notify = useUiStore((s) => s.notify);
   const [config, setConfig] = useState<TribeProtectionView>();
@@ -96,101 +96,122 @@ function Rules({ id }: { id: string }) {
     );
   };
   return (
-    <Stack spacing={2}>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
-        <Box>
-          <Typography variant="h6">
-            {t('保护规则')} · {rules.length}
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {t('北京时间')} {stamp(now)}
-          </Typography>
-        </Box>
-        <Button
-          variant="contained"
-          disabled={saving || rules.length >= 200}
-          onClick={() => setEditing(rules.length)}
-        >
-          {t('添加保护规则')}
-        </Button>
-      </Stack>
-      {error && <Alert severity="error">{error}</Alert>}
-      {!rules.length && <Empty title="暂无保护规则" />}
-      <Stack divider={<Divider />}>
-        {rules.map((r, i) => {
-          const expired = !r.days && now >= r.end;
-          const active = activeTribeRule(r, now);
-          const name = tribes.find((x) => x.tribeId === String(r.tribe))?.name;
-          return (
-            <Stack
-              key={i}
-              direction={{ xs: 'column', md: 'row' }}
-              alignItems={{ md: 'center' }}
-              gap={1}
-              py={2}
-            >
-              <Box sx={{ flex: 1, overflowWrap: 'anywhere' }}>
-                <Stack direction="row" alignItems="center" flexWrap="wrap" gap={1}>
-                  <Typography variant="subtitle1">
-                    {r.tribe ? (name ?? t('指定部落')) + ' · ' + r.tribe : t('所有部落')}
+    <Surface role="region" aria-label={t('保护规则')} sx={{ p: { xs: 2, sm: 3 } }}>
+      <Stack spacing={2}>
+        <Chip
+          color="success"
+          variant="outlined"
+          sx={{ alignSelf: 'flex-start' }}
+          label={t('插件已加载')}
+        />
+
+        <Typography variant="body2" color="text.secondary">
+          {t('计划按设备时间预览。请在游戏中输入 /tpstatus 核对 V2 插件实际加载的规则和最近攻击。')}
+        </Typography>
+        <Divider />
+
+        <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+          <Box>
+            <Typography variant="h6">
+              {t('保护规则')} · {rules.length}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              {t('北京时间')} {stamp(now)}
+            </Typography>
+          </Box>
+          <Button
+            variant="contained"
+            disabled={saving || rules.length >= 200}
+            onClick={() => setEditing(rules.length)}
+          >
+            {t('添加保护规则')}
+          </Button>
+        </Stack>
+        {error && <Alert severity="error">{error}</Alert>}
+        {!rules.length && <Empty title="暂无保护规则" />}
+        <Stack divider={<Divider />}>
+          {rules.map((r, i) => {
+            const expired = !r.days && now >= r.end;
+            const active = activeTribeRule(r, now);
+            const name = tribes.find((x) => x.tribeId === String(r.tribe))?.name;
+            return (
+              <Stack
+                key={i}
+                direction={{ xs: 'column', md: 'row' }}
+                alignItems={{ md: 'center' }}
+                gap={1}
+                py={2}
+              >
+                <Box sx={{ flex: 1, overflowWrap: 'anywhere' }}>
+                  <Stack direction="row" alignItems="center" flexWrap="wrap" gap={1}>
+                    <Typography variant="subtitle1">
+                      {r.tribe ? (name ?? t('指定部落')) + ' · ' + r.tribe : t('所有部落')}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      color={active ? 'success' : 'default'}
+                      label={t(
+                        expired
+                          ? '已过期'
+                          : !r.enabled
+                            ? '已暂停'
+                            : active
+                              ? '计划生效中'
+                              : '时段外',
+                      )}
+                    />
+                  </Stack>
+                  <Typography variant="body2" color="text.secondary">
+                    {t(r.days ? '周期性保护' : '一次性保护')} · {describe(r)}
                   </Typography>
-                  <Chip
-                    size="small"
-                    color={active ? 'success' : 'default'}
-                    label={t(
-                      expired ? '已过期' : !r.enabled ? '已暂停' : active ? '计划生效中' : '时段外',
-                    )}
-                  />
-                </Stack>
-                <Typography variant="body2" color="text.secondary">
-                  {t(r.days ? '周期性保护' : '一次性保护')} · {describe(r)}
-                </Typography>
-              </Box>
-              <Stack direction="row">
-                <Button disabled={saving} onClick={() => setEditing(i)}>
-                  {t('编辑')}
-                </Button>
-                {(!expired || !r.enabled) && (
-                  <Button
-                    disabled={saving}
-                    onClick={() =>
-                      void save(
-                        rules.map((v, k) => (k === i ? { ...v, enabled: !v.enabled } : v)),
-                      ).catch((e: Error) => setError(e.message))
-                    }
-                  >
-                    {t(r.enabled ? '暂停' : '启用')}
+                </Box>
+                <Stack direction="row">
+                  <Button disabled={saving} onClick={() => setEditing(i)}>
+                    {t('编辑')}
                   </Button>
-                )}
-                <Button color="error" disabled={saving} onClick={() => setRemove(i)}>
-                  {t('删除')}
-                </Button>
+                  {(!expired || !r.enabled) && (
+                    <Button
+                      disabled={saving}
+                      onClick={() =>
+                        void save(
+                          rules.map((v, k) => (k === i ? { ...v, enabled: !v.enabled } : v)),
+                        ).catch((e: Error) => setError(e.message))
+                      }
+                    >
+                      {t(r.enabled ? '暂停' : '启用')}
+                    </Button>
+                  )}
+                  <Button color="error" disabled={saving} onClick={() => setRemove(i)}>
+                    {t('删除')}
+                  </Button>
+                </Stack>
               </Stack>
-            </Stack>
-          );
-        })}
+            );
+          })}
+        </Stack>
+        {editing !== undefined && (
+          <TribeRuleEditor
+            rule={rules[editing]}
+            tribes={tribes}
+            saving={saving}
+            close={() => setEditing(undefined)}
+            save={handleSaveClick}
+          />
+        )}
+        {remove !== undefined && (
+          <ConfirmDialog
+            destructive
+            title={t('删除保护规则')}
+            message={t('删除后，该规则将在下次同步时停止保护。')}
+            onClose={() => setRemove(undefined)}
+            onConfirm={() => save(rules.filter((_, k) => k !== remove))}
+          />
+        )}
       </Stack>
-      {editing !== undefined && (
-        <TribeRuleEditor
-          rule={rules[editing]}
-          tribes={tribes}
-          saving={saving}
-          close={() => setEditing(undefined)}
-          save={handleSaveClick}
-        />
-      )}
-      {remove !== undefined && (
-        <ConfirmDialog
-          destructive
-          title={t('删除保护规则')}
-          message={t('删除后，该规则将在下次同步时停止保护。')}
-          onClose={() => setRemove(undefined)}
-          onConfirm={() => save(rules.filter((_, k) => k !== remove))}
-        />
-      )}
-    </Stack>
+    </Surface>
   );
 }
+
 export default function TribeProtectionPage() {
   const { t } = useTranslation();
   const active = useWorkspaceSelection((s) => s.active?.id);
@@ -199,6 +220,8 @@ export default function TribeProtectionPage() {
   const maps = instances?.filter((map) => can('maps.configure', instanceTarget(map))) ?? [];
   const [selected, setSelected] = useState('');
   const map = maps.find((m) => m.id === selected) ?? maps[0];
+  const issue = map && tribeProtectionIssue(map);
+
   return (
     <>
       <PageHeading
@@ -208,42 +231,28 @@ export default function TribeProtectionPage() {
       {!map ? (
         <Empty title="没有可配置的地图" />
       ) : (
-        <Surface sx={{ p: { xs: 2, sm: 3 } }}>
-          <Stack spacing={2.5}>
-            <TextField
-              select
-              label={t('地图')}
-              value={map.id}
-              onChange={(e) => setSelected(e.target.value)}
-              sx={{ maxWidth: 420 }}
-            >
-              {maps.map((m) => (
-                <MenuItem key={m.id} value={m.id}>
-                  {m.name}
-                </MenuItem>
-              ))}
-            </TextField>
-            {!map.plugins?.installed.includes(TRIBE_PROTECTION_PLUGIN) ? (
-              <Alert severity="warning">
-                {t('尚未检测到部落保护插件。可以先保存规则，安装并加载插件后才会生效。')}
-              </Alert>
-            ) : map.plugins.loaded?.includes(TRIBE_PROTECTION_PLUGIN) ? (
-              <Chip
-                color="success"
-                variant="outlined"
-                sx={{ alignSelf: 'flex-start' }}
-                label={t('插件已加载')}
-              />
-            ) : (
-              <Alert severity="warning">{t('插件已安装，尚未检测到加载。')}</Alert>
-            )}
-            <Typography variant="body2" color="text.secondary">
-              {t('状态按当前设备时间计算，实际保护以服务器时间和已同步的规则为准。')}
-            </Typography>
-            <Divider />
-            <Rules key={active + ':' + map.id} id={map.id} />
-          </Stack>
-        </Surface>
+        <Stack spacing={2.5}>
+          <TextField
+            select
+            label={t('地图')}
+            value={map.id}
+            onChange={(e) => setSelected(e.target.value)}
+            sx={{ width: '100%', maxWidth: 420 }}
+          >
+            {maps.map((m) => (
+              <MenuItem key={m.id} value={m.id}>
+                {m.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          {issue ? (
+            <Alert severity="warning">
+              <strong>{map.name}</strong> · {t(issue)}
+            </Alert>
+          ) : (
+            <ProtectionPanel key={active + ':' + map.id} id={map.id} />
+          )}
+        </Stack>
       )}
     </>
   );
