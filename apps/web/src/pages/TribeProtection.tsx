@@ -10,8 +10,15 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
+import { useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
-import { activeTribeRule, instanceTarget, tribeProtectionIssue } from '@ark-control/common';
+import {
+  activeTribeRule,
+  instanceTarget,
+  playerScopes,
+  playerScope,
+  tribeProtectionIssue,
+} from '@ark-control/common';
 import type { TribeRule, TribeProtection, TribeProtectionView } from '@ark-control/common';
 import { request } from '@/api';
 import { ConfirmDialog, Empty, PageHeading, PageLoading, Surface } from '@/components';
@@ -217,9 +224,18 @@ export default function TribeProtectionPage() {
   const active = useWorkspaceSelection((s) => s.active?.id);
   const instances = useWorkspaceStore((s) => s.data?.instances);
   const can = useWorkspaceCan();
-  const maps = instances?.filter((map) => can('maps.configure', instanceTarget(map))) ?? [];
-  const [selected, setSelected] = useState('');
-  const map = maps.find((m) => m.id === selected) ?? maps[0];
+  const hosts = useWorkspaceStore((s) => s.data?.hosts);
+  const [params, setParams] = useSearchParams();
+  const permitted = (instances ?? [])
+    .filter((m) => can('maps.configure', instanceTarget(m)))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+  const scopes = playerScopes(permitted);
+  const scope = scopes.find((s) => s.id === params.get('scopeId')) ?? scopes[0];
+  const maps = permitted.filter((m) => playerScope(m) === scope?.id);
+  const map = maps.find((m) => m.id === params.get('instanceId')) ?? maps[0];
+  const hostNames = new Map(hosts?.map((h) => [h.id, h.name]));
+  const label = (m: (typeof permitted)[number]) =>
+    [m.name, hostNames.get(m.hostId), m.gamePort].filter(Boolean).join(' · ');
   const issue = map && tribeProtectionIssue(map);
 
   return (
@@ -228,26 +244,44 @@ export default function TribeProtectionPage() {
         title="部落保护"
         description="按地图保护部落建筑。多条规则重叠时，任一规则生效即可免伤。保护结束后恢复地图原有伤害规则。"
       />
-      {!map ? (
+      {!map || !scope ? (
         <Empty title="没有可配置的地图" />
       ) : (
         <Stack spacing={2.5}>
-          <TextField
-            select
-            label={t('地图')}
-            value={map.id}
-            onChange={(e) => setSelected(e.target.value)}
-            sx={{ width: '100%', maxWidth: 420 }}
-          >
-            {maps.map((m) => (
-              <MenuItem key={m.id} value={m.id}>
-                {m.name}
-              </MenuItem>
-            ))}
-          </TextField>
+          <Stack direction={{ xs: 'column', sm: 'row' }} gap={2}>
+            <TextField
+              select
+              label={t('互通组 / 独立服')}
+              value={scope.id}
+              onChange={(event) => setParams({ scopeId: event.target.value })}
+              sx={{ width: '100%', maxWidth: { sm: 360 } }}
+            >
+              {scopes.map((item) => (
+                <MenuItem key={item.id} value={item.id}>
+                  {item.name}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              select
+              label={t('地图')}
+              value={map.id}
+              onChange={(e) => setParams({ scopeId: scope.id, instanceId: e.target.value })}
+              sx={{ width: '100%', maxWidth: 420 }}
+            >
+              {maps.map((m) => (
+                <MenuItem key={m.id} value={m.id}>
+                  {label(m)}
+                </MenuItem>
+              ))}
+            </TextField>
+          </Stack>
           {issue ? (
             <Alert severity="warning">
-              <strong>{map.name}</strong> · {t(issue)}
+              <strong>
+                {scope.name} · {label(map)}
+              </strong>{' '}
+              · {t(issue)}
             </Alert>
           ) : (
             <ProtectionPanel key={active + ':' + map.id} id={map.id} />
