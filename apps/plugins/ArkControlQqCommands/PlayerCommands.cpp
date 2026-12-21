@@ -110,7 +110,16 @@ void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
     return;
   }
   std::string argument;
-  if (command.second == "coin-double") {
+  if (command.second == "help") {
+    std::wstring page, extra;
+    if (input >> page) {
+      if (input >> extra || page.size() != 1 || page[0] < L'1' || page[0] > L'4') {
+        Tell(player, L"使用 /帮助 查看全部，或 /帮助 1 至 /帮助 4 分页查看。");
+        return;
+      }
+      argument = static_cast<char>(page[0]);
+    }
+  } else if (command.second == "coin-double") {
     std::wstring token, extra;
     if (!(input >> token) || input >> extra || token.size() > 9 || !Digits(token)) {
       Tell(player, L"发送 " + word + L" 金额。");
@@ -154,7 +163,9 @@ void Dispatch(AShooterPlayerController* player, std::wistringstream& input,
 
 bool Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Type,
     bool, bool commandExecuted) {
-  if (commandExecuted || !player || !message || (**message)[0] != L'/') return false;
+  if (commandExecuted || !player || !message) return false;
+  const std::wstring_view text(**message);
+  if (!text.starts_with(L"/") && !text.starts_with(L"帮助")) return false;
   bool recognized = false;
   try {
     std::wistringstream input(**message);
@@ -163,6 +174,11 @@ bool Chat(AShooterPlayerController* player, FString* message, EChatSendMode::Typ
     auto name = FString(word.c_str()).ToString();
     for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
     RefreshAliases();
+    if (name == "/帮助" || name == "帮助") {
+      recognized = true;
+      if (Ready()) Dispatch(player, input, word, {"/帮助", "help"});
+      return true;
+    }
     const auto command = aliases.find(name);
     if (command == aliases.end()) return false;
     recognized = true;
