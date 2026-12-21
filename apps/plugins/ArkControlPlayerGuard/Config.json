@@ -1,8 +1,7 @@
 {
-  "C4Limit": true,
   "LootProtection": true,
   "LootDistanceCm": 450,
-  "LootLineOfSight": true,
+  "LootLineOfSight": false,
   "ArmorProtection": true,
   "ArmorSwapCooldownMs": 350,
   "FireRateControl": true,

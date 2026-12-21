@@ -179,7 +179,7 @@ export const playerCommandAliasesSchema = z.preprocess(
 
 export const nativePlayerCommandSchema = playerEventSchema.extend({
   stream: z.literal('commands'),
-  kind: z.enum(gamePlayerCommandKinds),
+  kind: z.enum([...gamePlayerCommandKinds, 'help']),
   command: z
     .string()
     .regex(/^\/[a-zA-Z0-9_\-\p{Script=Han}]{1,30}$/u)

@@ -20,7 +20,6 @@ void LoadConfig() {
   std::ifstream in(path, std::ios::binary);
   const auto data = json::parse(in);
   Settings next;
-  next.c4Limit = data.value("C4Limit", true);
   next.lootProtection = data.value("LootProtection", true);
   next.lootDistanceCm = std::clamp(data.value("LootDistanceCm", 450), 50, 3000);
   next.lootLineOfSight = data.value("LootLineOfSight", true);

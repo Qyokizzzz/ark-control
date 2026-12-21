@@ -35,28 +35,12 @@ std::vector<Zone> Parse(const std::optional<std::string>& text) {
   }
   return next;
 }
-}
 
-void Start() {
-  watcher.Start(ArkControl::SavedDirectory(L"ArkControlPlayerGuard") / L"building-zones.json",
-      65536, &Parse, [] { Status("building-zones-config", false); });
-}
-
-bool Refresh() noexcept {
-  if (auto next = watcher.Take()) zones.swap(*next);
-  return !zones.empty();
-}
-
-void Clear() noexcept {
-  watcher.Stop();
-  zones.clear();
-}
-
-void Inspect(APrimalStructure* structure, AShooterPlayerController* player,
-             const FVector& location) noexcept {
-  if (zones.empty() || !structure || structure->IsPendingKillPending() || !player) return;
+void Inspect(APrimalStructure* structure, AShooterPlayerController* player) noexcept {
   try {
-    if (!IsAuthority(structure)) return;
+    if (!structure || !player || structure->IsPendingKillPending() || player->IsPendingKillPending() ||
+        !IsAuthority(structure) || !structure->RootComponentField()) return;
+    const auto location = Position(structure);
     const auto position = Vector(location);
     if (position.is_null()) return;
     for (const auto& zone : zones) {
@@ -75,5 +59,52 @@ void Inspect(APrimalStructure* structure, AShooterPlayerController* player,
   } catch (...) {
     Status("building-zones-record", false);
   }
+}
+
+// Observe the placed actor only. Never intercept the placement transform or flip flag.
+constexpr auto hook = "APrimalStructure.PlacedStructure";
+constexpr auto timer = L"ArkControlPlayerGuard.BuildingZones";
+DECLARE_HOOK(GuardPlaced, void, APrimalStructure*, AShooterPlayerController*);
+bool installed{};
+bool timerRegistered{};
+bool attempted{};
+
+void Hook_GuardPlaced(APrimalStructure* structure, AShooterPlayerController* player) {
+  GuardPlaced_original(structure, player);
+  if (!zones.empty() && CanInspect()) Inspect(structure, player);
+}
+
+void Refresh() {
+  if (auto next = watcher.Take()) zones.swap(*next);
+  if (zones.empty()) {
+    attempted = false;
+    return;
+  }
+  if (installed || attempted) return;
+  attempted = true;
+  try {
+    const auto address = GetAddress(hook);
+    installed = address && address != GetModuleHandleW(nullptr) &&
+        ArkApi::GetHooks().SetHook(hook, &Hook_GuardPlaced, &GuardPlaced_original);
+  } catch (...) { installed = false; }
+  Status("building-zones-hook", installed);
+}
+}
+
+bool Start() {
+  watcher.Start(ArkControl::SavedDirectory(L"ArkControlPlayerGuard") / L"building-zones.json",
+      65536, &Parse, [] { Status("building-zones-config", false); });
+  ArkApi::GetCommands().AddOnTimerCallback(timer, &Refresh);
+  timerRegistered = true;
+  return true;
+}
+
+void Stop() {
+  if (timerRegistered) ArkApi::GetCommands().RemoveOnTimerCallback(timer);
+  timerRegistered = false;
+  if (installed) ArkApi::GetHooks().DisableHook(hook, &Hook_GuardPlaced);
+  installed = attempted = false;
+  watcher.Stop();
+  zones.clear();
 }
 }

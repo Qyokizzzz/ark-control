@@ -19,7 +19,6 @@ using ArkControl::Identity;
 namespace Spool = ArkControl::Spool;
 
 struct Settings {
-  bool c4Limit = true;
   bool lootProtection = true;
   int lootDistanceCm = 450;
   bool lootLineOfSight = true;
@@ -42,14 +41,7 @@ void Status(std::string_view module, bool loaded) noexcept;
 void Anomaly(AShooterPlayerController* player, std::string_view reason, std::string_view detail = {},
              json building = nullptr) noexcept;
 
-namespace BuildingZones {
-void Start();
-bool Refresh() noexcept;
-void Clear() noexcept;
-void Inspect(APrimalStructure* structure, AShooterPlayerController* player, const FVector& location) noexcept;
-}
-
-namespace C4 { bool Start(); void Stop(); }
+namespace BuildingZones { bool Start(); void Stop(); }
 namespace Loot { bool Start(); void Stop(); }
 namespace Armor { bool Start(); void Stop(); }
 namespace Weapons { bool Start(); void Stop(); }

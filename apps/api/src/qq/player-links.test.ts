@@ -178,6 +178,70 @@ describe('QQ player link and economy', () => {
     await env.message('@机器人 绑定 ' + id, member);
   }
 
+  it('shows the same help before binding in both channels without exposing admin commands', async () => {
+    await env.message('@机器人 帮助');
+    const text = await env.game('help', '/帮助');
+    expect(env.reply.mock.calls[0]?.[3]).toEqual(text);
+    expect(text.length).toBeLessThanOrEqual(1000);
+    for (const cmd of [
+      '帮助',
+      '绑定',
+      '直连',
+      '我的信息',
+      '下线',
+      '转账',
+      '抢钱',
+      '打卡',
+      '抽奖',
+      '新手礼包',
+      '抢红包',
+      '金币翻倍',
+      '/shophelp',
+      '/shopfind',
+      '/shop ',
+      '/sell',
+      '/shopsell',
+      '/kit',
+      '/buykit',
+      '/points',
+      '/trade',
+      '/buy ',
+      '/寄快递',
+      '/取快递',
+      '/查快递',
+      '/kill',
+      '/zs',
+      '/自杀',
+      '/tpstatus',
+      '/chili',
+    ])
+      expect(text).toContain(cmd);
+    expect(text).not.toMatch(/加金币|加VIP|查询资料|发红包/);
+    expect(env.groupMemberRole).not.toHaveBeenCalled();
+    expect(env.enqueue).not.toHaveBeenCalled();
+    expect(await env.db.list('player-links')).toHaveLength(0);
+  });
+  it('uses published shop commands, configured names and actual suicide prices', async () => {
+    const value = await env.db.get('player-link-settings', scopeId);
+    await env.db.put('player-link-settings', {
+      ...value!,
+      aliases: { ...defaultPlayerCommandAliases, 'check-in': ['签到', 'dk'] },
+      suicide: { ...defaultPlayerSuicideSettings, aliases: ['重生'], enabled: true },
+    });
+    await env.db.put('shop-publications', { id: scopeId, publicationId: 'live' });
+    await env.db.put('shop-history', {
+      id: 'live',
+      scopeId,
+      config: { Messages: { BuyCmd: '/购买' } },
+    });
+    expect(await env.game('help', '/帮助', '1')).toContain('签到、dk');
+    await env.message('/帮助 3');
+    const shop = env.reply.mock.calls[0]?.[3];
+    expect(shop).toContain('/购买');
+    expect(shop).not.toContain('/寄快递');
+    expect(await env.game('help', '/帮助', '4')).toContain('/重生 自杀（普通 100');
+    expect(await env.game('help', '/帮助', '9')).toContain('分页');
+  });
   it('sends a full offline profile and preserves the latest character on this map', async () => {
     await link();
     const key = playerKey(scopeId, steamId);

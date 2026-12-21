@@ -38,6 +38,7 @@ import { ManagementService } from '../management/management.service';
 import { DinoGrantsService } from '../management/dino-grants';
 import { QqClient } from '@/qq/qq.client';
 import { findBot, isPlatformBot } from '@/qq/platform-bot';
+import { isHelp, playerHelp } from './player-help';
 import { registerBotBusiness } from './businesses';
 import { requireGameAccess } from '@/workspaces/access';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
@@ -233,6 +234,8 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       throw new BusinessError('WORKSPACE_FORBIDDEN', '只有服主可以配置群指令和经济权限。', 403);
     return this.db.transaction(async (connection) => {
       await requireGameAccess(this.db, 'players.write', input.scopeId, connection);
+      if (Object.values(input.aliases).flat().some(isHelp) || input.suicide.aliases.some(isHelp))
+        throw fail('QQ_RESERVED_COMMAND', '帮助是系统保留指令，请更换别名。');
       const group = await this.db.get('groups', input.groupId, connection);
       if (!group || (botId && group.botId !== botId))
         throw fail('QQ_GROUP_REQUIRED', '请选择此机器人已绑定的 QQ 群。');
@@ -419,8 +422,16 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       const current = await this.db.get('instances', instance.id, connection);
       if (!current || current.hostId !== instance.hostId || playerScope(current) !== scopeId)
         throw fail('QQ_COMMAND_TARGET_CHANGED', '地图归属已变化，请重新发送指令。');
-      const player = await this.observedPlayer(current, event.player, event.at, connection);
       const stored = await this.db.get('player-link-settings', scopeId, connection);
+      if (kind === 'help')
+        return playerHelp(
+          this.db,
+          connection,
+          scopeId,
+          stored ? playerLinkSettingsSchema.parse(stored) : null,
+          event.argument ?? '',
+        );
+      const player = await this.observedPlayer(current, event.player, event.at, connection);
       if (!stored) return '服主尚未为这张地图配置群指令。';
       const settings = playerLinkSettingsSchema.parse(stored);
       const alias = event.command ?? defaultPlayerCommandAliases[kind][0]!;
@@ -790,7 +801,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       if (!configured) return;
       const { aliases: groupAliases } = playerLinkSettingsSchema.parse(configured);
       const action = command ? resolvePlayerCommand(groupAliases, command) : undefined;
-      if (!command || !action) {
+      if (!command || (!action && !isHelp(command))) {
         if (!nickname) return;
         const links = await this.db.listBy(
           'player-links',
@@ -810,7 +821,12 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
           );
         return;
       }
-      if (adminCommands.has(action) && event.author.member_role === undefined)
+      if (
+        action &&
+        !isHelp(command) &&
+        adminCommands.has(action) &&
+        event.author.member_role === undefined
+      )
         event.author.member_role = await this.client
           .groupMemberRole(bot, group.openId, event.author.member_openid)
           .catch(() => undefined);
@@ -872,6 +888,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const [stored] = await this.db.listBy('player-link-settings', 'groupId', group.id, connection);
     if (!stored) return '';
     const settings = playerLinkSettingsSchema.parse(stored);
+    if (isHelp(alias)) return playerHelp(this.db, connection, settings.scopeId, settings, args);
     const command = resolvePlayerCommand(settings.aliases, alias);
     if (!command) return '';
     if (command === 'direct') {
