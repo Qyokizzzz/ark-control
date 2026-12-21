@@ -45,6 +45,7 @@ import {
   ManagedPlayerQqBindingController,
   QqPlayerCommandsController,
 } from '@/qq/player-commands.controller';
+import { TribeProtectionController } from '@/management/tribe-protection.controller';
 import {
   AgentPlayerGuardController,
   PlayerGuardController,
@@ -103,6 +104,7 @@ class HealthController {
     AgentDinoGrantsController,
     AgentPlayerGuardController,
     PlayerGuardController,
+    TribeProtectionController,
     AgentQqPlayerCommandsController,
     QqPlayerCommandsController,
     ManagedPlayerQqBindingController,

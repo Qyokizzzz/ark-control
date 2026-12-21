@@ -127,3 +127,33 @@ describe('native QQ command alias sync', () => {
     },
   );
 });
+
+it.runIf(process.platform === 'win32')(
+  'syncs protection without PlayerGuard and clears the last rule',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ark-protection-'));
+    try {
+      const instance = {
+        id: randomUUID(),
+        tribeProtection: [{ tribe: 0, days: 31, enabled: true, start: 0, end: 86400 }],
+      } as unknown as AgentInstance;
+      const path = join(
+        root,
+        'instances',
+        instance.id,
+        'ShooterGame',
+        'Saved',
+        'ArkControlTribeProtection',
+        'rules.json',
+      );
+      const { guard } = nativePlayerRelays(root, { request: vi.fn() });
+      await guard.cycle([instance]);
+      expect(await readFile(path, 'utf8')).toBe(JSON.stringify(instance.tribeProtection));
+      instance.tribeProtection = [];
+      await guard.cycle([instance]);
+      expect(await readFile(path, 'utf8')).toBe('[]');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

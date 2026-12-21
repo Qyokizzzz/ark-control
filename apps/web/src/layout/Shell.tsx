@@ -34,6 +34,7 @@ import {
   RobotIcon,
   ScrollIcon,
   ShieldCheckIcon,
+  CastleTurretIcon,
   SquaresFourIcon,
   UsersThreeIcon,
 } from '@phosphor-icons/react';
@@ -71,6 +72,12 @@ const navigation = [
     label: '玩家防护',
     icon: ShieldCheckIcon,
     permission: /^players\.read$/,
+  },
+  {
+    path: '/tribe-protection',
+    label: '部落保护',
+    icon: CastleTurretIcon,
+    permission: /^maps\.configure$/,
   },
   { path: '/connections', label: '好友联机', icon: UsersThreeIcon, permission: /^connections\./ },
   {

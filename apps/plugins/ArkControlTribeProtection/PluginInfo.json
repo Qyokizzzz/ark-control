@@ -1,0 +1,7 @@
+{
+  "FullName": "Ark Control Tribe Protection",
+  "Description": "Protect tribe structures during weekly or one-time intervals.",
+  "Version": 1,
+  "MinApiVersion": 3.56,
+  "Dependencies": []
+}

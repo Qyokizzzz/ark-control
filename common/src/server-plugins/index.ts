@@ -1,3 +1,7 @@
+import {
+  TRIBE_PROTECTION_FEATURE,
+  TRIBE_PROTECTION_PLUGIN,
+} from '@common/management/tribe-protection';
 import { z } from 'zod';
 import { DINO_GRANT_PLUGIN } from '@common/management/dino-grants';
 import { PLAYER_GRANTS_FEATURE } from '@common/management/player-grants';
@@ -24,6 +28,7 @@ export const pluginIdSchema = z.enum([
   'arkshop-ui',
   'improved-commands',
   DINO_GRANT_PLUGIN,
+  TRIBE_PROTECTION_PLUGIN,
   PLAYER_GUARD_PLUGIN,
   QQ_COMMANDS_PLUGIN,
   PERFORMANCE_PLUGIN,
@@ -63,6 +68,11 @@ export const serverPlugins: Record<
     name: '恐龙与物资发放插件',
     folder: 'ArkControlDinoGrant',
     dll: 'ArkControlDinoGrant.dll',
+  },
+  [TRIBE_PROTECTION_PLUGIN]: {
+    name: '部落保护',
+    folder: 'ArkControlTribeProtection',
+    dll: 'ArkControlTribeProtection.dll',
   },
   [PLAYER_GUARD_PLUGIN]: {
     name: '玩家防护插件',
@@ -125,6 +135,7 @@ const pluginFeatures: Partial<Record<PluginKey, string>> = {
   'arkshop-ui': ARKSHOP_UI_PLUGIN_FEATURE,
   'improved-commands': IMPROVED_COMMANDS_PLUGIN_FEATURE,
   [DINO_GRANT_PLUGIN]: PLAYER_GRANTS_FEATURE,
+  [TRIBE_PROTECTION_PLUGIN]: TRIBE_PROTECTION_FEATURE,
   [PLAYER_GUARD_PLUGIN]: PLAYER_GUARD_FEATURE,
   [QQ_COMMANDS_PLUGIN]: QQ_COMMANDS_FEATURE,
   [PERFORMANCE_PLUGIN]: MAP_PERFORMANCE_FEATURE,

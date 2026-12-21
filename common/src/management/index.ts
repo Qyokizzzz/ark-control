@@ -227,3 +227,5 @@ export function arkShopTimedPoints(config: Record<string, Json>, permissions: re
 }
 
 export * from './platform';
+
+export * from './tribe-protection';

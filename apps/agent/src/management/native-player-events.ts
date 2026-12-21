@@ -1,5 +1,6 @@
 import { lstat, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import {
+  TRIBE_PROTECTION_PLUGIN,
   guardBatchSchema,
   PLAYER_GUARD_PLUGIN,
   QQ_COMMANDS_PLUGIN,
@@ -207,6 +208,33 @@ class NativePlayerEventsRuntime {
   }
 
   private async map(instance: AgentInstance) {
+    if (this.sources.includes(guardSource) && instance.tribeProtection) {
+      const path = inside(
+        this.root,
+        'instances',
+        instance.id,
+        'ShooterGame',
+        'Saved',
+        serverPlugins[TRIBE_PROTECTION_PLUGIN].folder,
+        'rules.json',
+      );
+      try {
+        await ensureSafeParent(this.root, path);
+        const file = await lstat(path).catch((error: unknown) => {
+          if (!missing(error)) throw error;
+          return null;
+        });
+        if (file && !file.isFile()) throw new Error('保护规则配置路径无效。');
+        if (
+          !file ||
+          file.size > 65536 ||
+          (await readFile(path, 'utf8')) !== JSON.stringify(instance.tribeProtection)
+        )
+          await atomicJson(path, instance.tribeProtection);
+      } catch {
+        console.warn('部落保护规则尚未同步到地图。', instance.id);
+      }
+    }
     let source = this.sources.find(({ plugin }) => instance.plugins?.installed.includes(plugin));
     if (this.sources.includes(qqSource) && source !== qqSource && instance.qqCommands) {
       const { folder, dll } = serverPlugins[QQ_COMMANDS_PLUGIN];
@@ -288,6 +316,7 @@ class NativePlayerEventsRuntime {
     try {
       const maps = instances.filter(
         (map) =>
+          (map.tribeProtection && this.sources.includes(guardSource)) ||
           (map.qqCommands && this.sources.includes(qqSource)) ||
           this.sources.some(({ plugin }) => map.plugins?.installed.includes(plugin)),
       );

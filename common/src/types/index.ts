@@ -328,6 +328,7 @@ export interface Dashboard {
 export interface AgentInstance extends Instance {
   platformPublication?: string;
   qqCommands?: import('@common/management').GamePlayerCommands;
+  tribeProtection?: import('@common/management').TribeRule[];
   guardBuildingZones?: import('@common/management').GuardBuildingZone[];
   rconPassword: string;
   useClusterAdminPassword?: boolean;

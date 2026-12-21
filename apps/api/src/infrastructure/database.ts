@@ -105,6 +105,7 @@ export interface Session {
   revoked: boolean;
 }
 export interface RecordMap {
+  'tribe-protection': { id: string } & import('@ark-control/common').TribeProtection;
   'guard-building-zones': {
     id: string;
     revision: number;

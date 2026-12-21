@@ -25,3 +25,5 @@ export const NotFoundPage = lazy(() => import('./NotFound'));
 export const WorkspacesPage = lazy(() => import('./Workspaces'));
 export const TeamPage = lazy(() => import('./Team'));
 export const PlatformPage = lazy(() => import('./Platform'));
+
+export const TribeProtectionPage = lazy(() => import('./TribeProtection'));
