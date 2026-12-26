@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { PlatformRequest as Request, PlatformReceipt as Receipt } from '@ark-control/common';
 import {
   arkShopTimedPoints,
+  kitAccess,
   shopPrice,
   shopTier,
   emptyPlayer,
@@ -38,7 +39,12 @@ export function quote(
   const catalog = object(config[section]);
   if (!Object.hasOwn(catalog, product)) return invalid('请发布当前地图的商店配置。');
   const item = object(catalog[product]);
-  if ((kind !== 'buy' && typeof item.Permissions === 'object') || !allowed(item, groups))
+  let eligible = allowed(item, groups);
+  if (section === 'Kits' && typeof item.Permissions === 'string' && item.Permissions) {
+    const { allowed: kitGroups } = kitAccess(config, item.Permissions);
+    eligible = groups.some((group) => kitGroups.has(group));
+  }
+  if ((kind !== 'buy' && typeof item.Permissions === 'object') || !eligible)
     return invalid('缺少商品所需权限。');
   const tier = shopTier(config, groups);
   // A VIP change after login must never cause a higher charge.

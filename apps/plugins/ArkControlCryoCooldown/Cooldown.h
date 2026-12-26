@@ -3,8 +3,19 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <string_view>
 
 namespace CryoCooldown {
+constexpr auto vanillaClassName = "Buff_CryoCooldown_C";
+constexpr auto vanillaPackage = "/Game/Extinction/CoreBlueprints/Buffs/Buff_CryoCooldown";
+constexpr auto fusionClassName = "Buff_CryoCooldown_Child_Fusion_C";
+constexpr auto fusionPackage = "/Game/Mods/Fusion_Kav/Buffs/Buff_CryoCooldown_Child_Fusion";
+
+constexpr bool Supported(std::string_view name, std::string_view package) {
+  return (name == vanillaClassName && package == vanillaPackage) ||
+         (name == fusionClassName && package == fusionPackage);
+}
+
 constexpr int defaultSeconds = 60;
 constexpr int vanillaSeconds = 300;
 

@@ -102,6 +102,24 @@ export function classifyShop(config: Record<string, Json>) {
   };
 }
 
+// JSON object order and price multipliers do not define privilege levels.
+const kitRanks = ['vip1', 'vip2', 'vip3', 'vip4', 'vip5', 'svip', 'ssvip', 'sssvip', 'god'];
+
+export function kitAccess(config: Record<string, Json>, permissions: string) {
+  const general = shopRecord(config.General);
+  const tiers = shopRecord(general.Permissions);
+  const allowed = new Set(permissions.split(',').map((key) => key.trim()));
+  const labels = [...allowed].map((key) => {
+    if (general.StackKits !== true || !Object.hasOwn(tiers, key)) return key;
+    const rank = kitRanks.indexOf(key.toLowerCase());
+    if (rank < 0) return key;
+    const higher = Object.keys(tiers).filter((name) => kitRanks.indexOf(name.toLowerCase()) > rank);
+    for (const name of higher) allowed.add(name);
+    return higher.length ? key.toUpperCase() + ' 及以上' : key;
+  });
+  return { allowed, label: labels.join(' / ') };
+}
+
 export function shopTier(config: Record<string, Json>, groups: readonly string[]) {
   const tiers = shopRecord(shopRecord(config.General).Permissions);
   let name = 'Default',

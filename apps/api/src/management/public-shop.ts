@@ -1,5 +1,6 @@
 import {
   maxCoinChange,
+  kitAccess,
   shopTier,
   shopPrice,
   playerKey,
@@ -149,7 +150,7 @@ export function publicCatalog(
         resourceType: kit ? 'kit' : 'sell',
         price,
         amount,
-        requirement,
+        requirement: kit ? kitAccess(config, requirement).label : requirement,
         restricted: !allowed(item, ['Default']),
         minLevel: Number(item.MinLevel ?? 1),
         maxLevel: Number(item.MaxLevel ?? 999),

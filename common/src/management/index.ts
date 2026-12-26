@@ -106,6 +106,8 @@ export function validateShopConfig(config: Record<string, Json>): string[] {
     errors.push('General 必须是对象。');
   const general = config.General;
   const settings = shopRecord(general);
+  if (settings.StackKits !== undefined && typeof settings.StackKits !== 'boolean')
+    errors.push('General.StackKits 必须为布尔值。');
   const rate = z
     .number()
     .gt(0)

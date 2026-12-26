@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router';
 import {
   Alert,
+  FormControlLabel,
+  Switch,
   Box,
   Button,
   Chip,
@@ -279,6 +281,14 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
     ).length ?? 0;
   const errors = data?.links.filter((link) => link.syncError) ?? [];
   const tiers = shopRecord(shopRecord(config.General).Permissions);
+  const changeStackKits = useCallback(
+    (_: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
+      const draft = parseConfig(draftText);
+      draft.General = { ...shopRecord(draft.General), StackKits: checked };
+      setDraft(JSON.stringify(draft, null, 2));
+    },
+    [draftText, setDraft],
+  );
   const current = edit && typeof edit === 'object' ? edit : null;
   return (
     <>
@@ -367,7 +377,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
           <Surface>
             <Stack gap={2} sx={{ p: 3 }}>
               <Stack direction="row" alignItems="center" justifyContent="space-between">
-                <Typography variant="h5">{t('VIP 价格倍率')}</Typography>
+                <Typography variant="h5">{t('VIP 价格与礼包')}</Typography>
                 <Button disabled={!canEdit || !!parseError} onClick={() => setEditingTiers(true)}>
                   {t('编辑倍率')}
                 </Button>
@@ -376,6 +386,22 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
                 每份价格按基础价乘以倍率，四舍五入到整数金币，最低 1 金币。商品 Permissions
                 中同等级的倍率优先，填 1 可取消该等级折扣。
               </Typography>
+              <Box>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={shopRecord(config.General).StackKits === true}
+                      disabled={!canEdit || busy || !!parseError}
+                      onChange={changeStackKits}
+                    />
+                  }
+                  label={t('高等级 VIP 可领取低等级礼包')}
+                />
+                <Typography variant="body2" color="text.secondary">
+                  VIP1 → VIP5 → SVIP → SSVIP → SSSVIP →
+                  GOD。各礼包次数独立，普通礼包和其他权限组不受影响。
+                </Typography>
+              </Box>
               <Stack direction="row" gap={1} flexWrap="wrap">
                 {Object.entries(tiers).map(([key, row]) => (
                   <Chip

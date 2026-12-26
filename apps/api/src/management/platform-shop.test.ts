@@ -526,3 +526,58 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
   },
   30000,
 );
+
+it('inherits only configured lower VIP kits when StackKits is enabled', () => {
+  const names = [
+    'Default',
+    'vip1',
+    'vip2',
+    'vip3',
+    'vip4',
+    'vip5',
+    'svip',
+    'ssvip',
+    'sssvip',
+    'god',
+  ];
+  const config = {
+    General: {
+      StackKits: true,
+      Permissions: Object.fromEntries(
+        [...names].reverse().map((name) => [name, { PriceMultiplier: 1 }]),
+      ),
+    },
+    Kits: {
+      ...Object.fromEntries(names.map((name) => [name, { Permissions: name, DefaultAmount: 1 }])),
+      special: { Permissions: 'staff, vip2', Price: 10 },
+      private: { Permissions: 'staff' },
+    },
+    ShopItems: { gun: { Permissions: 'vip1', Price: 1 } },
+  };
+  const request = { kind: 'kit' as const, quantity: 1, amount: 0, product: 'vip1' };
+  const claim = (product: string, group: string) =>
+    quote(config, { ...request, product }, ['Default', group]);
+  for (const [rank, group] of names.entries())
+    for (const [required, key] of names.entries()) {
+      if (rank >= required)
+        expect(claim(key, group).kit).toMatchObject({ id: key, initial: 1, delta: -1 });
+      else expect(() => claim(key, group)).toThrow();
+    }
+  expect(publicCatalog(config).kits.find((k) => k.key === 'vip1')?.requirement).toBe('VIP1 及以上');
+  expect(() => claim('private', 'god')).toThrow();
+  expect(claim('special', 'staff').total).toBe(0);
+  expect(
+    quote(config, { ...request, product: 'special', kind: 'buy-kit', amount: 10 }, ['vip3']).total,
+  ).toBe(10);
+  expect(() =>
+    quote(config, { ...request, product: 'gun', kind: 'buy', amount: 1 }, ['vip2']),
+  ).toThrow();
+  expect(() => claim('vip1', 'vip9')).toThrow();
+  expect(validateShopConfig({ ...config, General: { StackKits: 'true' } })).toContain(
+    'General.StackKits 必须为布尔值。',
+  );
+  config.General.StackKits = false;
+  expect(() => claim('vip1', 'vip2')).toThrow();
+  expect(claim('vip1', 'vip1').total).toBe(0);
+  expect(publicCatalog(config).kits.find((k) => k.key === 'vip1')?.requirement).toBe('vip1');
+});

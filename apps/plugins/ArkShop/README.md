@@ -15,6 +15,10 @@
 
 发布 v7 前先更新平台、主机助手和各地图插件，重启地图。General.Permissions 按等级配置 PriceMultiplier、在线奖励 Amount 和打卡金额 CheckIn。普通玩家使用 Default，多等级取全局倍率最低的有效会员等级，同价按等级键升序。商品 Permissions 可按等级覆盖倍率，1 表示原价，省略的等级沿用全局倍率。按份四舍五入至整数金币，正价商品最低 1 金币，再乘数量。礼包、回收不打折。旧版字符串权限及 GroupId 仍保留。
 
+## 礼包继承
+
+General.StackKits 默认为 false。开启后，平台按 VIP1、VIP2、VIP3、VIP4、VIP5、SVIP、SSVIP、SSSVIP、GOD 的顺序允许已配置的高等级会员领取和购买低等级礼包。礼包 Permissions 保持逗号分隔的权限组字符串。Default 和自定义权限组按原规则匹配。每个礼包独立计次，切换开关不重置次数。
+
 ## 元素快递（4.05）
 
 先更新 API、主机助手和管理前端，再更新互通组的 ArkShop。快递使用平台钱包和商店已发布目录，无需 QQCommands、Element Transfer 或客户端模组。寄出前等到游戏提示邮寄码，再离开地图。

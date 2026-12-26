@@ -16,8 +16,6 @@
 namespace {
 constexpr auto hookTarget = "APrimalBuff.StaticAddBuff";
 constexpr auto timerName = "ArkControlCryoCooldown.Update";
-constexpr auto vanillaClassName = "Buff_CryoCooldown_C";
-constexpr auto vanillaPackage = "/Game/Extinction/CoreBlueprints/Buffs/Buff_CryoCooldown";
 constexpr auto timerDataClass = "PrimalBuffPersistentData_GenericTimeRemaining_C";
 constexpr uint64 replicatedProperty = 0x20; // CPF_Net in this Unreal Engine version.
 
@@ -27,16 +25,18 @@ DECLARE_HOOK(AddBuff, APrimalBuff*, TSubclassOf<APrimalBuff>, APrimalCharacter*,
 struct Binding {
   TWeakObjectPtr<UClass> type{-1, 0};
   int offset = -1;
+  bool reported = false;
 };
 
-Binding visibleBinding;
+Binding vanillaBinding;
+Binding fusionBinding;
 Binding savedBinding;
 FName cryoName;
+FName fusionName;
 int cooldownSeconds = CryoCooldown::defaultSeconds;
 bool enabled = false;
 bool registeredTimer = false;
 bool registeredHook = false;
-bool reportedAdjustment = false;
 bool reportedRuntimeError = false;
 
 void LogStatus(const char* message) noexcept {
@@ -79,10 +79,14 @@ int ReadCooldownSeconds() {
   return seconds->get<int>();
 }
 
-bool IsCooldownClass(UClass* type) {
-  if (!type) return false;
+Binding* CooldownBinding(UClass* type) {
+  if (!type) return nullptr;
   const auto& name = type->NameField();
-  return name.ComparisonIndex == cryoName.ComparisonIndex && name.Number == cryoName.Number;
+  if (name.ComparisonIndex == cryoName.ComparisonIndex && name.Number == cryoName.Number)
+    return &vanillaBinding;
+  if (name.ComparisonIndex == fusionName.ComparisonIndex && name.Number == fusionName.Number)
+    return &fusionBinding;
+  return nullptr;
 }
 
 int FindFloatOffset(UClass& type, std::initializer_list<std::string_view> names, bool replicated,
@@ -112,19 +116,19 @@ int FindFloatOffset(UClass& type, std::initializer_list<std::string_view> names,
   return ownFloatCount == 1 ? ownFloat : -1;
 }
 
-bool BindVisibleTimer(UClass* type) {
-  if (!IsCooldownClass(type)) return false;
-  if (visibleBinding.type.Get() == type) return visibleBinding.offset >= 0;
-
+bool BindVisibleTimer(UClass* type, Binding& binding) {
+  if (binding.type.Get() == type) return binding.offset >= 0;
   auto* package = type->OuterField();
-  if (!package || package->OuterField() || package->NameField().ToString().ToString() != vanillaPackage)
+  if (!package || package->OuterField() ||
+      !CryoCooldown::Supported(type->NameField().ToString().ToString(),
+                               package->NameField().ToString().ToString()))
     return false;
 
-  visibleBinding = {GetWeakReference(type), FindFloatOffset(*type, {"TimeLeft"}, true)};
-  savedBinding = {};
-  if (visibleBinding.offset < 0)
-    LogStatus("The current game build exposes no replicated float TimeLeft on the vanilla cooldown buff.");
-  return visibleBinding.offset >= 0;
+  // PropertyLink includes inherited properties, including the parent's replicated TimeLeft.
+  binding = {GetWeakReference(type), FindFloatOffset(*type, {"TimeLeft"}, true)};
+  if (binding.offset < 0)
+    LogStatus("No replicated float TimeLeft on the recognized cooldown buff.");
+  return binding.offset >= 0;
 }
 
 int BindSavedTimer(APrimalBuff& buff, UObject& data) {
@@ -150,34 +154,36 @@ void WriteTimer(UObject& owner, int offset, float value) {
 }
 
 void ApplyCooldown(APrimalBuff* buff) {
-  if (!buff || !BindVisibleTimer(buff->ClassField()) || buff->bPendingKillPending()() ||
+  if (!buff) return;
+  auto* binding = CooldownBinding(buff->ClassField());
+  if (!binding || !BindVisibleTimer(buff->ClassField(), *binding) || buff->bPendingKillPending()() ||
       buff->bDeactivated()() || buff->RoleField() != ENetRole::ROLE_Authority)
     return;
 
-  // This is the saved data owned by this particular vanilla cooldown buff.
+  // This is the saved data owned by this particular cooldown buff.
   auto* data = reinterpret_cast<UObject*>(buff->MyBuffPersistentDataField());
   int savedOffset = -1;
   std::optional<float> savedTime;
   if (data) {
     savedOffset = BindSavedTimer(*buff, *data);
     if (savedOffset < 0) {
-      LogRuntimeError("Could not identify the saved timer in the vanilla cooldown data.");
+      LogRuntimeError("Could not identify the saved timer in the cooldown data.");
       return;
     }
     savedTime = ReadTimer(*data, savedOffset);
   }
 
-  const auto update = CryoCooldown::Shorten(ReadTimer(*buff, visibleBinding.offset), savedTime,
+  const auto update = CryoCooldown::Shorten(ReadTimer(*buff, binding->offset), savedTime,
                                            cooldownSeconds);
   if (update.saved) WriteTimer(*data, savedOffset, *update.saved);
   if (update.visible) {
-    WriteTimer(*buff, visibleBinding.offset, *update.visible);
+    WriteTimer(*buff, binding->offset, *update.visible);
     buff->ForceNetUpdate(false, true, false);
   }
-  if (update.visible && !reportedAdjustment) {
-    reportedAdjustment = true;
-    std::fprintf(stderr, "[ArkControlCryoCooldown] Applied %d seconds to the vanilla cooldown.\n",
-                 cooldownSeconds);
+  if (update.visible && !binding->reported) {
+    binding->reported = true;
+    std::fprintf(stderr, "[ArkControlCryoCooldown] Applied %d seconds to the %s cooldown.\n",
+                 cooldownSeconds, binding == &fusionBinding ? "Fusion" : "vanilla");
     std::fflush(stderr);
   }
 }
@@ -186,7 +192,7 @@ APrimalBuff* Hook_AddBuff(TSubclassOf<APrimalBuff> type, APrimalCharacter* chara
                          UPrimalItem* item, AActor* causer, bool forceOnClient) {
   auto* buff = AddBuff_original(type, character, item, causer, forceOnClient);
   try {
-    if (enabled && buff && IsCooldownClass(type.uClass) && character &&
+    if (enabled && buff && CooldownBinding(buff->ClassField()) && character &&
         character->IsA(AShooterCharacter::GetPrivateStaticClass()))
       ApplyCooldown(buff);
   } catch (const std::exception& error) {
@@ -212,13 +218,10 @@ void UpdateActiveCooldowns() {
       auto* character = static_cast<AShooterPlayerController*>(controller)->GetPlayerCharacter();
       if (!character) continue;
 
-      if (auto* type = visibleBinding.type.Get()) {
-        if (visibleBinding.offset >= 0) ApplyCooldown(character->GetBuff(type));
-      } else {
-        TArray<APrimalBuff*> buffs;
-        character->GetBuffs(&buffs);
-        for (auto* buff : buffs) ApplyCooldown(buff);
-      }
+      // Both classes can be active, and Fusion can set its timer on the next tick.
+      TArray<APrimalBuff*> buffs;
+      character->GetBuffs(&buffs);
+      for (auto* buff : buffs) ApplyCooldown(buff);
     }
   } catch (const std::exception& error) {
     LogRuntimeError(error.what());
@@ -245,7 +248,8 @@ void Detach() noexcept {
 extern "C" __declspec(dllexport) void Plugin_Init() noexcept {
   try {
     cooldownSeconds = ReadCooldownSeconds();
-    cryoName = FName(vanillaClassName, EFindName::FNAME_Add);
+    cryoName = FName(CryoCooldown::vanillaClassName, EFindName::FNAME_Add);
+    fusionName = FName(CryoCooldown::fusionClassName, EFindName::FNAME_Add);
     try {
       // ArkApi can return the executable base for a symbol absent from the game's PDB.
       const auto address = GetAddress(hookTarget);
