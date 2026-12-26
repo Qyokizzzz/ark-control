@@ -256,6 +256,9 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
         throw new Error(t('请填写价格。'));
       const item = {
         ...value,
+        ...(category === 'Kits' && String(values.points ?? '').trim()
+          ? { Points: Number(values.points) }
+          : {}),
         Description: String(values.description),
         ...(category === 'Kits' && String(values.price ?? '').trim() === ''
           ? {}
@@ -531,7 +534,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       {edit && (
         <FormDialog
           title={current ? '编辑条目' : '新增条目'}
-          fields={[
+          fields={(values) => [
             {
               key: 'category',
               label: '类别',
@@ -549,13 +552,26 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
               step: '1',
               required: false,
             },
+            ...(values.category === 'Kits'
+              ? [
+                  {
+                    key: 'points',
+                    label: '领取金币（纯金币礼包）',
+                    kind: 'number' as const,
+                    min: 1,
+                    max: 100000000,
+                    step: '1',
+                    helper: '物品、生物或指令礼包请留空。金币和领取次数同时结算。',
+                  },
+                ]
+              : []),
             {
               key: 'definition',
               label: '发放内容与其他字段（JSON）',
               kind: 'textarea',
               required: true,
               helper:
-                '商品可用 Permissions 覆盖等级倍率，例如 { "vip1": 1, "svip": 0.8 }。未指定的等级使用 General.Permissions 中的 PriceMultiplier。礼包权限仍为字符串。',
+                '商品可用 Permissions 覆盖等级倍率，例如 { "vip1": 1, "svip": 0.8 }。未指定的等级使用 General.Permissions 中的 PriceMultiplier。礼包权限仍为字符串。纯金币礼包在上方填写领取金币，基础价格留空，定义中保留 DefaultAmount 和 Permissions。',
             },
           ]}
           initial={{
@@ -563,11 +579,14 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
             id: current?.id ?? '',
             description: String(current?.value.Description ?? ''),
             price: String(current?.value.Price ?? (current?.category === 'Kits' ? '' : 100)),
+            points: String(current?.category === 'Kits' ? (current.value.Points ?? '') : ''),
             definition: current
               ? JSON.stringify(
                   Object.fromEntries(
                     Object.entries(current.value).filter(
-                      ([key]) => !['Description', 'Price'].includes(key),
+                      ([key]) =>
+                        !['Description', 'Price'].includes(key) &&
+                        !(current.category === 'Kits' && key === 'Points'),
                     ),
                   ),
                   null,

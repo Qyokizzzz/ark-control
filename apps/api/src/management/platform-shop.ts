@@ -5,6 +5,7 @@ import type { PlatformRequest as Request, PlatformReceipt as Receipt } from '@ar
 import {
   arkShopTimedPoints,
   kitAccess,
+  kitPointsError,
   shopPrice,
   shopTier,
   emptyPlayer,
@@ -46,6 +47,10 @@ export function quote(
   }
   if ((kind !== 'buy' && typeof item.Permissions === 'object') || !eligible)
     return invalid('缺少商品所需权限。');
+  if (section === 'Kits') {
+    const error = kitPointsError(item);
+    if (error) return invalid(error);
+  }
   const tier = shopTier(config, groups);
   // A VIP change after login must never cause a higher charge.
   if (
@@ -78,6 +83,7 @@ export function quote(
     return invalid('价格不一致或超限，请重新发布商店。');
   return {
     total,
+    points: kind === 'kit' && typeof item.Points === 'number' ? item.Points : 0,
     kit:
       section === 'Kits'
         ? {
@@ -187,9 +193,8 @@ export async function platformMessage(
     if (usesCatalog && link?.scopeId !== scope) return invalid('未找到此互通组已发布的商店。');
     let debit = 0;
     const kind = req.kind;
-    const pending = ['buy', 'sell', 'kit', 'suicide', 'courier-send', 'courier-claim'].includes(
-      kind,
-    );
+    let kitPoints = 0;
+    let pending = ['buy', 'sell', 'kit', 'suicide', 'courier-send', 'courier-claim'].includes(kind);
     let result;
     let parcel: { code: string; product: string; quantity: number } | undefined;
     if (kind === 'courier-send') {
@@ -258,17 +263,32 @@ export async function platformMessage(
       });
       await push(scope, req.target, result.targetBalance!, result.targetVersion!, c);
     } else {
-      const { total, kit } = quote(link?.config ?? {}, req, groups);
+      const { total, kit, points } = quote(link?.config ?? {}, req, groups);
+      kitPoints = points;
+      const balanceChange = points || (total && kind !== 'sell' ? -total : 0);
+      // A pure currency kit is final in this transaction. No delivery receipt may restore its count.
+      if (kitPoints) pending = false;
       debit = kind === 'sell' ? -total : total;
-      result = await applyChange(...key, debit > 0 ? { kind: 'adjust', amount: -total } : null, {
-        kit,
-        reserve: kind === 'buy' ? total : 0,
-        spent: kind === 'buy-kit' ? total : 0,
-      });
+      result = await applyChange(
+        ...key,
+        balanceChange ? { kind: 'adjust', amount: balanceChange } : null,
+        {
+          kit,
+          reserve: kind === 'buy' ? total : 0,
+          spent: kind === 'buy-kit' ? total : 0,
+        },
+      );
     }
     if (kind === 'suicide') await push(scope, steamId, result.balance, result.version, c);
     const { kits, ...detail } = result;
-    const reply = { ok: true, ...detail, kits, groups, ...(parcel ? { parcel, fee: debit } : {}) };
+    const reply = {
+      ok: true,
+      ...detail,
+      kits,
+      groups,
+      ...(kitPoints ? { kitPoints } : {}),
+      ...(parcel ? { parcel, fee: debit } : {}),
+    };
     const entry: LedgerEntry = {
       id,
       scopeId: scope,
@@ -302,7 +322,7 @@ export async function platformMessage(
         fingerprint,
         ...(parcel ? { courierCode: parcel.code, sending: kind === 'courier-send' } : {}),
         debit,
-        kit: kind === 'kit' ? req.product : undefined,
+        kit: pending && kind === 'kit' ? req.product : undefined,
       },
       c,
     );

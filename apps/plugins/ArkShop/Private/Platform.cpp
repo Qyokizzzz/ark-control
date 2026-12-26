@@ -124,6 +124,8 @@ void Handle(Shop::Order& order){
   if(kind=="login")row.ready=true;
   if(kind=="login"||kind=="kit"||kind=="buy-kit")Kits::InitKitData(steam);
   if(!order.purchase){
+    if(kind=="kit" && result.contains("kitPoints"))
+      Whisper(pc,"礼包领取成功，获得 "+std::to_string(result.at("kitPoints").get<int>())+" 金币，当前余额 "+std::to_string(row.points)+" 金币。");
     if(kind=="courier-list")Courier::Show(pc,result.at("parcels"));
     if(kind=="transfer")Whisper(pc,"转账成功。");
     if(kind=="reward"||kind=="adjust"||kind=="transfer")Whisper(pc,"当前余额 "+std::to_string(row.points)+" 金币");

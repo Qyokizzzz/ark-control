@@ -149,6 +149,7 @@ export function publicCatalog(
         description: typeof item.Description === 'string' ? item.Description : key,
         resourceType: kit ? 'kit' : 'sell',
         price,
+        ...(kit && typeof item.Points === 'number' ? { points: item.Points } : {}),
         amount,
         requirement: kit ? kitAccess(config, requirement).label : requirement,
         restricted: !allowed(item, ['Default']),

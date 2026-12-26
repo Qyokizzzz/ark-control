@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import mysql from 'mysql2/promise';
 import {
+  type Json,
   arkShopTimedPoints,
   offerName,
   platformRequestSchema,
@@ -232,7 +233,11 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
                 food: { Type: 'item', Price: 100, GroupId: 'food' },
                 premium: { Type: 'item', Price: 50, GroupId: 'food', Permissions: 'VIP' },
               },
-              Kits: { starter: { DefaultAmount: 1 } },
+              Kits: {
+                starter: { DefaultAmount: 1 },
+                coins: { DefaultAmount: 1, Points: 50000 },
+                overflow: { DefaultAmount: 1, Points: 50000 },
+              },
             },
           } as never);
           expect(await send(request('login'))).toMatchObject({ balance: 0 });
@@ -313,6 +318,34 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           balance: 280,
           kits: { starter: { Amount: 1 } },
         });
+      });
+      await runInWorkspace(a, async () => {
+        const user = '76561198258861534';
+        const login = () => send(request('login', { steamId: user }));
+        await login();
+        const claim = request('kit', { steamId: user, product: 'coins' });
+        const expected = { balance: 50000, kitPoints: 50000, kits: { coins: { Amount: 0 } } };
+        await expect(send(claim)).resolves.toMatchObject(expected);
+        await expect(send(claim)).resolves.toMatchObject(expected);
+        await expect(send(request('kit', { steamId: user, product: 'coins' }))).rejects.toThrow(
+          '次数不足',
+        );
+        await send({ id: claim.id, steamId: user, outcome: 'failed', reason: 'late' });
+        expect(await login()).toMatchObject({ balance: 50000, kits: { coins: { Amount: 0 } } });
+        expect(await db.get('ledger', claim.id)).toMatchObject({
+          status: 'succeeded',
+          detail: { amount: 50000, balance: 50000 },
+        });
+        await db.pool.execute(
+          'UPDATE arkshop_players SET Points=2147483647 WHERE workspace_id=? AND scope_id=? AND SteamId=?',
+          [a, scope, user],
+        );
+        const full = request('kit', { steamId: user, product: 'overflow' });
+        await expect(send(full)).rejects.toThrow();
+        const state = await login();
+        expect(state).toMatchObject({ balance: 2147483647 });
+        expect(state).not.toHaveProperty('kits.overflow');
+        expect(await db.get('ledger', full.id)).toBeFalsy();
       });
       const management = new ManagementService(db, { audit: vi.fn() } as never, {} as never);
       await runInWorkspace(a, async () => {
@@ -580,4 +613,26 @@ it('inherits only configured lower VIP kits when StackKits is enabled', () => {
   expect(() => claim('vip1', 'vip2')).toThrow();
   expect(claim('vip1', 'vip1').total).toBe(0);
   expect(publicCatalog(config).kits.find((k) => k.key === 'vip1')?.requirement).toBe('vip1');
+});
+
+it('only credits the published points on redemption, not on purchasing kit uses', () => {
+  const config = { Kits: { coin: { Price: 50, Points: 50000, DefaultAmount: 1 } } };
+  const req = { kind: 'kit' as const, product: 'coin', quantity: 1, amount: 0 };
+  expect(quote(config, req, ['Default']).points).toBe(50000);
+  expect(quote(config, { ...req, kind: 'buy-kit', amount: 50 }, ['Default']).points).toBe(0);
+  expect(publicCatalog(config).kits[0]?.points).toBe(50000);
+  const invalidKits: Record<string, Json>[] = [
+    { Points: 0 },
+    { Points: -1 },
+    { Points: 1.5 },
+    { Points: 100000001 },
+    { Points: '100' },
+    { Points: 50, Items: [{}] },
+    { Commands: [{ Command: 'AddPoints {steamid} 500' }] },
+  ];
+  for (const coin of invalidKits) {
+    const bad = { Kits: { coin } };
+    expect(validateShopConfig(bad)).not.toEqual([]);
+    expect(() => quote(bad, req, ['Default'])).toThrow();
+  }
 });

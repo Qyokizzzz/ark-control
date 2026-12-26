@@ -15,6 +15,10 @@
 
 发布 v7 前先更新平台、主机助手和各地图插件，重启地图。General.Permissions 按等级配置 PriceMultiplier、在线奖励 Amount 和打卡金额 CheckIn。普通玩家使用 Default，多等级取全局倍率最低的有效会员等级，同价按等级键升序。商品 Permissions 可按等级覆盖倍率，1 表示原价，省略的等级沿用全局倍率。按份四舍五入至整数金币，正价商品最低 1 金币，再乘数量。礼包、回收不打折。旧版字符串权限及 GroupId 仍保留。
 
+## 纯金币礼包（4.07）
+
+先更新平台，再更新 ArkShop 插件并发布配置。礼包使用 `"Points": 50000` 设置每次领取的金币，范围为 1 到 100000000 的整数。不要在礼包中使用 AddPoints 命令。Points 和 Items、Dinos、Commands 的非空内容互斥。Price 仍为购买礼包次数的单价，购买次数不直接发放金币。平台同一事务内扣除次数、入账并写流水，无需等待游戏发货。重新发布不会重置已使用次数。
+
 ## 礼包继承
 
 General.StackKits 默认为 false。开启后，平台按 VIP1、VIP2、VIP3、VIP4、VIP5、SVIP、SSVIP、SSSVIP、GOD 的顺序允许已配置的高等级会员领取和购买低等级礼包。礼包 Permissions 保持逗号分隔的权限组字符串。Default 和自定义权限组按原规则匹配。每个礼包独立计次，切换开关不重置次数。

@@ -50,6 +50,9 @@ function EntryRow({
                   String(value.Price ?? '—')
                 : t('基础价') + ' ' + String(value.Price ?? '—')}{' '}
             · {String(value.Type ?? category)}
+            {category === 'Kits' &&
+              typeof value.Points === 'number' &&
+              ' · ' + value.Points.toLocaleString('zh-CN') + ' 金币'}
             {typeof value.Permissions === 'string' && ' · ' + value.Permissions}
             {category === 'ShopItems' &&
               value.Permissions &&

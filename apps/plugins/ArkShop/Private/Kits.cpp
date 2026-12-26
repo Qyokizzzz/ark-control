@@ -232,13 +232,6 @@ return true;
 				return;
 			}
 
-			if (player_controller->GetPlayerInventoryComponent() && player_controller->GetPlayerInventoryComponent()->IsAtMaxInventoryItems())
-			{
-				ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
-					*GetText("InventoryIsFull"));
-				return;
-			}
-
 			std::string kit_name_str = kit_name.ToString();
 
 			auto kits_list = config["Kits"];
@@ -257,6 +250,19 @@ return true;
 			{
 				ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
 					*GetText("OnlyOnSpawnKit"));
+				return;
+			}
+
+            // Pure points kits are settled by the wallet. No local delivery or second order.
+            if (kit_entry.contains("Points")) {
+                Platform::Submit(steam_id, "kit", kit_name_str, 1, 0);
+                return;
+            }
+
+			if (player_controller->GetPlayerInventoryComponent() && player_controller->GetPlayerInventoryComponent()->IsAtMaxInventoryItems())
+			{
+				ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
+					*GetText("InventoryIsFull"));
 				return;
 			}
 

@@ -178,7 +178,7 @@ function ProductRow({
         justifyContent={{ xs: 'flex-start', md: 'flex-end' }}
         sx={{ color: 'primary.main', '@media (max-width:379px)': { gridColumn: '1/-1' } }}
       >
-        {!kit && <CoinsIcon size={18} weight="duotone" />}
+        {(!kit || !!item.points) && <CoinsIcon size={18} weight="duotone" />}
         <Typography
           component="span"
           color="text.primary"
@@ -186,7 +186,11 @@ function ProductRow({
           title={t('金币')}
           sx={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}
         >
-          {kit ? t('领取') : (sell ? '+' : '') + money.format(item.price * quantity)}
+          {kit
+            ? item.points
+              ? '+' + money.format(item.points)
+              : t('领取')
+            : (sell ? '+' : '') + money.format(item.price * quantity)}
         </Typography>
       </Stack>
       {kit ? (
@@ -450,7 +454,7 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
           <Box textAlign="left">{t(label)}</Box>
           <Box textAlign="right">
             {tab === 'kits'
-              ? t('操作')
+              ? t('领取内容')
               : tab === 'sellItems'
                 ? t('回收所得 · 金币')
                 : t('合计 · 金币')}

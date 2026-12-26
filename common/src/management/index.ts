@@ -1,4 +1,4 @@
-import { shopRecord } from './shop-catalog';
+import { kitPointsError, shopRecord } from './shop-catalog';
 import { z } from 'zod';
 import type { GameBranch, Instance, Json, PlayerScope } from '@common/types';
 
@@ -179,6 +179,10 @@ export function validateShopConfig(config: Record<string, Json>): string[] {
         typeof value.Permissions !== 'string'
       )
         errors.push(id + ' 的 Permissions 必须是权限字符串。');
+      if (category === 'Kits') {
+        const error = kitPointsError(value);
+        if (error) errors.push(id + ' ' + error);
+      }
       if (category === 'ShopItems') {
         const type = value.ResourceType ?? value.resourceType;
         if (type !== undefined && (typeof type !== 'string' || !type.trim() || type.length > 64))

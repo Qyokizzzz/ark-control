@@ -1,3 +1,4 @@
+import { maxCoinChange } from './qq-coin-activities';
 import type { Json } from '@common/types';
 
 export type ShopResourceType = { resourceType: string; description: string };
@@ -15,6 +16,7 @@ export type PublicProduct = {
   basePrice?: number;
   multipliers?: Record<string, number>;
   requirement?: string;
+  points?: number;
   amount?: number;
 };
 export type PublicShop = {
@@ -100,6 +102,30 @@ export function classifyShop(config: Record<string, Json>) {
       }),
     ),
   };
+}
+
+export function kitPointsError(item: Record<string, Json>) {
+  if (
+    Array.isArray(item.Commands) &&
+    item.Commands.some((entry) =>
+      /^\s*AddPoints\s+\{steamid\}\s+/i.test(String(shopRecord(entry).Command)),
+    )
+  )
+    return '请将 AddPoints {steamid} 指令改为礼包的 Points 字段。';
+  if (item.Points === undefined) return;
+  if (
+    typeof item.Points !== 'number' ||
+    !Number.isSafeInteger(item.Points) ||
+    item.Points < 1 ||
+    item.Points > maxCoinChange
+  )
+    return 'Points 必须是 1 至 100000000 的整数。';
+  if (
+    [item.Items, item.Dinos, item.Commands].some(
+      (value) => value !== undefined && (!Array.isArray(value) || value.length > 0),
+    )
+  )
+    return 'Points 仅用于纯金币礼包，请将物品、生物和指令拆分到其他礼包。';
 }
 
 // JSON object order and price multipliers do not define privilege levels.
