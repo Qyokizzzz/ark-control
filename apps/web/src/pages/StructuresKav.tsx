@@ -60,8 +60,20 @@ const icons = {
   farm: LeafIcon,
   breed: EggIcon,
   tek: CrosshairIcon,
+  devices: BookOpenIcon,
+  parts: CubeIcon,
 };
-const popular = ['一键拉取', '回收建筑', '高级转移', '专用存储', '孵蛋', '留痕', '寻龙'];
+const popular = [
+  '地基',
+  '温室',
+  '一键拉取',
+  '回收建筑',
+  '高级转移',
+  '专用存储',
+  '孵蛋',
+  '留痕',
+  '寻龙',
+];
 const shortcuts = [{ id: '', label: '全部条目', count: entries.length }, ...categoryList];
 
 function GuideEntry({
@@ -131,8 +143,8 @@ function GuideEntry({
           gap={1.25}
           sx={{ m: 0, pl: 2.5, '& li::marker': { color: 'primary.main', fontWeight: 600 } }}
         >
-          {entry.steps.map((step) => (
-            <Typography component="li" key={step} sx={{ pl: 0.5, lineHeight: 1.75 }}>
+          {entry.steps.map((step, index) => (
+            <Typography component="li" key={index + step} sx={{ pl: 0.5, lineHeight: 1.75 }}>
               {step}
             </Typography>
           ))}
@@ -176,12 +188,21 @@ export default function StructuresKav() {
   const [notice, setNotice] = useState('');
   const [manual, setManual] = useState('');
   const search = useRef<HTMLInputElement>(null);
+
+  const composing = useRef(false);
+  const [limit, setLimit] = useState(30);
+  const [draft, setDraft] = useState(query);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   const results = useMemo(
     () => (direct ? [direct] : topic ? [] : findEntries(query, category)),
     [category, query, direct, topic],
   );
   const filter = useCallback(
     (q: string, group: string) => {
+      window.clearTimeout(timer.current);
+      setDraft(q);
+      setLimit(30);
       if (search.current && search.current.getBoundingClientRect().bottom < 0)
         search.current.scrollIntoView({ block: 'center' });
       const next = new URLSearchParams();
@@ -193,14 +214,18 @@ export default function StructuresKav() {
     },
     [setParams],
   );
-  const handleSearchChange = useCallback(
-    (e: ChangeEvent<HTMLInputElement>) => filter(e.target.value, category),
+  const updateSearch = useCallback(
+    (value: string) => {
+      setDraft(value);
+      window.clearTimeout(timer.current);
+      if (!composing.current) timer.current = window.setTimeout(() => filter(value, category), 160);
+    },
     [category, filter],
   );
   const handleCategoryChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) =>
-      filter(query, e.target.value === 'all' ? '' : e.target.value),
-    [filter, query],
+      filter(draft, e.target.value === 'all' ? '' : e.target.value),
+    [filter, draft],
   );
   const handleClearClick = useCallback(() => {
     filter('', category);
@@ -234,7 +259,8 @@ export default function StructuresKav() {
   const handleNoticeClose = useCallback(() => setNotice(''), []);
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+      if (composing.current || event.isComposing || event.ctrlKey || event.altKey || event.metaKey)
+        return;
       if (event.key === 'Escape' && document.activeElement === search.current) handleClearClick();
       if (
         event.key === '/' &&
@@ -268,8 +294,8 @@ export default function StructuresKav() {
       <Surface sx={{ p: { xs: 2, sm: 3 }, mb: 3 }}>
         <TextField
           inputRef={search}
-          value={query}
-          onChange={handleSearchChange}
+          value={draft}
+          onChange={(event) => updateSearch(event.target.value)}
           label={t('搜索指南')}
           placeholder={t('试试“拉不到材料”、Nanny 或 TCU')}
           slotProps={{
@@ -279,7 +305,7 @@ export default function StructuresKav() {
                   <MagnifyingGlassIcon size={20} />
                 </InputAdornment>
               ),
-              endAdornment: query ? (
+              endAdornment: draft ? (
                 <InputAdornment position="end">
                   <IconButton size="small" aria-label={t('清空搜索')} onClick={handleClearClick}>
                     <XIcon size={16} />
@@ -287,7 +313,17 @@ export default function StructuresKav() {
                 </InputAdornment>
               ) : undefined,
             },
-            htmlInput: { maxLength: 100 },
+            htmlInput: {
+              maxLength: 100,
+              onCompositionStart: () => {
+                window.clearTimeout(timer.current);
+                composing.current = true;
+              },
+              onCompositionEnd: () => {
+                composing.current = false;
+                updateSearch(search.current?.value ?? '');
+              },
+            },
           }}
         />
         <Stack direction="row" flexWrap="wrap" alignItems="center" gap={1} mt={2}>
@@ -323,7 +359,7 @@ export default function StructuresKav() {
                   <ListItemButton
                     key={option.id}
                     selected={category === option.id && !topic}
-                    onClick={() => filter(query, option.id)}
+                    onClick={() => filter(draft, option.id)}
                   >
                     <ListItemIcon
                       sx={{
@@ -383,7 +419,7 @@ export default function StructuresKav() {
             </Alert>
           )}
           <Surface>
-            {results.map((entry) => (
+            {results.slice(0, limit).map((entry) => (
               <GuideEntry
                 key={entry.id}
                 entry={entry}
@@ -392,6 +428,11 @@ export default function StructuresKav() {
                 onShare={handleShare}
               />
             ))}
+            {limit < results.length && (
+              <Button fullWidth onClick={() => setLimit((n) => n + 30)}>
+                {t('显示更多')}
+              </Button>
+            )}
             {!results.length && (
               <Empty
                 title="未找到匹配结果"

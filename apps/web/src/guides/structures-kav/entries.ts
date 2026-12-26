@@ -1,3 +1,4 @@
+import manual from './manual.md?raw';
 export const kavPath = '/guides/structures-kav';
 export const workshop = 'https://steamcommunity.com/sharedfiles/filedetails/?id=3461528683';
 export const changes = 'https://steamcommunity.com/sharedfiles/filedetails/changelog/3461528683';
@@ -34,6 +35,8 @@ export const categories = {
   farm: '自动化生产',
   breed: '孵化与繁育',
   tek: '泰克与寻龙',
+  devices: '物品与机制详解',
+  parts: '建筑部件对照',
 } as const;
 export type Category = keyof typeof categories;
 export interface Entry {
@@ -48,7 +51,7 @@ export interface Entry {
   refs: (keyof typeof sources)[];
 }
 
-export const entries: Entry[] = [
+const questions: Entry[] = [
   {
     id: 'start',
     category: 'start',
@@ -466,3 +469,36 @@ export const entries: Entry[] = [
     refs: ['omni', 'scanner'],
   },
 ];
+
+// 标题作为分享链接，调整说明顺序时保持不变。
+const catalog = manual
+  .split(/^## /m)
+  .slice(1)
+  .flatMap((section): Entry[] => {
+    const [heading = '', ...blocks] = section.split(/^### /m);
+    const group = heading.trim();
+    return blocks.map((block) => {
+      const [name = '', title = '', description, usage] = block
+        .replaceAll('**', '')
+        .replaceAll('`', '')
+        .split(/^(?:中文名|中文描述|用法)：/m)
+        .map((part) => part.trim());
+      const steps = usage
+        ? usage
+            .split(/\n+/)
+            .map((line) => line.replace(/^- /, '').trim())
+            .filter(Boolean)
+        : [];
+      return {
+        id: 'manual-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        category: description ? 'devices' : 'parts',
+        name: name.trim(),
+        title,
+        keywords: [group, title.replace('悬浮', '浮空'), title.replace('悬浮', '浮动')].join(' '),
+        answer: [group, description].filter(Boolean).join(' · '),
+        steps,
+        refs: ['workshop'],
+      };
+    });
+  });
+export const entries: Entry[] = [...questions, ...catalog];
