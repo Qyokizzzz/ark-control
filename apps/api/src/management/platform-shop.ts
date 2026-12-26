@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import type { PlatformRequest as Request, PlatformReceipt as Receipt } from '@ark-control/common';
 import {
   arkShopTimedPoints,
+  shopPrice,
+  shopTier,
   emptyPlayer,
   playerKey,
   playerScope,
@@ -19,11 +21,16 @@ const object = (v?: Json): Record<string, Json> =>
 export function allowed(item: Record<string, Json>, groups: string[]) {
   return (
     !item.Permissions ||
+    (typeof item.Permissions === 'object' && !Array.isArray(item.Permissions)) ||
     (typeof item.Permissions === 'string' &&
       item.Permissions.split(',').some((group) => groups.includes(group.trim())))
   );
 }
-function quote(config: Record<string, Json>, req: Request, groups: string[]) {
+export function quote(
+  config: Record<string, Json>,
+  req: Pick<Request, 'kind' | 'product' | 'amount' | 'quantity'>,
+  groups: string[],
+) {
   const { product, kind, quantity } = req;
   if (!product || ['__proto__', 'prototype', 'constructor'].includes(product))
     return invalid('商品编号无效。');
@@ -31,7 +38,9 @@ function quote(config: Record<string, Json>, req: Request, groups: string[]) {
   const catalog = object(config[section]);
   if (!Object.hasOwn(catalog, product)) return invalid('请发布当前地图的商店配置。');
   const item = object(catalog[product]);
-  if (!allowed(item, groups)) return invalid('缺少商品所需权限。');
+  if ((kind !== 'buy' && typeof item.Permissions === 'object') || !allowed(item, groups))
+    return invalid('缺少商品所需权限。');
+  const tier = shopTier(config, groups);
   // A VIP change after login must never cause a higher charge.
   if (
     kind === 'buy' &&
@@ -40,7 +49,7 @@ function quote(config: Record<string, Json>, req: Request, groups: string[]) {
       const other = object(value);
       return (
         other.GroupId === item.GroupId &&
-        Number(other.Price) < Number(item.Price) &&
+        shopPrice(other, tier) < shopPrice(item, tier) &&
         allowed(other, groups)
       );
     })
@@ -51,7 +60,8 @@ function quote(config: Record<string, Json>, req: Request, groups: string[]) {
     quantity !== 1
   )
     return invalid('此商品只能逐个购买。');
-  const total = kind === 'kit' ? 0 : Number(item.Price) * quantity;
+  const total =
+    kind === 'kit' ? 0 : (kind === 'buy' ? shopPrice(item, tier) : Number(item.Price)) * quantity;
   if (
     !Number.isSafeInteger(total) ||
     total < 0 ||
@@ -204,7 +214,7 @@ export async function platformMessage(
       const reward = object(object(config.General).TimedPointsReward);
       if (
         !reward.Enabled ||
-        !reward.Groups ||
+        (!reward.Groups && !object(config.General).Permissions) ||
         !Number.isFinite(Number(reward.Interval)) ||
         Number(reward.Interval) <= 0
       )

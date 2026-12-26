@@ -55,6 +55,7 @@ export async function checkPlatformShop(root: string, instance: AgentInstance) {
     (!('Version' in metadata) || !(Number(metadata.Version) >= 4.03))
   )
     throw new Error('共享商店配置需要平台版 ArkShop 4.03 或更高版本。');
+  return 'Version' in metadata ? Number(metadata.Version) : 0;
 }
 export class PlatformBridge {
   private busy = false;

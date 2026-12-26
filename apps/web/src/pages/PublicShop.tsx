@@ -15,6 +15,8 @@ import {
   Snackbar,
   Stack,
   Switch,
+  Tab,
+  Tabs,
   TextField,
   Typography,
 } from '@mui/material';
@@ -42,6 +44,7 @@ import { useTranslation } from 'react-i18next';
 import { getPublicShop } from '@/api';
 import { copyText, Empty, PageHeading, PageLoading, Surface } from '@/components';
 import type { ChangeEvent, FocusEvent } from 'react';
+import { unitPrice, offerName, maxCoinChange } from '@ark-control/common';
 import type { PublicShop, PublicProduct } from '@ark-control/common';
 
 const columns = {
@@ -71,11 +74,13 @@ const money = new Intl.NumberFormat('zh-CN');
 
 function ProductRow({
   item,
+  tab,
   label,
   command,
   onCopy,
 }: {
   item: PublicProduct;
+  tab: 'items' | 'kits' | 'sellItems';
   label: string;
   command: string;
   onCopy: (value: string) => Promise<boolean>;
@@ -87,12 +92,14 @@ function ProductRow({
   const Icon = Object.hasOwn(icons, item.resourceType) ? icons[item.resourceType]! : PackageIcon;
   // A shared number can resolve to a higher public price for a player without this offer.
   const product = item.restricted ? item.key : (item.number ?? item.key);
-  const instruction = [command, product, quantity].join(' ');
+  const kit = tab === 'kits';
+  const sell = tab === 'sellItems';
+  const instruction = (kit ? [command, product] : [command, product, quantity]).join(' ');
   const name = item.description.startsWith(label + '-')
     ? item.description.slice(label.length + 1)
     : item.description;
   const parts = name.split(
-    /-(?:Creature|Resource|Structure|Weapon|Armor|Blueprint|Consumable|Saddle|Unlock|Meat|Egg|Kibble|Seed|Ammo)-/,
+    /-(?:Kit|Creature|Resource|Structure|Weapon|Armor|Blueprint|Consumable|Saddle|Unlock|Meat|Egg|Kibble|Seed|Ammo)-/,
   );
   useEffect(() => {
     if (!copied) return;
@@ -151,11 +158,14 @@ function ProductRow({
         <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
           <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
             <Typography fontWeight={650}>{parts[0]}</Typography>
-            {item.restricted && <Chip label="VIP" color="primary" variant="outlined" />}
+            {item.restricted && (
+              <Chip label={item.requirement || 'VIP'} color="primary" variant="outlined" />
+            )}
           </Stack>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
             {item.number !== null ? '#' + item.number : item.key} · {label}
             {parts[1] && ' · ' + parts[1]}
+            {sell && ` · 每份 ${money.format(item.amount ?? 1)} 件`}
             {item.minLevel > 1 && ' · ≥ Lv.' + item.minLevel}
             {item.maxLevel < 999 && ' · ≤ Lv.' + item.maxLevel}
           </Typography>
@@ -168,7 +178,7 @@ function ProductRow({
         justifyContent={{ xs: 'flex-start', md: 'flex-end' }}
         sx={{ color: 'primary.main', '@media (max-width:379px)': { gridColumn: '1/-1' } }}
       >
-        <CoinsIcon size={18} weight="duotone" />
+        {!kit && <CoinsIcon size={18} weight="duotone" />}
         <Typography
           component="span"
           color="text.primary"
@@ -176,46 +186,50 @@ function ProductRow({
           title={t('金币')}
           sx={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}
         >
-          {money.format(item.price * quantity)}
+          {kit ? t('领取') : (sell ? '+' : '') + money.format(item.price * quantity)}
         </Typography>
       </Stack>
-      <TextField
-        value={value}
-        disabled={item.maxQuantity === 1}
-        onFocus={handleQuantityFocus}
-        onBlur={handleQuantityBlur}
-        onChange={handleQuantityChange}
-        slotProps={{
-          htmlInput: { 'aria-label': t('购买数量'), inputMode: 'numeric' },
-          input: {
-            sx: { px: 0.5, '& input': { textAlign: 'center', px: 0 } },
-            startAdornment: (
-              <InputAdornment position="start" sx={{ mr: 0 }}>
-                <IconButton
-                  size="small"
-                  aria-label={t('减少数量')}
-                  disabled={quantity <= 1}
-                  onClick={handleDecreaseClick}
-                >
-                  <MinusIcon size={16} />
-                </IconButton>
-              </InputAdornment>
-            ),
-            endAdornment: (
-              <InputAdornment position="end" sx={{ ml: 0 }}>
-                <IconButton
-                  size="small"
-                  aria-label={t('增加数量')}
-                  disabled={quantity >= item.maxQuantity}
-                  onClick={handleIncreaseClick}
-                >
-                  <PlusIcon size={16} />
-                </IconButton>
-              </InputAdornment>
-            ),
-          },
-        }}
-      />
+      {kit ? (
+        <Typography textAlign="center">初始 {item.amount} 次</Typography>
+      ) : (
+        <TextField
+          value={value === '' ? '' : String(quantity)}
+          disabled={item.maxQuantity === 1}
+          onFocus={handleQuantityFocus}
+          onBlur={handleQuantityBlur}
+          onChange={handleQuantityChange}
+          slotProps={{
+            htmlInput: { 'aria-label': sell ? t('回收份数') : t('购买数量'), inputMode: 'numeric' },
+            input: {
+              sx: { px: 0.5, '& input': { textAlign: 'center', px: 0 } },
+              startAdornment: (
+                <InputAdornment position="start" sx={{ mr: 0 }}>
+                  <IconButton
+                    size="small"
+                    aria-label={t('减少数量')}
+                    disabled={quantity <= 1}
+                    onClick={handleDecreaseClick}
+                  >
+                    <MinusIcon size={16} />
+                  </IconButton>
+                </InputAdornment>
+              ),
+              endAdornment: (
+                <InputAdornment position="end" sx={{ ml: 0 }}>
+                  <IconButton
+                    size="small"
+                    aria-label={t('增加数量')}
+                    disabled={quantity >= item.maxQuantity}
+                    onClick={handleIncreaseClick}
+                  >
+                    <PlusIcon size={16} />
+                  </IconButton>
+                </InputAdornment>
+              ),
+            },
+          }}
+        />
+      )}
       <Button
         variant="outlined"
         title={instruction}
@@ -246,18 +260,42 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
   const [page, setPage] = useState(1);
   const [notice, setNotice] = useState('');
   const [manual, setManual] = useState('');
+  const [tab, setTab] = useState<'items' | 'kits' | 'sellItems'>('items');
+  const products = tab === 'items';
+  const label = products ? '商品' : tab === 'kits' ? '礼包' : '回收';
+  const requested = params
+    .get('vip')
+    ?.replace(/^(\d+)$/, 'vip$1')
+    .toLowerCase();
+  const tier =
+    shop.priceMultipliers && !personal
+      ? (shop.vipLevels.find((k) => k.toLowerCase() === requested) ?? 'Default')
+      : (shop.previewVip ?? 'Default');
+  const priceMultiplier = shop.priceMultipliers?.[tier] ?? 1;
   const rows = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return shop.items.filter(
-      (i) =>
-        (personal || shop.previewVip || showOffers || !i.restricted) &&
-        (!type || type === i.resourceType) &&
-        (!term ||
-          i.description.toLowerCase().includes(term) ||
-          i.key.toLowerCase().includes(term) ||
-          (i.number !== null && String(i.number) === term)),
-    );
-  }, [shop, personal, showOffers, type, query]);
+    return shop[tab]
+      .filter(
+        (i) =>
+          (!products || personal || shop.previewVip || showOffers || !i.restricted) &&
+          (!products || !type || type === i.resourceType) &&
+          (!term ||
+            i.description.toLowerCase().includes(term) ||
+            i.key.toLowerCase().includes(term) ||
+            (i.number !== null && String(i.number) === term)),
+      )
+      .map((i) => {
+        if (!products || i.basePrice === undefined) return i;
+        const rate = i.multipliers?.[tier] ?? priceMultiplier;
+        const price = unitPrice(i.basePrice, rate);
+        return {
+          ...i,
+          price,
+          description: offerName(i.description, tier, rate),
+          maxQuantity: i.singleOnly ? 1 : Math.min(10000, Math.floor(maxCoinChange / price)),
+        };
+      });
+  }, [shop, personal, showOffers, type, query, tab, products, tier, priceMultiplier]);
   const labels = new Map(shop.resourceTypes.map((t) => [t.resourceType, t.description]));
   const handleCopy = useCallback(
     async (text: string) => {
@@ -287,7 +325,7 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
     },
     [setQuery],
   );
-  const handleVipChange = useCallback(
+  const setPriceMultiplier = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
       const next = new URLSearchParams(params);
       if (e.target.value) next.set('vip', e.target.value);
@@ -309,6 +347,20 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
   return (
     <>
       <Surface>
+        <Tabs
+          value={tab}
+          onChange={(_, next) => {
+            setTab(next);
+            setPage(1);
+            setQuery('');
+            setManual('');
+          }}
+          sx={{ px: 2, borderBottom: 1, borderColor: 'divider' }}
+        >
+          <Tab label={t('商品')} value="items" />
+          <Tab label={t('礼包')} value="kits" />
+          <Tab label={t('回收')} value="sellItems" />
+        </Tabs>
         <Stack
           direction="row"
           alignItems="center"
@@ -316,27 +368,29 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
           gap={2}
           sx={{ p: { xs: 2, sm: 3 } }}
         >
-          <TextField
-            select
-            label={t('商品种类')}
-            value={type}
-            onChange={handleTypeChange}
-            sx={{ flex: { xs: '1 1 120px', md: '0 0 164px' } }}
-            slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
-          >
-            <MenuItem value="">{t('全部种类')}</MenuItem>
-            {shop.resourceTypes.map((option) => (
-              <MenuItem key={option.resourceType} value={option.resourceType}>
-                {option.description}
-              </MenuItem>
-            ))}
-          </TextField>
-          {hasTiers && (
+          {products && (
+            <TextField
+              select
+              label={t('商品种类')}
+              value={type}
+              onChange={handleTypeChange}
+              sx={{ flex: { xs: '1 1 120px', md: '0 0 164px' } }}
+              slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
+            >
+              <MenuItem value="">{t('全部种类')}</MenuItem>
+              {shop.resourceTypes.map((option) => (
+                <MenuItem key={option.resourceType} value={option.resourceType}>
+                  {option.description}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
+          {products && hasTiers && (
             <TextField
               select
               label={t('VIP 等级')}
-              value={shop.previewVip ?? ''}
-              onChange={handleVipChange}
+              value={tier === 'Default' ? '' : tier}
+              onChange={setPriceMultiplier}
               sx={{ flex: { xs: '1 1 120px', md: '0 0 148px' } }}
               slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
             >
@@ -350,7 +404,7 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
           )}
           <TextField
             type="search"
-            label={t('搜索商品')}
+            label={t('搜索' + label)}
             placeholder={t('名称、编号或 Key')}
             value={query}
             onChange={handleQueryChange}
@@ -365,7 +419,7 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
               },
             }}
           />
-          {hasTiers && !shop.previewVip && (
+          {products && !shop.priceMultipliers && hasTiers && !shop.previewVip && (
             <FormControlLabel
               sx={{ mr: 0 }}
               control={<Switch size="small" checked={showOffers} onChange={handleOffersChange} />}
@@ -393,23 +447,32 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
             textAlign: 'center',
           }}
         >
-          <Box textAlign="left">{t('商品')}</Box>
-          <Box textAlign="right">{t('合计 · 金币')}</Box>
-          <Box>{t('数量 / 份')}</Box>
+          <Box textAlign="left">{t(label)}</Box>
+          <Box textAlign="right">
+            {tab === 'kits'
+              ? t('操作')
+              : tab === 'sellItems'
+                ? t('回收所得 · 金币')
+                : t('合计 · 金币')}
+          </Box>
+          <Box>{tab === 'kits' ? t('初始次数') : t('数量 / 份')}</Box>
           <Box>{t('游戏指令')}</Box>
         </Box>
         <Box component="ul" sx={{ p: 0, m: 0, listStyle: 'none' }}>
           {rows.slice((page - 1) * pageSize, page * pageSize).map((i) => (
             <Product
-              key={i.key}
+              key={tab + ':' + i.key}
+              tab={tab}
               item={i}
-              label={labels.get(i.resourceType) ?? i.resourceType}
-              command={shop.command}
+              label={products ? (labels.get(i.resourceType) ?? i.resourceType) : label}
+              command={
+                products ? shop.command : tab === 'kits' ? shop.kitCommand : shop.sellCommand
+              }
               onCopy={handleCopy}
             />
           ))}
         </Box>
-        {!rows.length && <Empty title="没有符合条件的商品" />}
+        {!rows.length && <Empty title={'没有符合条件的' + label} />}
         {rows.length > pageSize && (
           <>
             <Divider />
@@ -436,7 +499,10 @@ function Catalog({ shop, personal, filters }: { shop: PublicShop } & ViewProps) 
 }
 
 function PublicView({ url, personal, filters }: { url: string } & ViewProps) {
-  const [shop, setShop] = useState<PublicShop>();
+  const [loaded, setLoaded] = useState<{ url: string; shop: PublicShop }>();
+  const shop = loaded?.shop.priceMultipliers || loaded?.url === url ? loaded?.shop : undefined;
+  // The v7 response contains every tier. Only legacy offers need a new request on VIP changes.
+  const requestUrl = loaded?.shop.priceMultipliers ? loaded.url : url;
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
 
@@ -447,16 +513,16 @@ function PublicView({ url, personal, filters }: { url: string } & ViewProps) {
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    getPublicShop(url, controller.signal)
+    getPublicShop(requestUrl, controller.signal)
       .then((result) => {
-        if (!controller.signal.aborted) setShop(result);
+        if (!controller.signal.aborted) setLoaded({ url: requestUrl, shop: result });
       })
       .catch((failure: unknown) => {
         if (!controller.signal.aborted)
           setError(failure instanceof Error ? failure.message : '商店暂时不可用。');
       });
     return () => controller.abort();
-  }, [url, retry]);
+  }, [requestUrl, retry]);
   if (error)
     return (
       <Alert
@@ -485,9 +551,9 @@ export default function PublicShopPage() {
 
   const url = '/shop-public/' + encodeURIComponent(groupId) + (query.size ? '?' + query : '');
   const description = personal
-    ? '已按玩家权限显示每组最低价。复制指令后，粘贴到游戏聊天框发送。'
+    ? '已按玩家权限显示价格。复制指令后，粘贴到游戏聊天框发送。'
     : query.has('vip')
-      ? '正在预览该等级的最低价。复制指令后，粘贴到游戏聊天框发送。'
+      ? '正在预览该等级的商品价格。复制指令后，粘贴到游戏聊天框发送。'
       : '按份购买，实际价格以游戏内结算为准。复制指令后，粘贴到游戏聊天框发送。';
   return (
     <Container component="main" maxWidth="lg" sx={{ py: { xs: 3, md: 5 } }}>
@@ -507,7 +573,12 @@ export default function PublicShopPage() {
           </Stack>
         }
       />
-      <PublicView key={url} url={url} personal={personal} filters={filters} />
+      <PublicView
+        key={JSON.stringify([groupId, params.get('workspace'), params.get('steamid')])}
+        url={url}
+        personal={personal}
+        filters={filters}
+      />
     </Container>
   );
 }

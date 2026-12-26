@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import mysql from 'mysql2/promise';
-import { platformRequestSchema, playerKey, validateShopConfig } from '@ark-control/common';
+import {
+  arkShopTimedPoints,
+  offerName,
+  platformRequestSchema,
+  playerKey,
+  validateShopConfig,
+} from '@ark-control/common';
 import { ManagementService } from './management.service';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
 import { Database } from '../infrastructure/database';
-import { finishPlatformOrder, platformMessage } from './platform-shop';
+import { quote, finishPlatformOrder, platformMessage } from './platform-shop';
 import { publicCatalog, loadPublicShop } from './public-shop';
 import { courierPrice, newCode } from './courier';
 import { applyChange } from './platform-wallet';
@@ -36,6 +42,41 @@ vi.mock('@/infrastructure', () => ({
 vi.mock('@/infrastructure/errors', async () => import('@/infrastructure'));
 vi.mock('@/infrastructure/schema', async () => import('../infrastructure/schema'));
 vi.mock('@/workspaces/context', async () => import('../workspaces/context'));
+
+it('uses tier pricing for products only and keeps kit permissions and sale lots', () => {
+  const config = {
+    General: {
+      Permissions: {
+        Default: { PriceMultiplier: 1 },
+        god: { PriceMultiplier: 0.5, Amount: 50000 },
+      },
+    },
+    ShopItems: {
+      a: { Type: 'item', Price: 11, ResourceType: 'weapon' },
+      b: { Type: 'item', Price: 20, Permissions: { god: 1 } },
+    },
+    Kits: { k: { Permissions: 'god', DefaultAmount: 1 } },
+    SellItems: { s: { Price: 60, Amount: 3 } },
+  };
+  expect(validateShopConfig(config)).toEqual([]);
+  const buy = { kind: 'buy' as const, product: 'a', quantity: 2, amount: 12 };
+  expect(quote(config, buy, ['god']).total).toBe(12);
+  expect(() => quote(config, buy, ['Default'])).toThrow();
+  expect(quote(config, { ...buy, product: 'b', amount: 40 }, ['god']).total).toBe(40);
+  expect(quote(config, { ...buy, kind: 'sell', product: 's', amount: 120 }, ['god']).total).toBe(
+    120,
+  );
+  expect(arkShopTimedPoints(config, ['god'])).toBe(50000);
+  expect(offerName('Rex', 'god', 0.5)).toBe('Rex · GOD 50%折扣');
+  const preview = publicCatalog(config, undefined, 'god');
+  expect(preview.items.map((x) => x.price).sort((a, b) => a - b)).toEqual([6, 20]);
+  expect(preview.kits[0]).toMatchObject({ requirement: 'god', price: 0 });
+  expect(preview.sellItems[0]).toMatchObject({ amount: 3, price: 60 });
+  expect(publicCatalog(config, null, 'god').items.find((x) => x.key === 'a')?.price).toBe(11);
+  expect(
+    validateShopConfig({ ...config, ShopItems: { a: { Price: 1, Permissions: { god: -1 } } } }),
+  ).not.toEqual([]);
+});
 
 const element = {
   Type: 'item',

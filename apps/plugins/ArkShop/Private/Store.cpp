@@ -355,6 +355,7 @@ namespace ArkShop::Store
 			}
 
 			auto item_entry = item_entry_iter.value();
+            item_entry["Price"] = Catalog::Price(item_entry, Catalog::PlayerTier(config, Platform::Groups(steam_id)));
 
 			const std::string type = item_entry.value("Type", "");
 
@@ -513,7 +514,9 @@ namespace ArkShop::Store
 			return;
 		}
 
-		const auto items_list = Catalog::Visible(config["ShopItems"], Platform::Groups(ArkApi::IApiUtils::GetSteamIdFromController(player_controller)));
+		const auto groups = Platform::Groups(ArkApi::IApiUtils::GetSteamIdFromController(player_controller));
+        const auto tier = Catalog::PlayerTier(config, groups);
+        const auto items_list = Catalog::Visible(config["ShopItems"], groups);
 
 		const int items_per_page = config["General"].value("ItemsPerPage", 20);
 		const float display_time = config["General"].value("ShopDisplayTime", 15.0f);
@@ -533,9 +536,9 @@ namespace ArkShop::Store
 			const auto& [number, iter] = items_list[index];
 			const auto& item = iter.value();
 
-			const int price = item["Price"];
+			const int price = Catalog::Price(item, tier);
 			const std::string type = item["Type"];
-			const std::wstring description = ArkApi::Tools::Utf8Decode(item.value("Description", "No description"));
+			const std::wstring description = ArkApi::Tools::Utf8Decode(Catalog::Description(item, tier));
 
 			if (type == "dino")
 			{
@@ -597,7 +600,9 @@ namespace ArkShop::Store
 			return;
 		}
 
-		const auto items_list = Catalog::Visible(config["ShopItems"], Platform::Groups(ArkApi::IApiUtils::GetSteamIdFromController(player_controller)));
+		const auto groups = Platform::Groups(ArkApi::IApiUtils::GetSteamIdFromController(player_controller));
+        const auto tier = Catalog::PlayerTier(config, groups);
+        const auto items_list = Catalog::Visible(config["ShopItems"], groups);
 
 		const int items_per_page = config["General"].value("ShopFindLimit", config["General"].value("ItemsPerPage", 20));
 		const float display_time = config["General"].value("ShopFindDisplayTime", config["General"].value("ShopDisplayTime", 15.0f));
@@ -614,9 +619,9 @@ namespace ArkShop::Store
 			if (findCaseInsensitive(key, searchTerm))
 				found = true;
 
-			const int price = item["Price"];
+			const int price = Catalog::Price(item, tier);
 			const std::string type = item["Type"];
-			const std::wstring description = ArkApi::Tools::Utf8Decode(item.value("Description", "No description"));
+			const std::wstring description = ArkApi::Tools::Utf8Decode(Catalog::Description(item, tier));
 
 			if (!found && findCaseInsensitive(description, searchTerm))
 				found = true;

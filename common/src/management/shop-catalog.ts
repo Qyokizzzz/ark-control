@@ -11,11 +11,21 @@ export type PublicProduct = {
   minLevel: number;
   maxLevel: number;
   restricted: boolean;
+  singleOnly?: boolean;
+  basePrice?: number;
+  multipliers?: Record<string, number>;
+  requirement?: string;
+  amount?: number;
 };
 export type PublicShop = {
   resourceTypes: ShopResourceType[];
   items: PublicProduct[];
   command: string;
+  kits: PublicProduct[];
+  sellItems: PublicProduct[];
+  kitCommand: string;
+  sellCommand: string;
+  priceMultipliers?: Record<string, number>;
   vipLevels: string[];
   previewVip?: string;
 };
@@ -42,19 +52,22 @@ const names = new Map([
 export const shopRecord = (v?: Json): Record<string, Json> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 export function productResourceType(item: Record<string, Json>) {
-  if (typeof item.resourceType === 'string' && item.resourceType.trim())
-    return item.resourceType.trim();
+  const type = item.ResourceType ?? item.resourceType;
+  if (typeof type === 'string' && type.trim()) return type.trim();
   if (item.ImprintPotion) return 'consumable';
   const prefix = String(item.Description ?? '').split('-')[0] ?? '';
   return names.get(prefix) ?? (item.Type === 'dino' ? 'creature' : 'other');
 }
 
 export function resourceTypes(config: Record<string, Json>) {
-  const configured = shopRecord(config.General).resourceTypes;
+  const general = shopRecord(config.General);
+  const configured = general.ResourceTypes ?? general.resourceTypes;
   const types = new Map<string, string>();
   if (Array.isArray(configured))
     for (const entry of configured) {
-      const { resourceType, description } = shopRecord(entry);
+      const e = shopRecord(entry);
+      const resourceType = e.ResourceType ?? e.resourceType,
+        description = e.Description ?? e.description;
       if (
         typeof resourceType === 'string' &&
         typeof description === 'string' &&
@@ -76,6 +89,7 @@ export function classifyShop(config: Record<string, Json>) {
   const entries = shopRecord(config.ShopItems);
   if (!Object.keys(entries).length) return config;
   const general = shopRecord(config.General);
+  if (general.ResourceTypes !== undefined || general.Permissions !== undefined) return config;
   return {
     ...config,
     General: { ...general, resourceTypes: resourceTypes(config) },
@@ -86,4 +100,33 @@ export function classifyShop(config: Record<string, Json>) {
       }),
     ),
   };
+}
+
+export function shopTier(config: Record<string, Json>, groups: readonly string[]) {
+  const tiers = shopRecord(shopRecord(config.General).Permissions);
+  let name = 'Default',
+    multiplier = Number(shopRecord(tiers.Default).PriceMultiplier ?? 1);
+  for (const key of groups) {
+    if (key === 'Default' || !Object.hasOwn(tiers, key)) continue;
+    const rate = Number(shopRecord(tiers[key]).PriceMultiplier ?? 1);
+    if (name === 'Default' || rate < multiplier || (rate === multiplier && key < name)) {
+      name = key;
+      multiplier = rate;
+    }
+  }
+  return { name, multiplier };
+}
+
+export function unitPrice(price: number, multiplier: number) {
+  return price > 0
+    ? Math.max(1, Math.floor((price * Math.round(multiplier * 1_000_000) + 500_000) / 1_000_000))
+    : price;
+}
+export function shopPrice(item: Record<string, Json>, tier: ReturnType<typeof shopTier>) {
+  const multiplier = Number(shopRecord(item.Permissions)[tier.name] ?? tier.multiplier);
+  return unitPrice(Number(item.Price), multiplier);
+}
+export function offerName(name: string, tier: string, multiplier: number) {
+  if (multiplier >= 1) return name;
+  return `${name} · ${tier.toUpperCase()} ${Number(((1 - multiplier) * 100).toFixed(4))}%折扣`;
 }

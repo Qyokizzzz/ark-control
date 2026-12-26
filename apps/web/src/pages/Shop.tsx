@@ -12,13 +12,14 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { CaretDownIcon, CaretUpIcon, InfoIcon } from '@phosphor-icons/react';
+import { ArrowSquareOutIcon, CaretDownIcon, CaretUpIcon, InfoIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import {
   arkShopUiKeys,
   arkShopUiKeySchema,
   instanceTarget,
   publicShopConfig,
+  shopRecord,
   validateShopConfig,
 } from '@ark-control/common';
 import type { Json } from '@ark-control/common';
@@ -141,6 +142,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
   const listPrefix = useId();
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [editingTiers, setEditingTiers] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const { config, parseError } = useMemo(() => {
     let config: Record<string, Json> = {};
@@ -248,10 +250,14 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       const value: unknown = JSON.parse(String(values.definition));
       if (!value || typeof value !== 'object' || Array.isArray(value))
         throw new Error(t('商品定义必须是 JSON 对象。'));
+      if (category !== 'Kits' && !String(values.price ?? '').trim())
+        throw new Error(t('请填写价格。'));
       const item = {
         ...value,
         Description: String(values.description),
-        Price: Number(values.price),
+        ...(category === 'Kits' && String(values.price ?? '').trim() === ''
+          ? {}
+          : { Price: Number(values.price) }),
       };
       if (edit && typeof edit === 'object' && (edit.id !== id || edit.category !== category)) {
         const previous = draft[edit.category];
@@ -272,6 +278,7 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
       (link) => link.platformPublication === data.platformPublication && !link.syncError,
     ).length ?? 0;
   const errors = data?.links.filter((link) => link.syncError) ?? [];
+  const tiers = shopRecord(shopRecord(config.General).Permissions);
   const current = edit && typeof edit === 'object' ? edit : null;
   return (
     <>
@@ -279,23 +286,6 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
         {t('同一互通组共享商品、礼包、回收和热键。草稿仅在发布后生效。')}
       </Typography>
       <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center" sx={{ mb: 3 }}>
-        {scopeId.startsWith('cluster:') && data?.platformPublication && workspaceId && (
-          <Button
-            component={Link}
-            variant="outlined"
-            size="small"
-            target="_blank"
-            rel="noopener noreferrer"
-            to={
-              '/shop-public/' +
-              encodeURIComponent(scopeId.slice(8)) +
-              '?workspace=' +
-              encodeURIComponent(workspaceId)
-            }
-          >
-            {t('打开公开商店')}
-          </Button>
-        )}
         <Chip label={`${t('草稿版本')} ${draftRevision}${dirty ? ' · ' + t('未保存') : ''}`} />
         <Chip
           label={`${t('已发布版本')} ${!data?.platformPublication ? '—' : (data?.shop?.publishedRevision ?? '—')}`}
@@ -315,6 +305,23 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
             </MenuItem>
           ))}
         </TextField>
+        {scopeId.startsWith('cluster:') && data?.platformPublication && workspaceId && (
+          <Button
+            component={Link}
+            variant="outlined"
+            startIcon={<ArrowSquareOutIcon size={18} />}
+            target="_blank"
+            rel="noopener noreferrer"
+            to={
+              '/shop-public/' +
+              encodeURIComponent(scopeId.slice(8)) +
+              '?workspace=' +
+              encodeURIComponent(workspaceId)
+            }
+          >
+            {t('打开公开商店')}
+          </Button>
+        )}
         <Button disabled={!canEdit} onClick={importClick}>
           {t('导入 JSON')}
         </Button>
@@ -356,6 +363,65 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
         </Alert>
       )}
       <Stack gap={3} sx={{ mt: 3 }}>
+        {Object.keys(tiers).length > 0 && (
+          <Surface>
+            <Stack gap={2} sx={{ p: 3 }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between">
+                <Typography variant="h5">{t('VIP 价格倍率')}</Typography>
+                <Button disabled={!canEdit || !!parseError} onClick={() => setEditingTiers(true)}>
+                  {t('编辑倍率')}
+                </Button>
+              </Stack>
+              <Typography variant="body2" color="text.secondary">
+                每份价格按基础价乘以倍率，四舍五入到整数金币，最低 1 金币。商品 Permissions
+                中同等级的倍率优先，填 1 可取消该等级折扣。
+              </Typography>
+              <Stack direction="row" gap={1} flexWrap="wrap">
+                {Object.entries(tiers).map(([key, row]) => (
+                  <Chip
+                    key={key}
+                    variant="outlined"
+                    label={
+                      (key === 'Default' ? t('普通玩家') : key.toUpperCase()) +
+                      ' × ' +
+                      String(shopRecord(row).PriceMultiplier)
+                    }
+                  />
+                ))}
+              </Stack>
+            </Stack>
+          </Surface>
+        )}
+        {editingTiers && (
+          <FormDialog
+            title="编辑 VIP 价格倍率"
+            fields={Object.keys(tiers).map((key) => ({
+              key,
+              label: key === 'Default' ? '普通玩家' : key.toUpperCase(),
+              kind: 'number' as const,
+              min: 0.000001,
+              max: 1,
+              step: '0.000001',
+              required: true,
+            }))}
+            initial={Object.fromEntries(
+              Object.entries(tiers).map(([key, row]) => [
+                key,
+                String(shopRecord(row).PriceMultiplier),
+              ]),
+            )}
+            onClose={() => setEditingTiers(false)}
+            onSubmit={async (values) => {
+              const draft = parseConfig(draftText);
+              const permissions = shopRecord(shopRecord(draft.General).Permissions);
+              for (const [key, row] of Object.entries(permissions))
+                shopRecord(row).PriceMultiplier = Number(values[key]);
+              const errors = validateShopConfig(draft);
+              if (errors.length) throw new Error(errors.join('\n'));
+              setDraft(JSON.stringify(draft, null, 2));
+            }}
+          />
+        )}
         {categories.map((category) => {
           const collapsed = collapsedLists[category] === true;
           const label = t(labels[category]);
@@ -451,25 +517,26 @@ function ArkShopEditor({ canEdit }: { canEdit: boolean }) {
             { key: 'description', label: '描述', required: true },
             {
               key: 'price',
-              label: '价格',
+              label: '基础价格（仅领取的礼包留空）',
               kind: 'number',
               min: 0,
               step: '1',
-              required: true,
+              required: false,
             },
             {
               key: 'definition',
               label: '发放内容与其他字段（JSON）',
               kind: 'textarea',
               required: true,
-              helper: '保留 Type、Items、Dinos、Commands、Permissions 等实际插件字段。',
+              helper:
+                '商品可用 Permissions 覆盖等级倍率，例如 { "vip1": 1, "svip": 0.8 }。未指定的等级使用 General.Permissions 中的 PriceMultiplier。礼包权限仍为字符串。',
             },
           ]}
           initial={{
             category: current?.category ?? 'ShopItems',
             id: current?.id ?? '',
             description: String(current?.value.Description ?? ''),
-            price: String(current?.value.Price ?? 100),
+            price: String(current?.value.Price ?? (current?.category === 'Kits' ? '' : 100)),
             definition: current
               ? JSON.stringify(
                   Object.fromEntries(

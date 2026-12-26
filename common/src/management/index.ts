@@ -1,3 +1,4 @@
+import { shopRecord } from './shop-catalog';
 import { z } from 'zod';
 import type { GameBranch, Instance, Json, PlayerScope } from '@common/types';
 
@@ -104,11 +105,38 @@ export function validateShopConfig(config: Record<string, Json>): string[] {
   )
     errors.push('General 必须是对象。');
   const general = config.General;
+  const settings = shopRecord(general);
+  const rate = z
+    .number()
+    .gt(0)
+    .max(1)
+    .refine((n) => Math.round(n * 1e6) / 1e6 === n);
+  const tiers = shopRecord(settings.Permissions);
+  if (settings.Permissions !== undefined) {
+    if (!Object.hasOwn(tiers, 'Default')) errors.push('General.Permissions 必须包含 Default。');
+    for (const [name, v] of Object.entries(tiers)) {
+      if (
+        !/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(name) ||
+        !z
+          .object({
+            PriceMultiplier: rate,
+            Amount: z.number().int().nonnegative().optional(),
+            CheckIn: z.number().int().nonnegative().optional(),
+          })
+          .safeParse(v).success
+      )
+        errors.push(
+          'General.Permissions.' +
+            name +
+            ' 请设置有效的倍率 (0, 1]（最多六位小数）及非负整数奖励。',
+        );
+    }
+  }
   if (
     general &&
     typeof general === 'object' &&
     !Array.isArray(general) &&
-    general.resourceTypes !== undefined
+    (general.ResourceTypes ?? general.resourceTypes) !== undefined
   ) {
     const types = z
       .array(
@@ -117,9 +145,16 @@ export function validateShopConfig(config: Record<string, Json>): string[] {
           description: z.string().trim().min(1).max(80),
         }),
       )
-      .safeParse(general.resourceTypes);
+      .safeParse(
+        Array.isArray(general.ResourceTypes)
+          ? general.ResourceTypes.map((raw) => {
+              const row = shopRecord(raw);
+              return { resourceType: row.ResourceType, description: row.Description };
+            })
+          : (general.ResourceTypes ?? general.resourceTypes),
+      );
     if (!types.success || new Set(types.data.map((t) => t.resourceType)).size !== types.data.length)
-      errors.push('General.resourceTypes 必须包含唯一的 resourceType 和非空 description。');
+      errors.push('General.ResourceTypes 必须包含唯一的 resourceType 和非空 description。');
   }
   for (const category of ['ShopItems', 'SellItems', 'Kits']) {
     const entries = config[category];
@@ -136,17 +171,25 @@ export function validateShopConfig(config: Record<string, Json>): string[] {
         errors.push(`${id} 必须是商品对象。`);
         continue;
       }
+      if (
+        category !== 'ShopItems' &&
+        value.Permissions !== undefined &&
+        typeof value.Permissions !== 'string'
+      )
+        errors.push(id + ' 的 Permissions 必须是权限字符串。');
       if (category === 'ShopItems') {
-        if (
-          value.resourceType !== undefined &&
-          (typeof value.resourceType !== 'string' ||
-            !value.resourceType.trim() ||
-            value.resourceType.length > 64)
-        )
-          errors.push(id + ' 的 resourceType 无效。');
+        const type = value.ResourceType ?? value.resourceType;
+        if (type !== undefined && (typeof type !== 'string' || !type.trim() || type.length > 64))
+          errors.push(id + ' 的 ResourceType 无效。');
         const { GroupId: group = id, ItemNumber: number, Permissions: permissions } = value;
-        if (permissions !== undefined && typeof permissions !== 'string')
-          errors.push(id + ' 的 Permissions 必须为字符串。');
+        if (permissions !== undefined && typeof permissions !== 'string') {
+          if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions))
+            errors.push(id + ' 的 Permissions 必须为倍率对象或旧版权限字符串。');
+          else
+            for (const [name, v] of Object.entries(permissions))
+              if (!Object.hasOwn(tiers, name) || !rate.safeParse(v).success)
+                errors.push(id + '.Permissions.' + name + ' 必须使用已配置的等级和 (0, 1] 倍率。');
+        }
         if (
           typeof group !== 'string' ||
           (value.GroupId !== undefined && !/^[a-zA-Z0-9_-]{1,80}$/.test(group))
@@ -215,7 +258,7 @@ export function arkShopTimedPoints(config: Record<string, Json>, permissions: re
   const object = (value: Json | undefined) =>
     value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
   const rewards = object(object(config.General)?.TimedPointsReward);
-  const groups = object(rewards?.Groups);
+  const groups = object(object(config.General)?.Permissions) ?? object(rewards?.Groups);
   if (!groups) throw new Error('目标地图未配置 ArkShop VIP 回馈，请让服主检查商店设置。');
   let points = 0;
   for (const name of new Set(['Default', ...permissions])) {

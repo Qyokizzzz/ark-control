@@ -37,7 +37,24 @@ function EntryRow({
           <Typography fontWeight={650}>{entryName(entry)}</Typography>
           <Typography variant="body2" color="text.secondary">
             {value.ItemNumber ? '#' + String(value.ItemNumber) + ' · ' : ''}
-            {id} · {t('价格')} {String(value.Price ?? '—')} · {String(value.Type ?? category)}
+            {id} ·{' '}
+            {category === 'Kits'
+              ? t('初始次数') + ' ' + String(value.DefaultAmount ?? 0)
+              : category === 'SellItems'
+                ? t('每份') +
+                  ' ' +
+                  String(value.Amount ?? 1) +
+                  ' · ' +
+                  t('回收价') +
+                  ' ' +
+                  String(value.Price ?? '—')
+                : t('基础价') + ' ' + String(value.Price ?? '—')}{' '}
+            · {String(value.Type ?? category)}
+            {typeof value.Permissions === 'string' && ' · ' + value.Permissions}
+            {category === 'ShopItems' &&
+              value.Permissions &&
+              typeof value.Permissions === 'object' &&
+              ' · ' + t('独立倍率')}
           </Typography>
         </Box>
         <Stack direction="row" sx={{ flexShrink: 0, flexWrap: 'wrap' }}>

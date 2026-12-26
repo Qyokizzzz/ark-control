@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { maxCoinChange, type Json } from '@ark-control/common';
+import { shopPrice, shopTier, maxCoinChange, type Json } from '@ark-control/common';
 import type { Connection, Database } from '@/infrastructure';
 import { invalid } from './platform-wallet';
 
@@ -17,6 +17,7 @@ export function courierPrice(
     product === 'element' ? 'PrimalItemResource_Element' : 'PrimalItemResource_ElementShard';
   const blueprint =
     "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/" + name + '.' + name + "'";
+  const tier = shopTier(config, groups);
   let fee = Infinity;
   for (const raw of Object.values(object(config.ShopItems))) {
     const item = object(raw);
@@ -29,13 +30,14 @@ export function courierPrice(
       continue;
     if (
       item.Permissions &&
+      typeof item.Permissions !== 'object' &&
       (typeof item.Permissions !== 'string' ||
         !item.Permissions.split(',').some((g) => groups.includes(g.trim())))
     )
       continue;
     const spec = object(item.Items[0]);
     const count = Number(spec.Amount ?? 1);
-    const price = Number(item.Price);
+    const price = shopPrice(item, tier);
     if (
       spec.Blueprint !== blueprint ||
       spec.ForceBlueprint ||

@@ -19,6 +19,12 @@ int main(int argc, char** argv) {
     if (Page(config,{1,1,12,"weapon","霰弹"},{"Default"},0).at("products").at(0).at("productKey")!="gun") return 3;
     if (Page(config,{1,1,12,"weapon","rex"},{},0).at("totalPages")!=0) return 4;
     if (Page(config,{1,9,1},{},0).at("products").at(0).at("productId")!=2) return 5;
+    config["General"]["Permissions"]={{"Default",{{"PriceMultiplier",1}}},{"god",{{"PriceMultiplier",0.5}}}};
+    config["ShopItems"]["gun"]["Permissions"]={{"god",1}};
+    config["ShopItems"]["rex"]["Price"]=11;
+    auto page=Page(config,{},{"god"},0);
+    if (page["vipLevel"]!="GOD" || page["products"][0]["productPrice"]!=100 ||
+        page["products"][1]["productPrice"]!=6 || page["products"][1]["productDiscount"]!=50) return 6;
     if (argc==2) {
         std::ifstream(argv[1]) >> config;
         const std::vector<std::string> groups{"Default","vip2","vip3","vip4","vip5","svip"};

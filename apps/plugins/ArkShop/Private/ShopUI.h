@@ -35,11 +35,12 @@ inline std::string VipLabel(const std::vector<std::string>& groups) {
 // Only pass groups and balance obtained from the server for the requesting player.
 inline Json Page(const Json& config, const Query& q, const std::vector<std::string>& groups, int coins) {
     const auto& items = config.at("ShopItems");
+    const auto tier = Catalog::PlayerTier(config,groups);
     auto rows = Catalog::Visible(items, groups);
     const auto keyword = Fold(q.keyword);
     std::erase_if(rows, [&](const Catalog::Listing& row) {
         const auto& item = *row.item;
-        if (!q.resourceType.empty() && item.value("resourceType","") != q.resourceType) return true;
+        if (!q.resourceType.empty() && item.value("ResourceType",item.value("resourceType","")) != q.resourceType) return true;
         return !keyword.empty() && std::to_string(row.number) != keyword &&
             Fold(row.item.key()).find(keyword) == std::string::npos &&
             Fold(item.value("Description","")).find(keyword) == std::string::npos;
@@ -53,11 +54,11 @@ inline Json Page(const Json& config, const Query& q, const std::vector<std::stri
     Json products = Json::array();
     for (int i = start; i < std::min(total, start + size); ++i) {
         const auto& [id, it] = rows[i];
-        const int price = it->at("Price");
+        const int price = Catalog::Price(*it,tier);
         const auto group = Catalog::Group(it);
         const auto base = items.find(group);
-        int discount = 0;
-        if (base != items.end() && Catalog::Group(base) == group && base->value("Permissions","").empty()) {
+        int discount = (1000000-Catalog::Rate(*it,tier)+5000)/10000;
+        if (!config.at("General").contains("Permissions") && base != items.end() && Catalog::Group(base) == group && base->value("Permissions","").empty()) {
             const int regular = base->at("Price");
             if (regular > price && price >= 0)
                 discount = static_cast<int>(((regular-price)*100LL + regular/2) / regular);
@@ -70,18 +71,18 @@ inline Json Page(const Json& config, const Query& q, const std::vector<std::stri
         if (blueprint.empty() && it->contains("Items") && it->at("Items").is_array() && !it->at("Items").empty())
             blueprint = it->at("Items").at(0).value("Blueprint","");
         products.push_back({{"productKey",it.key()},{"productId",id},{"productName",name},
-            {"productPrice",price},{"productDiscount",discount},{"resourceType",it->value("resourceType","")},
+            {"productPrice",price},{"productDiscount",discount},{"resourceType",it->value("ResourceType",it->value("resourceType",""))},
             {"blueprint",blueprint}});
     }
     return {{"requestId",q.requestId},{"page",page},{"pageSize",size},{"total",total},{"totalPages",pages},
-            {"vipLevel",VipLabel(groups)},{"coins",coins},{"products",std::move(products)}};
+            {"vipLevel",tier.name=="Default" ? VipLabel(groups) : tier.Label()},{"coins",coins},{"products",std::move(products)}};
 }
 
 inline Json Categories(const Json& config) {
     Json result = Json::array({{{"resourceType",""},{"description","全部商品"}}});
-    for (const auto& row : config.at("General").value("resourceTypes",Json::array())) {
-        const auto type = row.value("resourceType","");
-        if (!type.empty()) result.push_back({{"resourceType",type},{"description",row.value("description",type)}});
+    for (const auto& row : config.at("General").value("ResourceTypes",config.at("General").value("resourceTypes",Json::array()))) {
+        const auto type = row.value("ResourceType",row.value("resourceType",""));
+        if (!type.empty()) result.push_back({{"resourceType",type},{"description",row.value("Description",row.value("description",type))}});
     }
     return result;
 }

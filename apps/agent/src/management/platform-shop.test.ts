@@ -79,6 +79,13 @@ it('points maps to one immutable group revision and refreshes running maps only 
     await catalogs.cycle(maps, new Set());
     await catalogs.cycle(maps, new Set());
     expect(rcon).toHaveBeenCalledTimes(2);
+    const tierMap = { ...maps[0]!, platformPublication: randomUUID() };
+    request.mockResolvedValueOnce({
+      id: tierMap.platformPublication,
+      scopeId: 'cluster:demo',
+      config: { General: { Permissions: { Default: { PriceMultiplier: 1 } } }, ShopItems: {} },
+    });
+    await expect(catalogs.prepare(tierMap)).rejects.toThrow('4.06');
     expect(await readFile(a, 'utf8')).toBe(await readFile(b, 'utf8'));
   } finally {
     await rm(root, { recursive: true, force: true });

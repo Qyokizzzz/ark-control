@@ -170,7 +170,7 @@ function LinkEditor({
                 onChange({ ...settings, checkInMultiplier: Number(event.target.value) })
               }
               slotProps={{ htmlInput: { min: 0, max: 1000000, step: 'any' } }}
-              helperText="按玩家当前权限组的 ArkShop 回馈乘以倍率，向下取整。填 0 关闭。"
+              helperText="优先使用商店等级的 CheckIn 金额，未设置时按在线奖励乘以倍率，向下取整。填 0 关闭。"
             />
           ) : (
             <TextField

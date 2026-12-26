@@ -47,7 +47,7 @@ import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './ar
 import { mergePlayerMapProfile } from './player-profiles';
 import { platformMessage, finishPlatformOrder, type PushBalance } from './platform-shop';
 import { applyChange } from './platform-wallet';
-import { arkShopTimedPoints, maxCoinChange } from '@ark-control/common';
+import { shopRecord, shopTier, arkShopTimedPoints, maxCoinChange } from '@ark-control/common';
 import { activeVipGroups } from './arkshop-players';
 
 export interface ManagementAction {
@@ -603,6 +603,7 @@ export class ManagementService {
                     (revision) => revision.revision === draft.publishedRevision,
                   );
             const general = published?.config.General as Record<string, Json> | undefined;
+            if (general?.Permissions !== undefined) payload.shopPermissions = general.Permissions;
             if (general?.TimedPointsReward !== undefined)
               payload.timedPointsReward = general.TimedPointsReward;
           }
@@ -620,18 +621,27 @@ export class ManagementService {
         if (input.kind === 'coins') {
           let amount = input.amount;
           if (multiplier !== undefined) {
-            if (!payload.timedPointsReward)
+            if (!payload.timedPointsReward && !payload.shopPermissions)
               throw new BusinessError(
                 'SHOP_REWARD_REQUIRED',
                 '请先发布含在线奖励的商店配置。',
                 409,
               );
             const groups = activeVipGroups(player);
-            const reward = arkShopTimedPoints(
-              { General: { TimedPointsReward: payload.timedPointsReward } },
-              groups,
+            const config = {
+              General: {
+                TimedPointsReward: payload.timedPointsReward ?? {},
+                Permissions: payload.shopPermissions ?? null,
+              },
+            };
+            const tier = shopTier(config, groups);
+            const checkIn = shopRecord(shopRecord(payload.shopPermissions)[tier.name]).CheckIn;
+            amount = Math.min(
+              maxCoinChange,
+              typeof checkIn === 'number'
+                ? checkIn
+                : Math.floor(arkShopTimedPoints(config, groups) * multiplier),
             );
-            amount = Math.min(maxCoinChange, Math.floor(reward * multiplier));
             if (!amount)
               throw new BusinessError('SHOP_REWARD_REQUIRED', '当前权限组的打卡奖励为零。', 409);
           }

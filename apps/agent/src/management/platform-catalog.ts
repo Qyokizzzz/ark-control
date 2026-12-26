@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { AgentInstance, ShopDraft } from '@ark-control/common';
 import {
+  shopRecord,
   arkShopUiKeySchema,
   playerScope,
   publicShopConfig,
@@ -13,7 +14,7 @@ import { rcon } from '@/rcon';
 import { checkPlatformShop } from './platform-bridge';
 import { pluginDirectory, readShopUi } from './shop';
 
-type Snapshot = { file: string; key: ShopDraft['uiKey']; scope: string };
+type Snapshot = { tierPricing: boolean; file: string; key: ShopDraft['uiKey']; scope: string };
 function endpoint(map: AgentInstance) {
   return '/management/platform/' + map.id + '/catalog/' + map.platformPublication;
 }
@@ -69,10 +70,15 @@ export class PlatformCatalogs {
       ArkControlPublication: id,
     });
     if (!(await info(file)) || (await readFile(file, 'utf8')) !== text) await replace(file, text);
-    return { file, key, scope: result.scopeId };
+    return {
+      tierPricing: !!shopRecord(config.General).Permissions,
+      file,
+      key,
+      scope: result.scopeId,
+    };
   }
   private async apply(map: AgentInstance, id: string) {
-    await checkPlatformShop(this.root, map);
+    const version = await checkPlatformShop(this.root, map);
     let saved = this.snapshots.get(id);
     if (!saved) {
       saved = this.download(map, id).catch((e: unknown) => {
@@ -81,7 +87,9 @@ export class PlatformCatalogs {
       });
       this.snapshots.set(id, saved);
     }
-    const { file, key, scope } = await saved;
+    const { file, key, scope, tierPricing } = await saved;
+    if (tierPricing && !(version >= 4.06))
+      throw new Error('VIP 倍率配置需要 ArkShop 4.06 或更高版本，请更新插件并重启地图。');
     if (scope !== playerScope(map)) throw new Error('商店互通组不符。');
     const path = inside(pluginDirectory(this.root, map.id, 'ArkShop'), 'config.json');
     await ensureSafeParent(this.root, path);

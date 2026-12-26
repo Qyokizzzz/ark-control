@@ -10,7 +10,7 @@ export function isAssignableVipGroup(group: string): boolean {
 function rewardGroups(config: Record<string, Json> | undefined) {
   const general = jsonObject(config?.General);
   const rewards = jsonObject(general?.TimedPointsReward);
-  const groups = jsonObject(rewards?.Groups);
+  const groups = jsonObject(general?.Permissions) ?? jsonObject(rewards?.Groups);
   return groups ? Object.keys(groups).filter(isAssignableVipGroup) : null;
 }
 

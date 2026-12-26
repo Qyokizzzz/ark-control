@@ -75,7 +75,7 @@ export class PublicShopController {
               .string()
               .trim()
               .max(40)
-              .regex(/^(?:s?vip\d*|\d+)$/i, '请填写 VIP 等级，例如 vip3 或 svip。')
+              .regex(/^(?:[a-z][a-z0-9_-]{0,39}|\d+)$/i, '请填写 VIP 等级，例如 vip3 或 svip。')
               .optional(),
             vip,
           ),
