@@ -429,7 +429,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
           connection,
           scopeId,
           stored ? playerLinkSettingsSchema.parse(stored) : null,
-          event.argument ?? '',
+          'game',
         );
       const player = await this.observedPlayer(current, event.player, event.at, connection);
       if (!stored) return '服主尚未为这张地图配置群指令。';
@@ -888,7 +888,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const [stored] = await this.db.listBy('player-link-settings', 'groupId', group.id, connection);
     if (!stored) return '';
     const settings = playerLinkSettingsSchema.parse(stored);
-    if (isHelp(alias)) return playerHelp(this.db, connection, settings.scopeId, settings, args);
+    if (isHelp(alias)) return playerHelp(this.db, connection, settings.scopeId, settings, 'qq');
     const command = resolvePlayerCommand(settings.aliases, alias);
     if (!command) return '';
     if (command === 'direct') {

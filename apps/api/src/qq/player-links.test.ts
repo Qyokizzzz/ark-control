@@ -178,10 +178,18 @@ describe('QQ player link and economy', () => {
     await env.message('@机器人 绑定 ' + id, member);
   }
 
-  it('shows the same help before binding in both channels without exposing admin commands', async () => {
+  it('shows all applicable commands without binding, pagination or disabled actions', async () => {
     await env.message('@机器人 帮助');
-    const text = await env.game('help', '/帮助');
-    expect(env.reply.mock.calls[0]?.[3]).toEqual(text);
+    const game = await env.game('help', '/帮助');
+    const text = env.reply.mock.calls[0]?.[3] as string;
+    expect(game).toContain('【每日签到】/打卡');
+    expect(game).not.toMatch(/【绑定】|【服务器直连】|【角色下线】/);
+    expect(text).toContain('【绑定】绑定 17位 SteamID，例：绑定 76561198012345678');
+    for (const message of [text, game]) {
+      expect(message).not.toMatch(/分页|抢钱|金币翻倍|角色自杀|未开启/);
+      expect(message).toContain('/tpstatus');
+      expect(message).toContain('例：/寄快递 元素 100');
+    }
     expect(text.length).toBeLessThanOrEqual(1000);
     for (const cmd of [
       '帮助',
@@ -190,12 +198,10 @@ describe('QQ player link and economy', () => {
       '我的信息',
       '下线',
       '转账',
-      '抢钱',
       '打卡',
       '抽奖',
       '新手礼包',
       '抢红包',
-      '金币翻倍',
       '/shophelp',
       '/shopfind',
       '/shop ',
@@ -209,9 +215,6 @@ describe('QQ player link and economy', () => {
       '/寄快递',
       '/取快递',
       '/查快递',
-      '/kill',
-      '/zs',
-      '/自杀',
       '/tpstatus',
       '/chili',
     ])
@@ -225,7 +228,8 @@ describe('QQ player link and economy', () => {
     const value = await env.db.get('player-link-settings', scopeId);
     await env.db.put('player-link-settings', {
       ...value!,
-      aliases: { ...defaultPlayerCommandAliases, 'check-in': ['签到', 'dk'] },
+      lotteryCostCoins: 15,
+      aliases: { ...defaultPlayerCommandAliases, bind: ['绑定', 'bd'], 'check-in': ['签到', 'dk'] },
       suicide: { ...defaultPlayerSuicideSettings, aliases: ['重生'], enabled: true },
     });
     await env.db.put('shop-publications', { id: scopeId, publicationId: 'live' });
@@ -234,13 +238,31 @@ describe('QQ player link and economy', () => {
       scopeId,
       config: { Messages: { BuyCmd: '/购买' } },
     });
-    expect(await env.game('help', '/帮助', '1')).toContain('签到、dk');
+    expect(await env.game('help', '/帮助', '1')).toContain('/签到、/dk');
     await env.message('/帮助 3');
     const shop = env.reply.mock.calls[0]?.[3];
     expect(shop).toContain('/购买');
-    expect(shop).not.toContain('/寄快递');
-    expect(await env.game('help', '/帮助', '4')).toContain('/重生 自杀（普通 100');
-    expect(await env.game('help', '/帮助', '9')).toContain('分页');
+    expect(shop).toContain('/寄快递');
+    expect(shop).toContain('绑定/bd');
+    expect(shop).toContain('每次 15 金币');
+    expect(shop).not.toContain('/buykit');
+    expect(await env.game('help', '/帮助', '4')).toContain('【角色自杀】/重生（普通 100');
+    expect(await env.game('help', '/帮助', '9')).toContain('/购买');
+  });
+  it('keeps long game aliases within the assistant reply limit without pagination', async () => {
+    const settings = await env.db.get('player-link-settings', scopeId);
+    const aliases = structuredClone(defaultPlayerCommandAliases);
+    for (const [index, key] of (
+      ['welcome', 'lottery', 'red-packet-claim', 'check-in', 'coin-double'] as const
+    ).entries()) {
+      aliases[key] = Array.from({ length: 8 }, (_, i) => '别'.repeat(28) + index + i);
+    }
+    await env.db.put('player-link-settings', { ...settings!, aliases });
+    const message = await env.game('help', '/帮助');
+    expect(message.length).toBeLessThanOrEqual(1000);
+    expect(message).toContain(aliases.welcome[0]);
+    expect(message).toContain('/tpstatus');
+    expect(message).not.toContain('分页');
   });
   it('sends a full offline profile and preserves the latest character on this map', async () => {
     await link();
