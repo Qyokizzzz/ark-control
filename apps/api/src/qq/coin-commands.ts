@@ -25,7 +25,9 @@ const requestKey = (...parts: (string | number)[]) =>
 export const parseCoins = (input: string) =>
   /^\d{1,9}$/.test(input) ? coinActivityAmountSchema.safeParse(Number(input)).data : undefined;
 type CoinRequest =
-  { amount: number } | { shopRewardMultiplier: number } | { coinActivity: CoinActivity };
+  | { amount: number }
+  | { shopRewardMultiplier: number; fixedCheckIn: boolean }
+  | { coinActivity: CoinActivity };
 const reasons = { double: '金币翻倍', rob: '抢钱', transfer: '玩家转账' } as const;
 
 @Injectable()
@@ -67,7 +69,26 @@ export class QqCoinCommands {
     activity: Extract<CoinActivity, { kind: keyof typeof reasons }>,
     connection: Connection,
     instanceId?: string,
+    cooldownMinutes = 0,
   ): Promise<PlayerCommandResponse> {
+    // Both channels settle inside the same database transaction. Key by initiator, never by stake or target.
+    const cooldownId = requestKey('coin-cooldown', player.scopeId, player.steamId, activity.kind);
+    if (cooldownMinutes > 0) {
+      const last = await this.db.get('player-reward-claims', cooldownId, connection);
+      if (last) {
+        const seconds = Math.ceil(
+          (Date.parse(last.at) + cooldownMinutes * 60000 - Date.now()) / 1000,
+        );
+        if (seconds > 0)
+          return (
+            reasons[activity.kind] +
+            '冷却中，' +
+            (seconds >= 60 ? Math.floor(seconds / 60) + '分' : '') +
+            (seconds % 60) +
+            '秒后可再次使用。'
+          );
+      }
+    }
     const details: (number | string)[] =
       activity.kind === 'double' ? [activity.stake] : [activity.target];
     if (activity.kind === 'transfer') details.push(activity.amount);
@@ -87,6 +108,20 @@ export class QqCoinCommands {
       connection,
       { instanceId },
     );
+    if (cooldownMinutes > 0 && result.status === 'succeeded') {
+      await this.db.put(
+        'player-reward-claims',
+        {
+          id: cooldownId,
+          scopeId: player.scopeId,
+          steamId: player.steamId,
+          at: new Date().toISOString(),
+          amount: 0,
+          taskId: result.id,
+        },
+        connection,
+      );
+    }
     const reply = activityReply(result);
     await this.db.put(
       'player-command-replies',
@@ -121,6 +156,7 @@ export class QqCoinCommands {
       },
       connection,
       instanceId,
+      settings.coinDouble.cooldownMinutes,
     );
   }
 
@@ -146,6 +182,8 @@ export class QqCoinCommands {
         canFail: rule.successRate < 100,
       },
       connection,
+      undefined,
+      rule.cooldownMinutes,
     );
   }
 

@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react';
 import {
   Alert,
+  Accordion,
+  AccordionSummary,
+  AccordionDetails,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
   Autocomplete,
   Box,
   Button,
@@ -17,6 +26,7 @@ import {
 import { Link } from 'react-router';
 import {
   adminPlayerCommandKinds,
+  checkInReward,
   coinDoubleSettingsSchema,
   coinRobSettingsSchema,
   defaultPlayerCommandAliases,
@@ -80,7 +90,24 @@ function LinkEditor({
   onChange: (settings: LinkSettings) => void;
   onSave: (settings: LinkSettings) => Promise<void>;
 }) {
-  const { canConfigure, groups, settings } = value;
+  const { canConfigure, groups, settings, checkInTiers = [] } = value;
+  const cooldownField = (key: 'coinRob' | 'coinDouble') => (
+    <TextField
+      fullWidth
+      type="number"
+      label={(key === 'coinRob' ? '抢钱' : '金币翻倍') + '冷却（分钟）'}
+      disabled={!canEdit}
+      value={settings[key].cooldownMinutes ?? 0}
+      onChange={(e) =>
+        onChange({
+          ...settings,
+          [key]: { ...settings[key], cooldownMinutes: Number(e.target.value) },
+        })
+      }
+      slotProps={{ htmlInput: { min: 0, max: 525600, step: 1 } }}
+      helperText="填 0 不限制。按玩家独立计时，输赢均计入冷却。"
+    />
+  );
   const canEdit = canConfigure && !busy;
   const result = playerLinkSettingsSchema.safeParse(settings);
   const settingsValid = result.success;
@@ -159,7 +186,7 @@ function LinkEditor({
             <MenuItem value="shop">跟随商店 VIP 回馈</MenuItem>
             <MenuItem value="fixed">固定金币</MenuItem>
           </TextField>
-          {settings.checkInSource === 'shop' ? (
+          {settings.checkInSource === 'shop' && (
             <TextField
               fullWidth
               type="number"
@@ -170,20 +197,7 @@ function LinkEditor({
                 onChange({ ...settings, checkInMultiplier: Number(event.target.value) })
               }
               slotProps={{ htmlInput: { min: 0, max: 1000000, step: 'any' } }}
-              helperText="优先使用商店等级的 CheckIn 金额，未设置时按在线奖励乘以倍率，向下取整。填 0 关闭。"
-            />
-          ) : (
-            <TextField
-              fullWidth
-              type="number"
-              label="固定打卡金币"
-              disabled={!canEdit}
-              value={settings.checkInCoins}
-              onChange={(event) =>
-                onChange({ ...settings, checkInCoins: Number(event.target.value) })
-              }
-              slotProps={{ htmlInput: coinInput }}
-              helperText="每次打卡的固定金币，填 0 关闭。"
+              helperText="按当前等级的 Amount 乘以倍率，向下取整。填 0 关闭。"
             />
           )}
           <TextField
@@ -199,6 +213,70 @@ function LinkEditor({
             helperText="填 0 按北京时间零点重置，正数从上次成功领取时起算。"
           />
         </Stack>
+        <Accordion disableGutters defaultExpanded>
+          <AccordionSummary expandIcon={<span>⌄</span>}>
+            各等级打卡奖励 ·{' '}
+            {settings.checkInSource === 'fixed'
+              ? '固定 CheckIn'
+              : 'Amount × ' + settings.checkInMultiplier}
+            （已发布商店）
+          </AccordionSummary>
+          <AccordionDetails>
+            {!checkInTiers.length ? (
+              <Alert severity="warning">
+                尚无已发布的 VIP 配置，请在商店管理中配置 General.Permissions 并发布。
+              </Alert>
+            ) : (
+              <>
+                <Typography variant="body2" color="text.secondary">
+                  固定金币直接读取各等级 CheckIn，不乘倍率。未配置对应字段或金额为 0 时不发放。
+                </Typography>
+                <TableContainer>
+                  <Table size="small">
+                    <TableHead>
+                      <TableRow>
+                        {['等级', 'Amount', 'CheckIn', '打卡实发'].map((label, i) => (
+                          <TableCell key={label} align={i ? 'right' : 'left'}>
+                            {label}
+                          </TableCell>
+                        ))}
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {checkInTiers.map((tier) => {
+                        const amount = checkInReward(
+                          tier,
+                          settings.checkInSource,
+                          settings.checkInMultiplier,
+                        );
+                        return (
+                          <TableRow key={tier.name}>
+                            <TableCell>{tier.name}</TableCell>
+                            <TableCell align="right">
+                              {tier.Amount?.toLocaleString() ?? '—'}
+                            </TableCell>
+                            <TableCell align="right">
+                              {tier.CheckIn?.toLocaleString() ?? '—'}
+                            </TableCell>
+                            <TableCell
+                              align="right"
+                              sx={{
+                                fontWeight: 600,
+                                color: amount ? 'primary.main' : 'text.secondary',
+                              }}
+                            >
+                              {amount === null ? '未配置' : amount.toLocaleString()}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              </>
+            )}
+          </AccordionDetails>
+        </Accordion>
         <Divider />
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
           <TextField
@@ -248,6 +326,7 @@ function LinkEditor({
         />
         {settings.coinRob.enabled && (
           <>
+            {cooldownField('coinRob')}
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
               <TextField
                 fullWidth
@@ -309,6 +388,7 @@ function LinkEditor({
             />
           }
         />
+        {settings.coinDouble.enabled && cooldownField('coinDouble')}
         {settings.coinDouble.enabled && (
           <ProbabilityTiers
             items={settings.coinDouble.tiers}

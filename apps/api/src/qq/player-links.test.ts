@@ -509,6 +509,10 @@ describe('QQ player link and economy', () => {
     expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({ kind: 'coins', amount: 50000, steamId });
     await Promise.all([env.game('check-in'), env.message('/打卡')]);
     expect(env.enqueue).toHaveBeenCalledTimes(2);
+    expect(env.enqueue.mock.calls[1]?.[0]).toMatchObject({
+      fixedCheckIn: true,
+      shopRewardMultiplier: 1,
+    });
     const first = await env.game('lottery');
     const repeated = await env.game('lottery');
     expect(first).toContain('未中奖');
@@ -592,12 +596,32 @@ describe('QQ player link and economy', () => {
     ]);
   });
 
+  it('shares the double cooldown across channels and stakes until expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const stored = (await env.db.get('player-link-settings', scopeId))!;
+      await env.db.put('player-link-settings', {
+        ...stored,
+        coinDouble: { enabled: true, cooldownMinutes: 2, tiers: [{ value: 2, probability: 0 }] },
+      });
+      await link();
+      await env.message('金币翻倍 100');
+      expect(await env.game('coin-double', '/金币翻倍', '500')).toContain('冷却中');
+      expect(env.enqueue).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 120000);
+      await env.game('coin-double', '/金币翻倍', '500');
+      expect(env.enqueue).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('requires a real QQ mention for robbing', async () => {
     const stored = (await env.db.get('player-link-settings', scopeId))!;
     await env.db.put('player-link-settings', {
       ...stored,
       coinRob: {
         enabled: true,
+        cooldownMinutes: 5,
         successRate: 100,
         failureCoins: 500,
         tiers: [{ value: 5, probability: 100 }],
@@ -622,6 +646,16 @@ describe('QQ player link and economy', () => {
       undefined,
       ['MEMBER-2'],
     );
+    await env.message(
+      '/抢钱 <@MEMBER-2>',
+      'MEMBER-1',
+      'member',
+      randomUUID(),
+      group.openId,
+      undefined,
+      ['MEMBER-2'],
+    );
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('抢钱冷却中');
     expect(env.enqueue).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         coinActivity: expect.objectContaining({ kind: 'rob', target: ownerSteamId, percent: 5 }),

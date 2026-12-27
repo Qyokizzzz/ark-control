@@ -27,6 +27,7 @@ export const probabilityTotal = (items: { probability: number }[]) =>
 export const coinRobSettingsSchema = z
   .object({
     enabled: z.boolean(),
+    cooldownMinutes: z.number().int().min(0).max(525600).default(0),
     successRate: percent,
     failureCoins: nonnegativeCoins,
     tiers: z.array(z.object({ value: percent.gt(0), probability: percent })).max(30),
@@ -37,6 +38,7 @@ export const coinRobSettingsSchema = z
   })
   .default(() => ({
     enabled: false,
+    cooldownMinutes: 0,
     successRate: 30,
     failureCoins: 1000,
     tiers: [
@@ -49,6 +51,7 @@ export const coinRobSettingsSchema = z
 export const coinDoubleSettingsSchema = z
   .object({
     enabled: z.boolean(),
+    cooldownMinutes: z.number().int().min(0).max(525600).default(0),
     tiers: z.array(z.object({ value: multiplier, probability: percent })).max(30),
   })
   .refine(
@@ -59,7 +62,7 @@ export const coinDoubleSettingsSchema = z
       message: '金币翻倍至少需要一档，成功率合计不能超过 100%。',
     },
   )
-  .default(() => ({ enabled: false, tiers: [{ value: 2, probability: 50 }] }));
+  .default(() => ({ enabled: false, cooldownMinutes: 0, tiers: [{ value: 2, probability: 50 }] }));
 
 export function coinActivityTier(tiers: { probability: number; value: number }[], ticket: number) {
   for (const tier of tiers) {

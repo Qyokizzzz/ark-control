@@ -1,3 +1,4 @@
+import { publishedCheckInTiers } from '../management/check-in';
 import { Inject, Injectable } from '@nestjs/common';
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
@@ -213,6 +214,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       return linkedBot === botId || (owner && !linkedBot);
     });
     return {
+      checkInTiers: await publishedCheckInTiers(this.db, scopeId),
       settings:
         !otherBot && settings && (!botId || configuredBot || owner)
           ? playerLinkSettingsSchema.parse(settings)
@@ -728,20 +730,15 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       );
       return `抽中 ${name}，已加入发放队列。请在组内地图上线领取。`;
     }
-    const shopCheckIn = kind === 'check-in' && settings.checkInSource === 'shop';
-    const multiplier = shopCheckIn ? settings.checkInMultiplier : 0;
-    const reward =
-      kind === 'check-in'
-        ? shopCheckIn
-          ? 0
-          : settings.checkInCoins
-        : (prize?.coins ?? settings.welcomeCoins);
+    const fixedCheckIn = kind === 'check-in' && settings.checkInSource === 'fixed';
+    const multiplier = kind === 'check-in' ? (fixedCheckIn ? 1 : settings.checkInMultiplier) : 0;
+    const reward = kind === 'check-in' ? 0 : (prize?.coins ?? settings.welcomeCoins);
     if (kind !== 'lottery' && !reward && !multiplier) return `${labels[kind]}暂未配置奖励。`;
     const task =
       reward > 0 || multiplier > 0
         ? await this.coins.submit(
             player,
-            multiplier ? { shopRewardMultiplier: multiplier } : { amount: reward },
+            multiplier ? { shopRewardMultiplier: multiplier, fixedCheckIn } : { amount: reward },
             `玩家联动 · ${labels[kind]}`,
             connection,
           )
@@ -752,7 +749,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
         id: claim,
         scopeId: player.scopeId,
         steamId: player.steamId,
-        amount: reward,
+        amount: multiplier ? Number(task?.result?.amount ?? 0) : reward,
         at: now.toISOString(),
         taskId: task?.id ?? null,
       },

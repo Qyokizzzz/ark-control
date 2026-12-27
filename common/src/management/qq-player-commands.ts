@@ -344,6 +344,7 @@ export interface ManagedPlayerQqBinding {
   canUnlink: boolean;
 }
 export interface PlayerLinkView {
+  checkInTiers?: { name: string; Amount?: number; CheckIn?: number }[];
   settings: PlayerLinkSettings | null;
   revision: number;
   otherBot: boolean;

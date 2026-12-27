@@ -29,6 +29,7 @@ export function formatHelp(
       ? value
       : '/' + fallback;
   };
+  const cooldown = (minutes: number) => (minutes ? '（冷却 ' + minutes + ' 分钟）' : '');
   const game = channel === 'game';
   const prefix = game ? '/' : '';
   const steam = '76561198012345678';
@@ -66,7 +67,8 @@ export function formatHelp(
     add('指令帮助', prefix + '帮助');
     if (settings) {
       add('新手礼包', n('welcome'));
-      add('每日签到', n('check-in'));
+      if (settings.checkInSource === 'fixed' || settings.checkInMultiplier > 0)
+        add('每日签到', n('check-in'));
       add(
         '幸运抽奖',
         n('lottery'),
@@ -75,7 +77,14 @@ export function formatHelp(
         settings.lotteryCostCoins ? '（每次 ' + settings.lotteryCostCoins + ' 金币）' : '',
       );
       add('领取红包', n('red-packet-claim'));
-      if (settings.coinDouble.enabled) add('金币翻倍', n('coin-double'), '金额', '1000');
+      if (settings.coinDouble.enabled)
+        add(
+          '金币翻倍',
+          n('coin-double'),
+          '金额',
+          '1000',
+          cooldown(settings.coinDouble.cooldownMinutes),
+        );
       if (!game) {
         lines.push('\n【仅 QQ 群】');
         add('绑定', n('bind'), '17位 SteamID', steam);
@@ -83,7 +92,14 @@ export function formatHelp(
         add('个人资料', n('profile'));
         add('角色下线', n('logout'));
         add('金币转账', n('coin-transfer'), '@玩家或SteamID 金额', '@张三 1000');
-        if (settings.coinRob.enabled) add('抢夺金币', n('coin-rob'), '@玩家', '@张三');
+        if (settings.coinRob.enabled)
+          add(
+            '抢夺金币',
+            n('coin-rob'),
+            '@玩家',
+            '@张三',
+            cooldown(settings.coinRob.cooldownMinutes),
+          );
       }
     }
     lines.push('\n【仅游戏内 · 商店】');

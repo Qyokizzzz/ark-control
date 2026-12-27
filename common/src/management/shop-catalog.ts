@@ -174,3 +174,13 @@ export function offerName(name: string, tier: string, multiplier: number) {
   if (multiplier >= 1) return name;
   return `${name} · ${tier.toUpperCase()} ${Number(((1 - multiplier) * 100).toFixed(4))}%折扣`;
 }
+
+export function checkInReward(
+  tier: { Amount?: number; CheckIn?: number },
+  source: 'shop' | 'fixed',
+  multiplier: number,
+) {
+  const value = source === 'fixed' ? tier.CheckIn : tier.Amount;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return Math.min(maxCoinChange, Math.floor(value * (source === 'fixed' ? 1 : multiplier)));
+}

@@ -1,3 +1,4 @@
+import { publishedCheckInTiers } from './check-in';
 import { Inject, Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -47,7 +48,7 @@ import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './ar
 import { mergePlayerMapProfile } from './player-profiles';
 import { platformMessage, finishPlatformOrder, type PushBalance } from './platform-shop';
 import { applyChange } from './platform-wallet';
-import { shopRecord, shopTier, arkShopTimedPoints, maxCoinChange } from '@ark-control/common';
+import { shopTier, checkInReward } from '@ark-control/common';
 import { activeVipGroups } from './arkshop-players';
 
 export interface ManagementAction {
@@ -59,6 +60,7 @@ export interface ManagementAction {
   reason: string;
   amount?: number;
   shopRewardMultiplier?: number;
+  fixedCheckIn?: boolean;
   coinActivity?: CoinActivity;
   coinClaimId?: string;
   replyInGame?: boolean;
@@ -590,23 +592,7 @@ export class ManagementService {
           if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 1000000)
             throw new BusinessError('AMOUNT_INVALID', '打卡金币倍率无效。');
           payload.shopRewardMultiplier = multiplier;
-          const draft = await this.db.get('shop-drafts', input.scopeId, connection);
-          if (draft?.publishedRevision) {
-            const publicationId = (
-              await this.db.get('shop-publications', input.scopeId, connection)
-            )?.publicationId;
-            const published = publicationId
-              ? await this.db.get('shop-history', publicationId, connection)
-              : draft.revision === draft.publishedRevision
-                ? draft
-                : (await this.db.listBy('shop-history', 'scopeId', input.scopeId, connection)).find(
-                    (revision) => revision.revision === draft.publishedRevision,
-                  );
-            const general = published?.config.General as Record<string, Json> | undefined;
-            if (general?.Permissions !== undefined) payload.shopPermissions = general.Permissions;
-            if (general?.TimedPointsReward !== undefined)
-              payload.timedPointsReward = general.TimedPointsReward;
-          }
+          payload.fixedCheckIn = Boolean(input.fixedCheckIn);
         } else {
           const amount = coinAdjustmentAmountSchema.safeParse(input.amount);
           if (!amount.success)
@@ -621,27 +607,31 @@ export class ManagementService {
         if (input.kind === 'coins') {
           let amount = input.amount;
           if (multiplier !== undefined) {
-            if (!payload.timedPointsReward && !payload.shopPermissions)
+            const tiers = await publishedCheckInTiers(this.db, input.scopeId, connection);
+            if (!tiers.length)
               throw new BusinessError(
                 'SHOP_REWARD_REQUIRED',
-                '请先发布含在线奖励的商店配置。',
+                '请先发布含 VIP 等级的商店配置。',
                 409,
               );
-            const groups = activeVipGroups(player);
-            const config = {
-              General: {
-                TimedPointsReward: payload.timedPointsReward ?? {},
-                Permissions: payload.shopPermissions ?? null,
-              },
-            };
-            const tier = shopTier(config, groups);
-            const checkIn = shopRecord(shopRecord(payload.shopPermissions)[tier.name]).CheckIn;
-            amount = Math.min(
-              maxCoinChange,
-              typeof checkIn === 'number'
-                ? checkIn
-                : Math.floor(arkShopTimedPoints(config, groups) * multiplier),
+            const permissions = Object.fromEntries(
+              tiers.map(({ name, PriceMultiplier }) => [name, { PriceMultiplier }]),
             );
+            const tier = shopTier(
+              { General: { Permissions: permissions } },
+              activeVipGroups(player),
+            );
+            const current = tiers.find((t) => t.name === tier.name);
+            const reward = current
+              ? checkInReward(current, input.fixedCheckIn ? 'fixed' : 'shop', multiplier)
+              : null;
+            if (reward === null)
+              throw new BusinessError(
+                'SHOP_REWARD_REQUIRED',
+                '当前等级未配置 ' + (input.fixedCheckIn ? 'CheckIn' : 'Amount') + '，请联系服主。',
+                409,
+              );
+            amount = reward;
             if (!amount)
               throw new BusinessError('SHOP_REWARD_REQUIRED', '当前权限组的打卡奖励为零。', 409);
           }
