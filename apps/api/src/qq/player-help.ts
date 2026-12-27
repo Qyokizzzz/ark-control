@@ -62,9 +62,7 @@ export function formatHelp(
       const sample = examples && example ? '，例：' + first + ' ' + example : '';
       lines.push('【' + label + '】' + command + usage + sample + note);
     };
-    lines.push(
-      game ? '【游戏内指令】' : '【游戏内和 QQ 群通用】\n群里先 @机器人，游戏内指令前加 /。',
-    );
+    lines.push(game ? '【游戏内指令】' : '【游戏内和 QQ 群通用】（游戏内指令前加 /）');
     add('指令帮助', prefix + '帮助');
     if (settings) {
       add('新手礼包', n('welcome'));
