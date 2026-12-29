@@ -1,11 +1,15 @@
 #include "ArkShop.h"
 #include "Courier.h"
+#include "ShopUIBridge.h"
 #include <Tools.h>
 #include <ArkShopUIHelper.h>
 #include <Kits.h>
 #include <Orders.h>
 #include <objbase.h>
 #include <sstream>
+#include <fstream>
+#include <deque>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -21,6 +25,9 @@ using namespace std::chrono_literals;
 constexpr auto balanceCommand="ArkShop.PlatformBalance";
 constexpr auto timer="ArkShop.Platform";
 struct Player {
+  bool localSales{};
+  bool restricted{};
+  int debt{};
   bool ready{};
   std::vector<std::string> groups{"Default"};
   bool spawn{};
@@ -30,7 +37,54 @@ struct Player {
   Clock::time_point retry{};
 };
 std::unordered_map<uint64,Player> online;
-std::unordered_map<std::string,Delivery> callbacks;
+std::filesystem::path spool;
+struct LocalSale {
+  std::string id;
+  uint64 steam;
+  int amount;
+};
+std::deque<LocalSale> sales;
+std::set<uint64> uncertainSales;
+
+bool Pending(uint64 steam) {
+  return std::ranges::any_of(sales, [steam](const auto& sale) { return sale.steam == steam; });
+}
+
+void CollectSales() {
+  while (!sales.empty()) {
+    const auto& sale = sales.front();
+    auto path = spool / (sale.id + ".settled.json");
+    std::ifstream input(path);
+    if (!input) return;
+    auto ack = json::parse(input, nullptr, false);
+    input.close();
+    if (!ack.is_object() || !ack.value("ok", false)) return;
+    if (auto it = online.find(sale.steam); it != online.end()) {
+      auto& row = it->second;
+      const auto version = ack.at("version").get<uint64>();
+      if (version >= row.version) {
+        row.version = version;
+        if (ack.value("restricted", false)) {
+          row.restricted = true;
+          row.debt = ack.value("debt", 0);
+          row.points = ack.at("balance").get<int>();
+          for (const auto& other : sales)
+            if (other.steam == sale.steam && other.id != sale.id) row.points -= other.amount;
+          ArkShopUI::UpdatePoints(sale.steam, row.points);
+          ShopUI::CorrectBalance(sale.steam, row.points);
+        }
+      }
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    sales.pop_front();
+  }
+}
+struct PurchaseCallbacks {
+  Delivery deliver;
+  PurchaseCompletion complete;
+};
+std::unordered_map<std::string,PurchaseCallbacks> callbacks;
 Shop::Orders* orders=nullptr;
 uint64 delivering{};
 void Whisper(AShooterPlayerController* player, const std::string& text) {
@@ -51,7 +105,7 @@ std::string RequestId() {
 
 void Apply(uint64 steam,int value,uint64 version){
   auto it=online.find(steam);
-  if(it==online.end()||it->second.version>version||value<0)return;
+  if(it==online.end()||it->second.version>version||Pending(steam))return;
   it->second.points=value;
   it->second.version=version;
   ArkShopUI::UpdatePoints(steam,value);
@@ -64,7 +118,12 @@ void Balance(RCONClientConnection* conn,RCONPacket* packet,UWorld*){
   int points;
   if(!(stream>>cmd>>steam>>points>>version)||stream>>extra||points<0)return;
   const bool found=online.contains(steam);
-  if(found)Apply(steam,points,version);
+  if(found){
+    auto& row = online.at(steam);
+    const int before = row.points;
+    Apply(steam,points-row.debt,version);
+    if (before != row.points) ShopUI::CorrectBalance(steam, row.points);
+  }
   FString reply(found?"ARKSHOP_PLATFORM_OK":"ARKSHOP_PLATFORM_OFFLINE");
   conn->SendMessageW(packet->Id,0,&reply);
 }
@@ -95,33 +154,45 @@ struct Snapshot final: IDatabase {
  int GetTotalSpent(uint64) override {return 0;}
 };
 
-void Handle(Shop::Order& order){
-  auto delivery=callbacks.extract(order.id);
+bool Handle(Shop::Order& order, const Delivery& deliver){
   const auto steam=order.steam;
   auto* pc=ArkApi::GetApiUtils().FindPlayerFromSteamId(steam);
   auto it=online.find(steam);
   if(!pc||it==online.end()){
     order.Finish(Shop::Outcome{"failed","玩家已离线，未执行交付。"});
-    return;
+    return false;
   }
   auto& row=it->second;
   auto& result=order.reply;
   const auto kind=order.request.at("kind").get<std::string>();
   if(!result.is_object()||!result.value("ok",false)){
-    if(kind=="buy"){row.ready=false;row.retry=Clock::now();}
+    if(kind=="buy" && result.is_object() && result.value("restricted",false)){
+      row.restricted=true;
+      row.debt=result.value("debt",0);
+      Apply(steam,result.at("balance").get<int>(),result.at("version").get<uint64>());
+    } else if(kind=="buy"){row.ready=false;row.retry=Clock::now();}
     if(kind=="login")row.retry=Clock::now()+8s;
     else Whisper(pc,result.is_object()?result.value("message","结算失败"):"响应超时，请查看流水。");
     order.Finish(Shop::Outcome{"failed","未收到购买授权，未发货。"});
-    return;
+    return false;
   }
   const auto version=result.at("version").get<uint64>();
   if(version>=row.kitVersion && result.contains("groups"))row.groups=result.at("groups").get<std::vector<std::string>>();
-  Apply(steam,result.at("balance").get<int>(),version);
+  if (result.contains("debt")) row.debt=result.at("debt").get<int>();
+  const auto previous = row.points;
+  Apply(steam,result.at("balance").get<int>()-(result.contains("debt") ? 0 : row.debt),version);
+  if (kind!="login" && kind!="buy" && previous!=row.points)
+    ShopUI::CorrectBalance(steam,row.points);
   if(version>=row.kitVersion && result.contains("kits")){
     row.kitVersion=version;
     row.kits=result.at("kits").dump();
   }
-  if(kind=="login")row.ready=true;
+  if(kind=="login"){
+    row.localSales=result.value("localSales",false);
+    row.restricted=result.value("restricted",false);
+    row.ready=true;
+    ShopUI::AccountReady(steam);
+  }
   if(kind=="login"||kind=="kit"||kind=="buy-kit")Kits::InitKitData(steam);
   if(!order.purchase){
     if(kind=="kit" && result.contains("kitPoints"))
@@ -130,15 +201,15 @@ void Handle(Shop::Order& order){
     if(kind=="transfer")Whisper(pc,"转账成功。");
     if(kind=="reward"||kind=="adjust"||kind=="transfer")Whisper(pc,"当前余额 "+std::to_string(row.points)+" 金币");
     order.Finish(std::nullopt);
-    return;
+    return false;
   }
   bool success=false;
   const bool courier = kind=="courier-send" || kind=="courier-claim";
-  if((courier || !delivery.empty())&&!ArkApi::IApiUtils::IsPlayerDead(pc)&&pc->GetPlayerCharacter()&&
+  if((courier || deliver)&&!ArkApi::IApiUtils::IsPlayerDead(pc)&&pc->GetPlayerCharacter()&&
       pc->GetPlayerInventoryComponent() && IsStoreEnabled(pc)&&!ShouldPreventStoreUse(pc)){
     order.attempted=true;
     delivering=steam;
-    success=courier ? Courier::Execute(pc,order.request,result) : delivery.mapped()(pc);
+    success=courier ? Courier::Execute(pc,order.request,result) : deliver(pc);
     delivering=0;
   }
   order.Finish(success?Shop::Outcome{"delivered","已完成交付"}:Shop::Outcome{"failed","未发货，解除预扣"});
@@ -148,19 +219,32 @@ void Handle(Shop::Order& order){
       else if(kind=="courier-send")Whisper(pc,"未寄出，已申请退回运费。");
       else Whisper(pc,"未发货，已提交撤销请求。");
   }
+  return success;
 }
 void Tick(){
   if(!orders)return;
+  CollectSales();
   for(auto& order:orders->Claim()){
     if(!order)break;
-    try{Handle(*order);}catch(...){
+    auto entry=callbacks.extract(order->id);
+    auto purchase=entry.empty()?PurchaseCallbacks{}:std::move(entry.mapped());
+    const auto steam=order->steam;
+    const int previousBalance=online.contains(steam)?online.at(steam).points:0;
+    bool delivered=false;
+    try{delivered=Handle(*order,purchase.deliver);}catch(...){
       delivering=0;
       order->Finish(Shop::Outcome{"uncertain","交付异常，请核对游戏日志"});
       Log::GetLog()->error("Platform delivery needs review: {}",order->id);
     }
+    if(purchase.complete){
+      const bool corrected = order->reply.is_object() && !order->reply.value("ok",false) &&
+                             order->reply.value("restricted",false);
+      const int balance=(delivered||corrected)&&online.contains(steam)?online.at(steam).points:previousBalance;
+      purchase.complete(delivered,balance);
+    }
   }
   for(auto& [steam,row]:online){
-    if(!row.ready && Clock::now()>=row.retry){
+    if(!row.ready && !Pending(steam) && Clock::now()>=row.retry){
       row.retry=Clock::now()+(Submit(steam,"login")?35s:5s);
     }else if(row.ready&&row.spawn){
       auto* pc=ArkApi::GetApiUtils().FindPlayerFromSteamId(steam);
@@ -184,9 +268,97 @@ std::vector<std::string> Groups(uint64 steam){
   return online.contains(steam)?online.at(steam).groups:std::vector<std::string>{"Default"};
 }
 bool Delivering(uint64 steam){return steam && delivering==steam;}
-void Logout(uint64 steam){online.erase(steam);}
+bool Ready(uint64 steam){return online.contains(steam) && online.at(steam).ready;}
+void Logout(uint64 steam){ShopUI::ForgetPlayer(steam);online.erase(steam);}
 void Spawn(uint64 steam){online[steam].spawn=true;}
-bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int amount,Delivery deliver,uint64 target){
+
+static json CaptureOrderPlayer(AShooterPlayerController* player) {
+  json identity = json::object();
+  if (!player) return identity;
+  if (auto* character = player->GetPlayerCharacter())
+    identity["gameName"] = character->PlayerNameField().Left(128).ToString();
+  if (const auto id = ArkApi::IApiUtils::GetPlayerID(player); id > 0)
+    identity["characterId"] = std::to_string(id);
+  if (auto* state = player->GetShooterPlayerState(); state && state->IsInTribe()) {
+    if (auto* tribe = state->MyTribeDataField(); tribe && tribe->TribeIDField() > 0) {
+      identity["tribeName"] = tribe->TribeNameField().Left(128).ToString();
+      identity["tribeId"] = std::to_string(tribe->TribeIDField());
+    }
+  }
+  try {
+    FString address;
+    if (player->GetNetConnection()) player->GetPlayerNetworkAddress(&address);
+    if (address.Len() > 0) identity["ip"] = address.ToString();
+  } catch (const std::exception&) {
+    // An unavailable network address does not invalidate a purchase.
+  }
+  return identity;
+}
+
+void ReportInvalidBuy(uint64 steam, const FString& product, int quantity) {
+  if (!Ready(steam) || !online.at(steam).restricted) return;
+  const auto id = RequestId();
+  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::system_clock::now().time_since_epoch()).count();
+  json request = {{"id",id},{"steamId",std::to_string(steam)},{"kind","restricted-attempt"},
+    {"occurredAt",now},{"expiresAt",now+25000},{"before",online.at(steam).points},
+    {"rejectedInput",{{"product",product.Left(128).ToString()},{"quantity",quantity}}}};
+  request["player"] = CaptureOrderPlayer(ArkApi::GetApiUtils().FindPlayerFromSteamId(steam));
+  if (!Shop::WriteRecord(spool / (id + ".request.json"),request))
+    Log::GetLog()->error("Cannot persist rejected shop input {}",id);
+}
+
+static bool DeliverLocal(AShooterPlayerController* pc, uint64 steam, json& request,
+                         const Delivery& deliver, const PurchaseCompletion& complete) {
+  auto& row = online.at(steam);
+  const int total = request.at("amount");
+  if (!pc || delivering || !deliver || total <= 0 || row.restricted || uncertainSales.contains(steam) ||
+      !pc->GetPlayerCharacter() || !pc->GetPlayerInventoryComponent() ||
+      ArkApi::IApiUtils::IsPlayerDead(pc) || !IsStoreEnabled(pc) || ShouldPreventStoreUse(pc))
+    return false;
+  if (row.points < total) {
+    Whisper(pc, "余额不足");
+    return false;
+  }
+  const auto id = request.at("id").get<std::string>();
+  request["kind"] = "delivered-buy";
+  request["before"] = row.points;
+  request["after"] = row.points - total;
+  static int64 lastStamp{};
+  lastStamp = std::max<int64>(lastStamp + 1, request.at("occurredAt").get<int64>());
+  const auto prefix = std::to_string(lastStamp) + "." + id;
+  const auto intent = spool / (prefix + ".intent.json");
+  const auto ready = spool / (prefix + ".sale.json");
+  if (!Shop::WriteRecord(intent, request)) return false;
+  row.points -= total;
+  delivering = steam;
+  bool delivered = false;
+  try {
+    delivered = deliver(pc);
+  } catch (...) {
+    delivering = 0;
+    row.restricted = true;
+    uncertainSales.insert(steam);
+    Log::GetLog()->error("Uncertain local delivery, review intent {}", id);
+    return false;
+  }
+  delivering = 0;
+  if (!delivered) {
+    row.points += total;
+    std::error_code ec;
+    std::filesystem::remove(intent, ec);
+    return false;
+  }
+  if (!MoveFileExW(intent.c_str(), ready.c_str(), MOVEFILE_WRITE_THROUGH)) {
+    row.restricted = true;
+    uncertainSales.insert(steam);
+    Log::GetLog()->error("Delivered sale pending journal recovery {}", id);
+  } else sales.push_back({id, steam, total});
+  if (complete) complete(true, row.points);
+  return true;
+}
+
+bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int amount,Delivery deliver,uint64 target,PurchaseCompletion completion){
   if(!orders||!steam)return false;
   try{
     auto* pc=ArkApi::GetApiUtils().FindPlayerFromSteamId(steam);
@@ -195,20 +367,35 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
       return false;
     }
     auto id=RequestId();
+    const auto now = std::chrono::system_clock::now();
     json request={{"id",id},{"steamId",std::to_string(steam)},{"kind",kind},{"amount",amount},
 {"quantity",quantity},
       {"expiresAt",std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()+25s).count()}};
+        now.time_since_epoch()+25s).count()}};
+    if (kind == "buy") {
+      try { request["player"] = CaptureOrderPlayer(pc); } catch (const std::exception&) {}
+      request["occurredAt"] = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+    }
     if(config.contains("ArkControlPublication") && config.at("ArkControlPublication").is_string())
       request["publicationId"]=config.at("ArkControlPublication");
     if(!product.empty())request["product"]=product;
     if(target)request["target"]=std::to_string(target);
+    if (kind == "buy") {
+      const auto& row = online.at(steam);
+      if (row.restricted) {
+        if (Pending(steam)) return false;
+        request["before"] = row.points;
+        request["after"] = static_cast<long long>(row.points) - amount;
+      } else if (completion && request.contains("publicationId") && row.localSales) {
+        return DeliverLocal(pc, steam, request, deliver, completion);
+      }
+    }
     const bool receipt=!!deliver || kind=="courier-send" || kind=="courier-claim";
     if(!orders->Submit(id,steam,receipt,Clock::now()+30s,std::move(request))){
       if(kind!="login")Whisper(pc,"上一笔订单正在处理，请稍后再试。");
       return false;
     }
-    if(deliver)callbacks.emplace(id,std::move(deliver));
+    if(deliver)callbacks.emplace(id,PurchaseCallbacks{std::move(deliver),std::move(completion)});
     return true;
   }catch(...){return false;}
 }
@@ -219,7 +406,27 @@ void Start(){
   path.resize(size);
   const auto root=std::filesystem::path(path).parent_path().parent_path().parent_path();
   database=std::make_unique<Snapshot>();
-  orders=new Shop::Orders(root/L"Saved/ArkShopPlatform");
+  spool = root/L"Saved/ArkShopPlatform";
+  std::filesystem::create_directories(spool);
+  std::set<std::filesystem::path> unsynced;
+  for (const auto& entry : std::filesystem::directory_iterator(spool)) {
+    const auto name = entry.path().filename().string();
+    if (name.ends_with(".sale.json") || name.ends_with(".intent.json"))
+      unsynced.insert(entry.path());
+  }
+  for (const auto& path : unsynced) {
+    std::ifstream input(path);
+    if (!input) continue;
+    const auto record = json::parse(input);
+    const auto steam = std::stoull(record.at("steamId").get<std::string>());
+    if (path.string().ends_with(".intent.json")) {
+      uncertainSales.insert(steam);
+      Log::GetLog()->error("Unresolved delivery intent {}", path.filename().string());
+    } else {
+      sales.push_back({record.at("id").get<std::string>(), steam, record.at("amount").get<int>()});
+    }
+  }
+  orders=new Shop::Orders(spool);
   ArkApi::GetCommands().AddOnTimerCallback(timer,&Tick);
   ArkApi::GetCommands().AddRconCommand(balanceCommand,&Balance);
   Courier::Commands(true);
@@ -232,6 +439,8 @@ void Stop(){
   Potions(false);
   delete std::exchange(orders,nullptr);
   callbacks.clear();
+  sales.clear();
+  uncertainSales.clear();
   online.clear();
 }
 }

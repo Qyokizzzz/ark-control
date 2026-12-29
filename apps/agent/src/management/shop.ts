@@ -27,11 +27,15 @@ async function readOptionalConfig(path: string) {
 
 export async function readShopUi(root: string, id: string) {
   const directory = pluginDirectory(root, id, 'ArkShopUI');
-  const dll = await stat(join(directory, 'ArkShopUI.dll')).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-  if (!dll?.isFile()) return null;
+  const isFile = async (path: string) =>
+    (
+      await stat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      })
+    )?.isFile() ?? false;
+  const marker = join(pluginDirectory(root, id, 'ArkShop'), 'ShopModBridge.enabled');
+  if (!(await isFile(join(directory, 'ArkShopUI.dll'))) && !(await isFile(marker))) return null;
   const path = join(directory, 'config.json');
   await ensureSafeParent(root, path);
   const text = await readOptionalConfig(path);

@@ -33,10 +33,10 @@ inline std::string VipLabel(const std::vector<std::string>& groups) {
 }
 
 // Only pass groups and balance obtained from the server for the requesting player.
-inline Json Page(const Json& config, const Query& q, const std::vector<std::string>& groups, int coins) {
+inline Json BuildListings(const Json& config, const Query& q, const std::vector<std::string>& groups, int coins, bool full) {
     const auto& items = config.at("ShopItems");
     const auto tier = Catalog::PlayerTier(config,groups);
-    auto rows = Catalog::Visible(items, groups);
+    auto rows = Catalog::Visible(items, groups, tier, true);
     const auto keyword = Fold(q.keyword);
     std::erase_if(rows, [&](const Catalog::Listing& row) {
         const auto& item = *row.item;
@@ -46,8 +46,8 @@ inline Json Page(const Json& config, const Query& q, const std::vector<std::stri
             Fold(item.value("Description","")).find(keyword) == std::string::npos;
     });
 
-    const int size = std::clamp(q.pageSize, 1, 12);
     const int total = static_cast<int>(rows.size());
+    const int size = full ? std::max(1,total) : std::clamp(q.pageSize, 1, 12);
     const int pages = (total + size - 1) / size;
     const int page = std::clamp(q.page, 1, std::max(1, pages));
     const int start = (page - 1) * size;
@@ -71,11 +71,16 @@ inline Json Page(const Json& config, const Query& q, const std::vector<std::stri
         if (blueprint.empty() && it->contains("Items") && it->at("Items").is_array() && !it->at("Items").empty())
             blueprint = it->at("Items").at(0).value("Blueprint","");
         products.push_back({{"productKey",it.key()},{"productId",id},{"productName",name},
+            {"canBuy",Catalog::Allowed(*it, groups, tier)},
             {"productPrice",price},{"productDiscount",discount},{"resourceType",it->value("ResourceType",it->value("resourceType",""))},
             {"blueprint",blueprint}});
     }
     return {{"requestId",q.requestId},{"page",page},{"pageSize",size},{"total",total},{"totalPages",pages},
             {"vipLevel",tier.name=="Default" ? VipLabel(groups) : tier.Label()},{"coins",coins},{"products",std::move(products)}};
+}
+
+inline Json Page(const Json& config, const Query& q, const std::vector<std::string>& groups, int coins) {
+    return BuildListings(config,q,groups,coins,false);
 }
 
 inline Json Categories(const Json& config) {
@@ -84,6 +89,16 @@ inline Json Categories(const Json& config) {
         const auto type = row.value("ResourceType",row.value("resourceType",""));
         if (!type.empty()) result.push_back({{"resourceType",type},{"description",row.value("Description",row.value("description",type))}});
     }
+    return result;
+}
+
+inline Json Snapshot(const Json& config, const std::vector<std::string>& groups, int coins) {
+    auto result = BuildListings(config,{},groups,coins,true);
+    result.erase("page");
+    result.erase("pageSize");
+    result.erase("totalPages");
+    result.erase("requestId");
+    result["categories"] = Categories(config);
     return result;
 }
 }

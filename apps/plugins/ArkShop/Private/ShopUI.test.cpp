@@ -1,4 +1,5 @@
 #include "ShopUI.h"
+#include "ShopUIWire.h"
 #include <fstream>
 #include <iostream>
 using namespace ArkShop::ShopUI;
@@ -22,16 +23,45 @@ int main(int argc, char** argv) {
     config["General"]["Permissions"]={{"Default",{{"PriceMultiplier",1}}},{"god",{{"PriceMultiplier",0.5}}}};
     config["ShopItems"]["gun"]["Permissions"]={{"god",1}};
     config["ShopItems"]["rex"]["Price"]=11;
+    const auto locked = Snapshot(config, {"Default"}, 100);
+    if (locked["products"].size()!=2 || locked["products"][0]["canBuy"]!=false ||
+        locked["products"][1]["canBuy"]!=true ||
+        CatalogChunks(locked).front().find("|-1|")==std::string::npos ||
+        !ArkShop::Catalog::Resolve(config["ShopItems"], {"Default"}, "gun").empty()) return 12;
+    if (Snapshot(config, {"god"}, 100)["products"][0]["canBuy"]!=true) return 13;
     auto page=Page(config,{},{"god"},0);
     if (page["vipLevel"]!="GOD" || page["products"][0]["productPrice"]!=100 ||
         page["products"][1]["productPrice"]!=6 || page["products"][1]["productDiscount"]!=50) return 6;
+    for(int i=3;i<=25;++i)
+        config["ShopItems"][std::to_string(i)]={{"ItemNumber",i},{"Price",20},{"Description","test"}};
+    auto snapshot=Snapshot(config,{"god"},34);
+    if(snapshot["products"].size()!=25 || snapshot["categories"]!=Categories(config) ||
+       snapshot["products"][1]["productPrice"]!=6 || snapshot.contains("page")) return 8;
+    snapshot["products"][0]["productName"] = "name|with%\r\n~separator";
+    const auto chunks = CatalogChunks(snapshot);
+    if (chunks.front().find("H|34|GOD|25~") != 0 ||
+        chunks.front().find("name%7Cwith%25  %7Eseparator") == std::string::npos) return 9;
+    std::size_t records = 0;
+    for (const auto& chunk : chunks) {
+        if (chunk.empty() || chunk.size() > CatalogChunkBytes || chunk.back() != CatalogRecordSeparator) return 10;
+        records += std::count(chunk.begin(), chunk.end(), CatalogRecordSeparator);
+    }
+    if (records != snapshot["products"].size() + snapshot["categories"].size() + 1) return 11;
     if (argc==2) {
         std::ifstream(argv[1]) >> config;
         const std::vector<std::string> groups{"Default","vip2","vip3","vip4","vip5","svip"};
+        auto all=Snapshot(config,groups,128600);
+        std::cout<<all["products"].size()<<" products, "<<all.dump().size()<<" bytes"<<std::endl;
+        const auto packets = CatalogChunks(all);
+        std::cout << packets.size() << " catalog chunks" << std::endl;
         auto real=Page(config,{1,1,100,"weapon","霰弹枪"},groups,128600);
         if(real.at("total")==0 || real.at("pageSize")!=12) return 6;
-        for(const auto& p:real.at("products"))
-            if(ArkShop::Catalog::Resolve(config.at("ShopItems"),groups,p.at("productKey").get<std::string>())!=p.at("productKey"))return 7;
+        const auto tier = ArkShop::Catalog::PlayerTier(config, groups);
+        for(const auto& p:real.at("products")) {
+            const auto key = p.at("productKey").get<std::string>();
+            const auto expected = p.at("canBuy").get<bool>() ? key : std::string{};
+            if(ArkShop::Catalog::Resolve(config.at("ShopItems"),groups,key,tier)!=expected)return 7;
+        }
         std::cout<<real.dump(2)<<std::endl;
     }
 }

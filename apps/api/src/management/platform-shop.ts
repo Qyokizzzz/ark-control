@@ -20,10 +20,12 @@ import { account, applyChange, invalid } from './platform-wallet';
 
 const object = (v?: Json): Record<string, Json> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-export function allowed(item: Record<string, Json>, groups: string[]) {
+export function allowed(item: Record<string, Json>, groups: string[], tier = 'Default') {
   return (
     !item.Permissions ||
-    (typeof item.Permissions === 'object' && !Array.isArray(item.Permissions)) ||
+    (typeof item.Permissions === 'object' &&
+      !Array.isArray(item.Permissions) &&
+      Object.hasOwn(item.Permissions, tier)) ||
     (typeof item.Permissions === 'string' &&
       item.Permissions.split(',').some((group) => groups.includes(group.trim())))
   );
@@ -40,7 +42,8 @@ export function quote(
   const catalog = object(config[section]);
   if (!Object.hasOwn(catalog, product)) return invalid('请发布当前地图的商店配置。');
   const item = object(catalog[product]);
-  let eligible = allowed(item, groups);
+  const tier = shopTier(config, groups);
+  let eligible = allowed(item, groups, tier.name);
   if (section === 'Kits' && typeof item.Permissions === 'string' && item.Permissions) {
     const { allowed: kitGroups } = kitAccess(config, item.Permissions);
     eligible = groups.some((group) => kitGroups.has(group));
@@ -51,7 +54,6 @@ export function quote(
     const error = kitPointsError(item);
     if (error) return invalid(error);
   }
-  const tier = shopTier(config, groups);
   // A VIP change after login must never cause a higher charge.
   if (
     kind === 'buy' &&
@@ -61,7 +63,7 @@ export function quote(
       return (
         other.GroupId === item.GroupId &&
         shopPrice(other, tier) < shopPrice(item, tier) &&
-        allowed(other, groups)
+        allowed(other, groups, tier.name)
       );
     })
   )
@@ -136,15 +138,17 @@ export async function platformMessage(
         ? saved.reply
         : { ok: false, message: '该订单已经处理。' };
     }
+    const delivered = req.kind === 'delivered-buy';
     if (
-      map.status !== 'running' ||
-      req.expiresAt < Date.now() ||
-      req.expiresAt > Date.now() + 90000
+      !delivered &&
+      req.kind !== 'restricted-attempt' &&
+      (map.status !== 'running' || req.expiresAt < Date.now() || req.expiresAt > Date.now() + 90000)
     )
       return invalid('请求已过期或地图尚未就绪。');
     const pid = playerKey(scope, steamId);
     const player = await db.get('managed-players', pid, c);
     if (req.kind === 'login') {
+      const restriction = await db.get('shop-restrictions', pid, c);
       await db.put(
         'managed-players',
         {
@@ -157,7 +161,10 @@ export async function platformMessage(
       const row = await account(...key);
       return {
         ok: true,
-        balance: row.points,
+        balance: row.points - (restriction?.debt ?? 0),
+        debt: restriction?.debt ?? 0,
+        restricted: Boolean(restriction),
+        localSales: req.supportsLocalSales === true,
         version: row.version,
         kits: row.kits,
         groups: activeVipGroups(player ?? { vip: [] }),
@@ -179,6 +186,126 @@ export async function platformMessage(
     }
     if (!player) return invalid('正在同步玩家，请稍后重试。');
     const groups = activeVipGroups(player);
+    const recordAnomaly = (reason: string, balance: number, restrictedAtAttempt: boolean) =>
+      db.put(
+        'shop-anomalies',
+        {
+          id,
+          scopeId: scope,
+          instanceId: mapId,
+          steamId,
+          createdAt: at,
+          restrictedAtAttempt,
+          reason,
+          balance,
+          request: req,
+        },
+        c,
+      );
+    if (req.kind === 'restricted-attempt') {
+      const restriction = await db.get('shop-restrictions', pid, c);
+      if (!restriction) return { ok: false };
+      const owner = await account(...key);
+      await recordAnomaly('invalid-input', owner.points - restriction.debt, true);
+      const reply = { ok: true, recorded: true };
+      await db.put(
+        'platform-requests',
+        {
+          id,
+          scopeId: scope,
+          instanceId: mapId,
+          steamId,
+          reply,
+          fingerprint,
+          status: 'completed',
+          debit: 0,
+          createdAt: at,
+          player: req.player,
+          occurredAt: req.occurredAt,
+        },
+        c,
+      );
+      return reply;
+    }
+    if (delivered) {
+      const owner = await account(...key);
+      const restriction = await db.get('shop-restrictions', pid, c);
+      const history = await db.get('shop-history', req.publicationId!, c);
+      let valid = history?.scopeId === scope;
+      if (valid) {
+        try {
+          quote(history!.config, { ...req, kind: 'buy' }, groups);
+        } catch (error) {
+          if (!(error instanceof BusinessError)) throw error;
+          valid = false;
+        }
+      }
+      const before = owner.points - (restriction?.debt ?? 0);
+      const balance = before - req.amount;
+      const restricted = Boolean(restriction) || !valid || before !== req.before;
+      const paid = Math.min(owner.points, req.amount + (restriction?.debt ?? 0));
+      const result = await applyChange(...key, paid ? { kind: 'adjust', amount: -paid } : null, {
+        spent: req.amount,
+      });
+      const debt = Math.max(0, -balance);
+      if (restricted) {
+        await db.put('shop-restrictions', { id: pid, debt, orderId: id }, c);
+        await recordAnomaly(
+          !valid ? 'catalog' : before !== req.before ? 'balance' : 'late-delivery',
+          balance,
+          false,
+        );
+      }
+      const reply = { ok: true, balance, version: result.version, restricted, debt };
+      await db.put(
+        'ledger',
+        {
+          id,
+          scopeId: scope,
+          instanceId: mapId,
+          steamId,
+          kind: 'platform-buy',
+          operationId: id,
+          source: 'game',
+          createdAt: at,
+          status: 'succeeded',
+          detail: {
+            before,
+            balance,
+            price: req.amount,
+            totalPrice: req.amount,
+            unitPrice: req.amount / req.quantity,
+            quantity: req.quantity,
+            product: req.product!,
+            occurredAt: req.occurredAt!,
+            reportedBefore: req.before!,
+            reportedAfter: req.after!,
+            restricted,
+            valid,
+            publicationId: req.publicationId!,
+          },
+        },
+        c,
+      );
+      await db.put(
+        'platform-requests',
+        {
+          id,
+          scopeId: scope,
+          instanceId: mapId,
+          steamId,
+          reply,
+          fingerprint,
+          status: 'completed',
+          debit: req.amount,
+          createdAt: at,
+          player: req.player,
+          occurredAt: req.occurredAt,
+        },
+        c,
+      );
+      return reply;
+    }
     const usesCatalog = ['buy', 'sell', 'kit', 'buy-kit', 'reward', 'courier-send'].includes(
       req.kind,
     );
@@ -191,6 +318,63 @@ export async function platformMessage(
     const link =
       usesCatalog && publicationId ? await db.get('shop-history', publicationId, c) : null;
     if (usesCatalog && link?.scopeId !== scope) return invalid('未找到此互通组已发布的商店。');
+    // Restricted orders use the reservation and delivery receipt workflow below.
+    // Persist a rejection in this transaction so retries return the original decision.
+    let verifiedDebt: number | undefined;
+    if (req.kind === 'buy') {
+      const owner = await account(...key);
+      const restriction = await db.get('shop-restrictions', pid, c);
+      if (restriction) {
+        const debt = restriction.debt;
+        verifiedDebt = debt;
+        const balance = owner.points - debt;
+        let reason = '';
+        try {
+          quote(link!.config, req, groups);
+        } catch (error) {
+          if (!(error instanceof BusinessError)) throw error;
+          reason = 'catalog';
+        }
+        if (!reason && balance < req.amount) reason = 'insufficient';
+        if (
+          !reason &&
+          req.before !== undefined &&
+          (req.before !== balance || req.after !== balance - req.amount)
+        )
+          reason = 'balance';
+        if (reason) {
+          const message =
+            reason === 'insufficient' ? '余额不足' : '账户或商品信息已变化，请刷新后重试。';
+          const reply = {
+            ok: false,
+            restricted: true,
+            balance,
+            debt,
+            version: owner.version,
+            message,
+          };
+          await recordAnomaly(reason, balance, true);
+          await db.put(
+            'platform-requests',
+            {
+              id,
+              scopeId: scope,
+              instanceId: mapId,
+              steamId,
+              reply,
+              fingerprint,
+              status: 'completed',
+              debit: 0,
+              createdAt: at,
+              player: req.player,
+              occurredAt: req.occurredAt,
+            },
+            c,
+          );
+          return reply;
+        }
+      }
+    }
     let debit = 0;
     const kind = req.kind;
     let kitPoints = 0;
@@ -281,9 +465,14 @@ export async function platformMessage(
     }
     if (kind === 'suicide') await push(scope, steamId, result.balance, result.version, c);
     const { kits, ...detail } = result;
+    if (verifiedDebt !== undefined) {
+      if ('before' in detail) detail.before -= verifiedDebt;
+      detail.balance -= verifiedDebt;
+    }
     const reply = {
       ok: true,
       ...detail,
+      ...(verifiedDebt !== undefined ? { restricted: true, debt: verifiedDebt } : {}),
       kits,
       groups,
       ...(kitPoints ? { kitPoints } : {}),
@@ -306,6 +495,13 @@ export async function platformMessage(
         quantity: parcel?.quantity ?? req.quantity,
 
         price: debit,
+        ...(kind === 'buy'
+          ? {
+              unitPrice: debit / req.quantity,
+              totalPrice: debit,
+              ...(req.occurredAt ? { occurredAt: req.occurredAt } : {}),
+            }
+          : {}),
       },
     };
     await db.put('ledger', entry, c);
@@ -320,6 +516,8 @@ export async function platformMessage(
         status: pending ? 'pending' : 'completed',
         createdAt: at,
         fingerprint,
+        ...(kind === 'buy' && req.player ? { player: req.player } : {}),
+        ...(kind === 'buy' && req.occurredAt ? { occurredAt: req.occurredAt } : {}),
         ...(parcel ? { courierCode: parcel.code, sending: kind === 'courier-send' } : {}),
         debit,
         kit: pending && kind === 'kit' ? req.product : undefined,

@@ -122,6 +122,18 @@ export interface RecordMap {
     closed?: boolean;
   };
   'courier-attempts': { id: string; since: number; count: number };
+  'shop-restrictions': { id: string; debt: number; orderId: string };
+  'shop-anomalies': {
+    id: string;
+    scopeId: string;
+    instanceId: string;
+    steamId: string;
+    createdAt: string;
+    restrictedAtAttempt: boolean;
+    reason: string;
+    balance: number;
+    request: import('@ark-control/common').PlatformRequest;
+  };
   'platform-requests': {
     courierCode?: string;
     sending?: boolean;
@@ -134,6 +146,8 @@ export interface RecordMap {
     status: 'completed' | 'pending' | 'delivered' | 'failed' | 'uncertain';
     debit: number;
     kit?: string;
+    player?: NonNullable<import('@ark-control/common').PlatformRequest['player']>;
+    occurredAt?: number;
     createdAt: string;
   };
   'player-links': PlayerLink;

@@ -10,8 +10,9 @@ namespace Shop {
 namespace {
 namespace fs = std::filesystem;
 using Stage = Order::Stage;
+}
 
-bool Write(const fs::path& path, const json& value) {
+bool WriteRecord(const fs::path& path, const json& value) {
   fs::create_directories(path.parent_path());
   auto temporary = path;
   temporary += L".tmp";
@@ -22,7 +23,6 @@ bool Write(const fs::path& path, const json& value) {
       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
   DeleteFileW(temporary.c_str());
   return false;
-}
 }
 
 Order::Order(std::string key, std::uint64_t player, bool buy, Clock::time_point until, json payload)
@@ -82,7 +82,7 @@ void Orders::Advance(Order& order, bool stop) {
                                       : Outcome{"failed", "插件已卸载，未执行。"};
   } else if (stage == Stage::New) {
     try {
-      order.rejected = Clock::now() >= order.deadline || !Write(record("request"), order.request);
+      order.rejected = Clock::now() >= order.deadline || !WriteRecord(record("request"), order.request);
     } catch (...) { order.rejected = true; }
     order.stage.store(order.rejected ? Stage::Ready : Stage::Waiting);
     return;
@@ -111,7 +111,7 @@ void Orders::Advance(Order& order, bool stop) {
     throw std::runtime_error("cannot retire shop request");
   if (order.receipt) {
     const auto& result = *order.receipt;
-    if (!Write(record("receipt"), {{"id", order.id}, {"steamId", std::to_string(order.steam)},
+    if (!WriteRecord(record("receipt"), {{"id", order.id}, {"steamId", std::to_string(order.steam)},
         {"outcome", result.state}, {"reason", result.reason}}))
       throw std::runtime_error("cannot persist shop receipt");
   }

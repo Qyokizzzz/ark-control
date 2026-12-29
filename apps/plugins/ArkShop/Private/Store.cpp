@@ -326,7 +326,8 @@ namespace ArkShop::Store
 		return success;
 	}
 
-    static bool BuyNow(AShooterPlayerController* player_controller, const FString& item_id, int amount, const nlohmann::json* expected)
+    static bool BuyNow(AShooterPlayerController* player_controller, const FString& item_id, int amount,
+        const nlohmann::json* expected, Platform::PurchaseCompletion completion = {})
 	{
 		if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
 		{
@@ -355,7 +356,10 @@ namespace ArkShop::Store
 			}
 
 			auto item_entry = item_entry_iter.value();
-            item_entry["Price"] = Catalog::Price(item_entry, Catalog::PlayerTier(config, Platform::Groups(steam_id)));
+            const auto groups = Platform::Groups(steam_id);
+            const auto tier = Catalog::PlayerTier(config, groups);
+            if (!Catalog::Allowed(item_entry, groups, tier)) return false;
+            item_entry["Price"] = Catalog::Price(item_entry, tier);
 
 			const std::string type = item_entry.value("Type", "");
 
@@ -378,7 +382,8 @@ namespace ArkShop::Store
             if ((item_entry.value("ImprintPotion",false) && amount!=1) || amount > 10000 || total <= 0 || total > 100000000) return false;
             if (!expected)
                 return Platform::Submit(steam_id,"buy",item_id.ToString(),amount,static_cast<int>(total),
-                    [item_id,amount,item_entry](auto* pc) { return BuyNow(pc,item_id,amount,&item_entry); });
+                    [item_id,amount,item_entry](auto* pc) { return BuyNow(pc,item_id,amount,&item_entry); },
+                    0,std::move(completion));
             if (*expected != item_entry) return false;
             if (type == "item" && item_entry.value("ImprintPotion",false))
                 success = Platform::GivePotion(player_controller,amount);
@@ -427,18 +432,31 @@ namespace ArkShop::Store
 		return success;
 	}
 
-    bool Buy(AShooterPlayerController* pc, const FString& id, int amount) {
+    static bool BuyForEligiblePlayer(AShooterPlayerController* pc, const FString& id, int amount,
+        Platform::PurchaseCompletion completion = {}) {
         const auto steam = ArkApi::IApiUtils::GetSteamIdFromController(pc);
-        const auto key = Catalog::Resolve(config["ShopItems"], Platform::Groups(steam), id.ToString());
-        return BuyNow(pc,FString(key),amount,nullptr);
+        const auto groups = Platform::Groups(steam);
+        const auto key = Catalog::Resolve(config["ShopItems"], groups, id.ToString(), Catalog::PlayerTier(config, groups));
+        if (key.empty() && completion) {
+            Platform::ReportInvalidBuy(steam, id, amount);
+            return false;
+        }
+        return BuyNow(pc,FString(key),amount,nullptr,std::move(completion));
+    }
+
+    bool Buy(AShooterPlayerController* pc, const FString& id, int amount) {
+        return BuyWithCompletion(pc,id,amount,{});
+    }
+
+    bool BuyWithCompletion(AShooterPlayerController* pc, const FString& id, int amount,
+        Platform::PurchaseCompletion completion) {
+        return pc && IsStoreEnabled(pc) && !ShouldPreventStoreUse(pc)
+            && BuyForEligiblePlayer(pc,id,amount,std::move(completion));
     }
 
 	void ChatBuy(AShooterPlayerController* player_controller, FString* message, EChatSendMode::Type /*unused*/)
 	{
-		if (!IsStoreEnabled(player_controller))
-			return;
-
-		if (ShouldPreventStoreUse(player_controller))
+		if (!IsStoreEnabled(player_controller) || ShouldPreventStoreUse(player_controller))
 			return;
 
 		TArray<FString> parsed;
@@ -460,7 +478,7 @@ namespace ArkShop::Store
 				}
 			}
 
-			Buy(player_controller, parsed[1], amount);
+			BuyForEligiblePlayer(player_controller, parsed[1], amount);
 		}
 		else
 		{
@@ -516,7 +534,7 @@ namespace ArkShop::Store
 
 		const auto groups = Platform::Groups(ArkApi::IApiUtils::GetSteamIdFromController(player_controller));
         const auto tier = Catalog::PlayerTier(config, groups);
-        const auto items_list = Catalog::Visible(config["ShopItems"], groups);
+        const auto items_list = Catalog::Visible(config["ShopItems"], groups, tier);
 
 		const int items_per_page = config["General"].value("ItemsPerPage", 20);
 		const float display_time = config["General"].value("ShopDisplayTime", 15.0f);
@@ -602,7 +620,7 @@ namespace ArkShop::Store
 
 		const auto groups = Platform::Groups(ArkApi::IApiUtils::GetSteamIdFromController(player_controller));
         const auto tier = Catalog::PlayerTier(config, groups);
-        const auto items_list = Catalog::Visible(config["ShopItems"], groups);
+        const auto items_list = Catalog::Visible(config["ShopItems"], groups, tier);
 
 		const int items_per_page = config["General"].value("ShopFindLimit", config["General"].value("ItemsPerPage", 20));
 		const float display_time = config["General"].value("ShopFindDisplayTime", config["General"].value("ShopDisplayTime", 15.0f));

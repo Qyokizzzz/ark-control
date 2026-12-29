@@ -16,6 +16,7 @@
 
 namespace Shop {
 using nlohmann::json;
+bool WriteRecord(const std::filesystem::path& path, const json& value);
 using Clock = std::chrono::steady_clock;
 
 struct Outcome {

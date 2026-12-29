@@ -8,6 +8,7 @@ import { atomicJson, inside } from '@/files';
 import { pluginDirectory } from './shop';
 
 const filename = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(request|reply|receipt)\.json$/;
+const localSale = /^\d{13}\.([a-f0-9-]{36})\.sale\.json$/;
 
 async function fileInfo(path: string) {
   try {
@@ -105,9 +106,33 @@ export class PlatformBridge {
     )
       return;
     const files = (await readdir(directory, { withFileTypes: true })).filter(
-      (file) => file.isFile() && filename.test(file.name),
+      (file) => file.isFile() && (filename.test(file.name) || localSale.test(file.name)),
     );
     const endpoint = '/management/platform/' + instanceId;
+    const sales = files
+      .map((file) => file.name)
+      .filter((name) => localSale.test(name))
+      .sort();
+    for (const name of sales.slice(0, 30)) {
+      const path = inside(directory, name);
+      const info = await fileInfo(path);
+      if (!info?.isFile()) continue;
+      const result = platformRequestSchema.safeParse(await readRecord(path, info.size));
+      if (
+        !result.success ||
+        result.data.kind !== 'delivered-buy' ||
+        result.data.id !== localSale.exec(name)?.[1]
+      )
+        throw new Error('无效的已发货订单');
+      const reply = await this.client.request<{ ok: boolean; version: number; balance: number }>(
+        endpoint + '/request',
+        result.data,
+      );
+      if (!reply.ok || !Number.isSafeInteger(reply.version) || !Number.isSafeInteger(reply.balance))
+        throw new Error('已发货订单对账失败');
+      await atomicJson(inside(directory, result.data.id + '.settled.json'), reply);
+      await remove(path);
+    }
     for (const file of files.filter(({ name }) => name.endsWith('.receipt.json')).slice(0, 30)) {
       const path = inside(directory, file.name);
       const info = await fileInfo(path);
@@ -127,6 +152,13 @@ export class PlatformBridge {
       if (!info?.isFile()) continue;
       const request = platformRequestSchema.safeParse(await readRecord(path, info.size));
       if (request.success && file.name === `${request.data.id}.request.json`) {
+        if (request.data.kind === 'restricted-attempt') {
+          await this.client.request(endpoint + '/request', request.data);
+          await remove(path);
+          continue;
+        }
+        if (folder === 'ArkShopPlatform' && request.data.kind === 'login')
+          request.data.supportsLocalSales = true;
         const reply = await this.client
           .request<unknown>(endpoint + '/request', request.data)
           .catch((error: unknown) => {

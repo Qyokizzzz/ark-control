@@ -17,6 +17,102 @@ import { publicCatalog, loadPublicShop } from './public-shop';
 import { courierPrice, newCode } from './courier';
 import { applyChange } from './platform-wallet';
 
+it('settles a delivered VIP purchase once, even after expiry, and records a shortfall', async () => {
+  const hostId = randomUUID(),
+    map = randomUUID(),
+    steamId = '76561198000000001';
+  const publicationId = randomUUID();
+  const records = new Map<string, unknown>([
+    ['instances', { id: map, hostId, clusterId: 'demo', status: 'stopped' }],
+    ['managed-players', { vip: [] }],
+    [
+      'shop-history',
+      {
+        scopeId: 'cluster:demo',
+        config: {
+          General: { Permissions: { Default: { PriceMultiplier: 0.9 } } },
+          ShopItems: { food: { Type: 'item', Price: 125, Permissions: { Default: 0.8 } } },
+        },
+      },
+    ],
+  ]);
+  const wallet = { Points: 200, Reserved: 0, Kits: {}, version: 0 };
+  const connection = {
+    execute: async (sql: string, values: number[]) => {
+      if (sql.startsWith('SELECT')) return [[wallet]];
+      wallet.Points = values[0]!;
+      wallet.version++;
+      return [];
+    },
+  };
+  const db = {
+    transaction: (run: (c: unknown) => unknown) => run(connection),
+    get: (table: string, id: string) => records.get(table + id) ?? records.get(table),
+    put: (table: string, row: { id: string }) => records.set(table + row.id, row),
+  } as unknown as Database;
+  const sale = platformRequestSchema.parse({
+    kind: 'delivered-buy',
+    id: randomUUID(),
+    steamId,
+    publicationId,
+    product: 'food',
+    amount: 200,
+    quantity: 2,
+    before: 200,
+    after: 0,
+    occurredAt: 1,
+    expiresAt: 2,
+  });
+  const send = (id: string) => platformMessage(db, hostId, map, { ...sale, id }, vi.fn());
+  expect(await send(sale.id)).toMatchObject({ balance: 0, restricted: false });
+  expect(await send(sale.id)).toMatchObject({ balance: 0, version: 1 });
+  expect(wallet.version).toBe(1);
+  expect(await send(randomUUID())).toMatchObject({ balance: -200, restricted: true });
+  records.set('instances', { id: map, hostId, clusterId: 'demo', status: 'running' });
+  records.set('shop-publications', { publicationId });
+  const attempt = {
+    ...sale,
+    id: randomUUID(),
+    kind: 'buy' as const,
+    expiresAt: Date.now() + 25000,
+    player: { ip: '192.0.2.8', machineId: 'trusted-device' },
+  };
+  const verify = (req: typeof attempt) => platformMessage(db, hostId, map, req, vi.fn());
+  const denied = await verify(attempt);
+  expect(denied).toMatchObject({ ok: false, balance: -200, restricted: true });
+  expect(await verify(attempt)).toEqual(denied);
+  expect(records.get('shop-anomalies' + attempt.id)).toMatchObject({
+    restrictedAtAttempt: true,
+    reason: 'insufficient',
+    request: { player: attempt.player },
+  });
+  expect(wallet.version).toBe(2);
+  const invalid = platformRequestSchema.parse({
+    kind: 'restricted-attempt',
+    id: randomUUID(),
+    steamId,
+    occurredAt: 1,
+    expiresAt: 2,
+    rejectedInput: { product: 'missing', quantity: -7 },
+    player: attempt.player,
+  });
+  await platformMessage(db, hostId, map, invalid, vi.fn());
+  expect(records.get('shop-anomalies' + invalid.id)).toMatchObject({
+    reason: 'invalid-input',
+    restrictedAtAttempt: true,
+    request: { rejectedInput: invalid.rejectedInput },
+  });
+  expect(wallet.version).toBe(2);
+  wallet.Points = 400;
+  const approved = { ...attempt, id: randomUUID() };
+  expect(await verify(approved)).toMatchObject({ ok: true, balance: 0, debt: 200 });
+  expect(records.get('platform-requests' + approved.id)).toMatchObject({
+    status: 'pending',
+    debit: 200,
+  });
+  expect(wallet.Points).toBe(200);
+});
+
 const settings = vi.hoisted(() => ({
   DATABASE_HOST: '127.0.0.1',
   DATABASE_USER: 'root',
@@ -44,6 +140,31 @@ vi.mock('@/infrastructure/errors', async () => import('@/infrastructure'));
 vi.mock('@/infrastructure/schema', async () => import('../infrastructure/schema'));
 vi.mock('@/workspaces/context', async () => import('../workspaces/context'));
 
+it('preserves server-captured purchase identity without treating a bad address as a rejected order', () => {
+  const order = {
+    id: randomUUID(),
+    steamId: '76561198258861532',
+    kind: 'buy',
+    product: 'food',
+    expiresAt: Date.now() + 20000,
+    occurredAt: Date.now(),
+  };
+  const player = {
+    gameName: '测试玩家',
+    characterId: '4294967296',
+    tribeName: '测试部落',
+    tribeId: '1234',
+    ip: '192.0.2.42:27015',
+  };
+  expect(platformRequestSchema.parse({ ...order, player }).player).toEqual({
+    ...player,
+    ip: '192.0.2.42',
+  });
+  expect(
+    platformRequestSchema.parse({ ...order, player: { ...player, ip: 'unknown' } }).player?.ip,
+  ).toBeUndefined();
+});
+
 it('uses tier pricing for products only and keeps kit permissions and sale lots', () => {
   const config = {
     General: {
@@ -64,6 +185,7 @@ it('uses tier pricing for products only and keeps kit permissions and sale lots'
   expect(quote(config, buy, ['god']).total).toBe(12);
   expect(() => quote(config, buy, ['Default'])).toThrow();
   expect(quote(config, { ...buy, product: 'b', amount: 40 }, ['god']).total).toBe(40);
+  expect(() => quote(config, { ...buy, product: 'b', amount: 40 }, ['Default'])).toThrow('权限');
   expect(quote(config, { ...buy, kind: 'sell', product: 's', amount: 120 }, ['god']).total).toBe(
     120,
   );
@@ -280,10 +402,28 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           '更优惠',
         );
         await setVip([]);
-        const buy = request('buy', { amount: 100, product: 'food' });
+        const player = {
+          gameName: '测试玩家',
+          characterId: '4294967296',
+          tribeName: '测试部落',
+          tribeId: '1234',
+          ip: '192.0.2.42',
+        };
+        const occurredAt = Date.now();
+        const buy = request('buy', { amount: 100, product: 'food', player, occurredAt });
         const responses = await Promise.all([send(buy), send(buy)]);
         expect(responses[0]).toEqual(responses[1]);
         expect((await read()).balance).toBe(400);
+        expect(await db.get('platform-requests', buy.id)).toMatchObject({ player, occurredAt });
+        const ledger = await db.get('ledger', buy.id);
+        expect(ledger?.detail).toMatchObject({
+          before: 500,
+          balance: 400,
+          unitPrice: 100,
+          totalPrice: 100,
+          occurredAt,
+        });
+        expect(ledger?.detail).not.toHaveProperty('player');
         const fail = { id: buy.id, steamId, outcome: 'failed', reason: 'no delivery' } as const;
         await send(fail);
         await send(fail);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Base.h"
+#include <functional>
 
 namespace ArkShop::Store
 {
@@ -15,6 +16,8 @@ namespace ArkShop::Store
 	 * \return True if success, false otherwise
 	 */
 	SHOP_API bool Buy(AShooterPlayerController* player_controller, const FString& item_id, int amount);
+	bool BuyWithCompletion(AShooterPlayerController* player_controller, const FString& item_id,
+		int amount, std::function<void(bool, int)> completion);
 
 	SHOP_API bool IsStoreEnabled(AShooterPlayerController* player_controller);
 	SHOP_API void ToogleStore(bool enabled, const FString& reason = "");

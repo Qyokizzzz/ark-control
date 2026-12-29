@@ -11,6 +11,48 @@ import { pluginDirectory } from './shop';
 
 vi.mock('@/rcon', () => ({ rcon: vi.fn(async () => 'Reloaded config') }));
 
+it('retries a delivered sale with the same ID after expiry and accepts a zero balance', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sales-'));
+  const map = { id: randomUUID() };
+  const directory = join(root, 'instances', map.id, 'ShooterGame', 'Saved', 'ArkShopPlatform');
+  const sale = {
+    id: randomUUID(),
+    steamId: '76561198000000001',
+    kind: 'delivered-buy',
+    publicationId: randomUUID(),
+    product: 'food',
+    amount: 200,
+    quantity: 2,
+    before: 200,
+    after: 0,
+    occurredAt: 1700000000000,
+    expiresAt: 1700000025000,
+  };
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ ok: true, version: 2, balance: 0 });
+  const bridge = new PlatformBridge(root, { request });
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await mkdir(directory, { recursive: true });
+    const path = join(directory, sale.occurredAt + '.' + sale.id + '.sale.json');
+    await writeFile(path, JSON.stringify(sale));
+    await bridge.cycle([map]);
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(sale);
+    await bridge.cycle([map]);
+    await bridge.cycle([map]);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0]).toEqual(request.mock.calls[1]);
+    expect(
+      JSON.parse(await readFile(join(directory, sale.id + '.settled.json'), 'utf8')),
+    ).toMatchObject({ balance: 0 });
+  } finally {
+    log.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('points maps to one immutable group revision and refreshes running maps only once', async () => {
   const root = await mkdtemp(join(tmpdir(), 'catalog-'));
   try {
@@ -33,10 +75,14 @@ it('points maps to one immutable group revision and refreshes running maps only 
       await writeFile(join(folder, 'ArkShop.dll'), 'test');
       await writeFile(join(folder, 'PluginInfo.json'), '{"ArkControlPlatform":1,"Version":4.03}');
       await writeFile(file(map), '{"Mysql":{"password":"private"}}');
-      const ui = pluginDirectory(root, map.id, 'ArkShopUI');
-      await mkdir(ui, { recursive: true });
-      await writeFile(join(ui, 'ArkShopUI.dll'), 'test');
-      await writeFile(join(ui, 'config.json'), '{"Other":1}');
+      if (map === maps[0]) {
+        const ui = pluginDirectory(root, map.id, 'ArkShopUI');
+        await mkdir(ui, { recursive: true });
+        await writeFile(join(ui, 'ArkShopUI.dll'), 'test');
+        await writeFile(join(ui, 'config.json'), '{"Other":1}');
+      } else {
+        await writeFile(join(folder, 'ShopModBridge.enabled'), 'test');
+      }
     }
     const request = vi.fn().mockImplementation(async () => ({
       id: publication,
@@ -70,6 +116,14 @@ it('points maps to one immutable group revision and refreshes running maps only 
         ),
       ),
     ).toEqual({ Other: 1, UiKey: 'F3' });
+    expect(
+      JSON.parse(
+        await readFile(
+          join(pluginDirectory(root, maps[1]!.id, 'ArkShopUI'), 'config.json'),
+          'utf8',
+        ),
+      ),
+    ).toEqual({ UiKey: 'F3' });
     await expect(catalogs.prepare({ ...maps[0]!, clusterId: 'other' })).rejects.toThrow('互通组');
     publication = randomUUID();
     for (const map of maps) map.platformPublication = publication;

@@ -1,6 +1,7 @@
 
 
 #include "ArkShop.h"
+#include "ShopUIBridge.h"
 #include "RandomDinoStats.h"
 #include "SharedCatalog.h"
 
@@ -31,13 +32,17 @@ FString ArkShop::SetMapName()
 	if (!ArkShop::MapName.IsEmpty())
 		return ArkShop::MapName;
 
+	auto* gameMode = ArkApi::GetApiUtils().GetShooterGameMode();
+	if (!gameMode)
+		return {};
+
 	LPWSTR* argv;
 	int argc;
 	int i;
 	FString param(L"-serverkey=");
 	FString LocalMapName;
 
-	ArkApi::GetApiUtils().GetShooterGameMode()->GetMapName(&LocalMapName);
+	gameMode->GetMapName(&LocalMapName);
 
 	argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	if (NULL != argv)
@@ -775,6 +780,7 @@ void ReloadConfig(APlayerController* player_controller, FString* /*unused*/, boo
 
 		if (ArkApi::Tools::IsPluginLoaded("ArkShopUI"))
 			ArkShopUI::Reload();
+		ArkShop::ShopUI::ReloadBridgeConfig();
 	}
 	catch (const std::exception& error)
 	{
@@ -797,6 +803,7 @@ void ReloadConfigRcon(RCONClientConnection* rcon_connection, RCONPacket* rcon_pa
 
 		if (ArkApi::Tools::IsPluginLoaded("ArkShopUI"))
 			ArkShopUI::Reload();
+		ArkShop::ShopUI::ReloadBridgeConfig();
 	}
 	catch (const std::exception& error)
 	{
@@ -844,6 +851,7 @@ void Load()
 		ArkShop::Store::Init();
 		ArkShop::Kits::Init();
 		ArkShop::StoreSell::Init();
+		ArkShop::ShopUI::InitBridge();
 
 		//Discord Functions
 		const auto& discord_config = ArkShop::config["General"].value("Discord", nlohmann::json::object());
@@ -873,6 +881,7 @@ void Load()
 
 void Unload()
 {
+	ArkShop::ShopUI::UnloadBridge();
 	const FString help = ArkShop::GetText("HelpCmd");
 	if (help != ArkApi::Tools::Utf8Decode("No message").c_str())
 	{

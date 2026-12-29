@@ -78,7 +78,8 @@ export function publicCatalog(
     const maxLevel = Number(item.MaxLevel ?? 999);
     if (
       personalized &&
-      (!allowed(item, groups) || (level !== undefined && (level < minLevel || level > maxLevel)))
+      (!allowed(item, groups, tier.name) ||
+        (level !== undefined && (level < minLevel || level > maxLevel)))
     )
       continue;
     const group = !personalized ? key : String(item.GroupId ?? key);

@@ -59,8 +59,9 @@ inline std::string Description(const Json& item, const Tier& tier) {
     return name + " · " + tier.Label() + " " + percent + "%折扣";
 }
 
-inline bool Allowed(const Json& item, const std::vector<std::string>& groups) {
-    if (item.contains("Permissions") && item.at("Permissions").is_object()) return true;
+inline bool Allowed(const Json& item, const std::vector<std::string>& groups, const Tier& tier = {}) {
+    if (item.contains("Permissions") && item.at("Permissions").is_object())
+        return item.at("Permissions").contains(tier.name);
     std::istringstream input(item.value("Permissions", ""));
     if (input.str().empty()) return true;
     std::string name;
@@ -77,7 +78,8 @@ inline std::string Group(Json::const_iterator it) {
 }
 
 // Allocate legacy numbers before filtering so permissions never shift the index.
-inline std::vector<Listing> Visible(const Json& items, const std::vector<std::string>& groups) {
+inline std::vector<Listing> Visible(const Json& items, const std::vector<std::string>& groups,
+                                    const Tier& tier = {}, bool includeLocked = false) {
     std::map<std::string, Listing> rows;
     std::set<std::string> used;
     for (auto it = items.begin(); it != items.end(); ++it) {
@@ -86,8 +88,13 @@ inline std::vector<Listing> Visible(const Json& items, const std::vector<std::st
         if (number > 0) used.insert(std::to_string(number));
         auto& row = rows.try_emplace(Group(it), Listing{0, items.end()}).first->second;
         if (number > 0) row.number = number;
-        if (!Allowed(*it, groups)) continue;
-        if (row.item == items.end() || it->at("Price") < row.item->at("Price"))
+        const bool eligible = Allowed(*it, groups, tier);
+        if (!eligible && !includeLocked) continue;
+        if (row.item != items.end() && eligible != Allowed(*row.item, groups, tier)) {
+            if (eligible) row.item = it;
+            continue;
+        }
+        if (row.item == items.end() || Price(*it, tier) < Price(*row.item, tier))
             row.item = it;
     }
     std::vector<Listing> result;
@@ -103,10 +110,11 @@ inline std::vector<Listing> Visible(const Json& items, const std::vector<std::st
     return result;
 }
 
-inline std::string Resolve(const Json& items, const std::vector<std::string>& groups, const std::string& id) {
+inline std::string Resolve(const Json& items, const std::vector<std::string>& groups, const std::string& id,
+                           const Tier& tier = {}) {
     auto key = items.find(id);
-    if (key != items.end() && !Allowed(*key, groups)) return {};
-    for (const auto& row : Visible(items, groups)) {
+    if (key != items.end() && !Allowed(*key, groups, tier)) return {};
+    for (const auto& row : Visible(items, groups, tier)) {
         if (key != items.end() ? Group(row.item) == Group(key) : std::to_string(row.number) == id)
             return row.item.key();
     }
