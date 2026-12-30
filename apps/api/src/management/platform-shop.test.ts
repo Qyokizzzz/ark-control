@@ -49,6 +49,7 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
     transaction: (run: (c: unknown) => unknown) => run(connection),
     get: (table: string, id: string) => records.get(table + id) ?? records.get(table),
     put: (table: string, row: { id: string }) => records.set(table + row.id, row),
+    remove: (table: string, id: string) => records.delete(table + id),
   } as unknown as Database;
   const sale = platformRequestSchema.parse({
     kind: 'delivered-buy',
@@ -104,13 +105,33 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
   });
   expect(wallet.version).toBe(2);
   wallet.Points = 400;
-  const approved = { ...attempt, id: randomUUID() };
-  expect(await verify(approved)).toMatchObject({ ok: true, balance: 0, debt: 200 });
+  const approved = { ...attempt, id: randomUUID(), supportsLocalSales: true };
+  expect(await verify(approved)).toMatchObject({
+    ok: true,
+    balance: 0,
+    debt: 200,
+    restricted: true,
+    localSales: false,
+  });
   expect(records.get('platform-requests' + approved.id)).toMatchObject({
     status: 'pending',
     debit: 200,
   });
   expect(wallet.Points).toBe(200);
+  const key = 'shop-restrictions' + playerKey('cluster:demo', steamId);
+  records.set(key, { debt: 0 });
+  const recovered = { ...approved, id: randomUUID() };
+  const reply = await verify(recovered);
+  expect(reply).toMatchObject({
+    ok: true,
+    balance: 0,
+    restricted: false,
+    localSales: true,
+    groups: expect.any(Array),
+  });
+  expect(records.has(key)).toBe(false);
+  expect(await verify(recovered)).toEqual(reply);
+  expect(wallet.Points).toBe(0);
 });
 
 const settings = vi.hoisted(() => ({

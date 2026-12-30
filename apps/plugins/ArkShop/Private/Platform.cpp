@@ -177,6 +177,10 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
     return false;
   }
   const auto version=result.at("version").get<uint64>();
+  const bool currentBuy = kind=="buy" && version>=row.version && !Pending(steam);
+  const bool refreshAccount = currentBuy && result.contains("localSales");
+  const bool groupsChanged = refreshAccount && result.contains("groups") &&
+    result.at("groups") != json(row.groups);
   if(version>=row.kitVersion && result.contains("groups"))row.groups=result.at("groups").get<std::vector<std::string>>();
   if (result.contains("debt")) row.debt=result.at("debt").get<int>();
   const auto previous = row.points;
@@ -211,6 +215,14 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
     delivering=steam;
     success=courier ? Courier::Execute(pc,order.request,result) : deliver(pc);
     delivering=0;
+  }
+  if (refreshAccount && success && !uncertainSales.contains(steam)) {
+    const bool wasLocal = row.localSales && !row.restricted;
+    row.restricted=result.value("restricted",row.restricted);
+    row.localSales=!row.restricted && row.debt==0 && result.value("localSales",false);
+    Log::GetLog()->info("ACShop verified order={} localSales={} restricted={} groupsChanged={}",
+                        order.id, row.localSales, row.restricted, groupsChanged);
+    if (groupsChanged || (!wasLocal && row.localSales)) ShopUI::AccountReady(steam);
   }
   order.Finish(success?Shop::Outcome{"delivered","已完成交付"}:Shop::Outcome{"failed","未发货，解除预扣"});
   if(!success){
@@ -269,6 +281,11 @@ std::vector<std::string> Groups(uint64 steam){
 }
 bool Delivering(uint64 steam){return steam && delivering==steam;}
 bool Ready(uint64 steam){return online.contains(steam) && online.at(steam).ready;}
+bool LocalSales(uint64 steam){
+  return Ready(steam) && online.at(steam).localSales && !online.at(steam).restricted &&
+    !uncertainSales.contains(steam) && config.contains("ArkControlPublication") &&
+    config.at("ArkControlPublication").is_string();
+}
 void Logout(uint64 steam){ShopUI::ForgetPlayer(steam);online.erase(steam);}
 void Spawn(uint64 steam){online[steam].spawn=true;}
 
@@ -382,13 +399,16 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
     if(target)request["target"]=std::to_string(target);
     if (kind == "buy") {
       const auto& row = online.at(steam);
-      if (row.restricted) {
+      if (row.restricted || (completion && !row.localSales)) {
         if (Pending(steam)) return false;
         request["before"] = row.points;
         request["after"] = static_cast<long long>(row.points) - amount;
       } else if (completion && request.contains("publicationId") && row.localSales) {
+        Log::GetLog()->info("ACShop buy order={} route=local", id);
         return DeliverLocal(pc, steam, request, deliver, completion);
       }
+      Log::GetLog()->info("ACShop buy order={} route=platform restricted={} localSales={} publication={} ui={}",
+                          id, row.restricted, row.localSales, request.contains("publicationId"), !!completion);
     }
     const bool receipt=!!deliver || kind=="courier-send" || kind=="courier-claim";
     if(!orders->Submit(id,steam,receipt,Clock::now()+30s,std::move(request))){

@@ -164,7 +164,7 @@ export async function platformMessage(
         balance: row.points - (restriction?.debt ?? 0),
         debt: restriction?.debt ?? 0,
         restricted: Boolean(restriction),
-        localSales: req.supportsLocalSales === true,
+        localSales: !restriction && req.supportsLocalSales === true,
         version: row.version,
         kits: row.kits,
         groups: activeVipGroups(player ?? { vip: [] }),
@@ -469,10 +469,21 @@ export async function platformMessage(
       if ('before' in detail) detail.before -= verifiedDebt;
       detail.balance -= verifiedDebt;
     }
+    // Only a verified purchase can restore local delivery. Keep the anomaly history.
+    const resumeLocal =
+      kind === 'buy' &&
+      req.supportsLocalSales === true &&
+      !verifiedDebt &&
+      req.before !== undefined &&
+      'before' in detail &&
+      req.before === detail.before &&
+      req.after === detail.balance;
+    if (resumeLocal && verifiedDebt === 0) await db.remove('shop-restrictions', pid, c);
     const reply = {
       ok: true,
       ...detail,
-      ...(verifiedDebt !== undefined ? { restricted: true, debt: verifiedDebt } : {}),
+      ...(kind === 'buy' ? { localSales: resumeLocal } : {}),
+      ...(verifiedDebt !== undefined ? { restricted: !resumeLocal, debt: verifiedDebt } : {}),
       kits,
       groups,
       ...(kitPoints ? { kitPoints } : {}),

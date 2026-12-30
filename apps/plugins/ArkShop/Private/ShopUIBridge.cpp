@@ -31,6 +31,8 @@ using Clock = std::chrono::steady_clock;
 
 void (*OriginalProcessEvent)(AActor*, UFunction*, void*) = nullptr;
 UClass* bridgeType = nullptr;
+UClass* badgeType = nullptr; // Held by the live bridge's ShopBadgeClass property.
+Clock::time_point nextBadgeCheck;
 bool hookInstalled = false;
 bool actorReady = false;
 bool bridgeLoadWarning = false;
@@ -290,7 +292,8 @@ bool Handle(AActor* actor, UFunction* fn, std::byte* args) {
             return true;
         }
         if (index == 0) {
-            Log::GetLog()->info("ACShop catalog id={} received index=0", requestId);
+            Log::GetLog()->info("ACShop catalog id={} received index=0 command={} subscribed={}",
+                requestId, command, requests.subscription.has_value());
             requests.catalogId = requestId;
             requests.nextChunk = 0;
             std::erase_if(catalogDeliveries, [steam](const auto& delivery) { return delivery.steam == steam; });
@@ -319,7 +322,8 @@ bool Handle(AActor* actor, UFunction* fn, std::byte* args) {
         if (requestId == requests.purchaseId && now - requests.purchase < std::chrono::minutes(2))
             return true;
         if (now - requests.purchase < std::chrono::seconds(1)) {
-            Reply(actor, player, reply, "ACShop_BuyAck", requestId, 0, Points::GetPoints(steam), "");
+            Reply(actor, player, reply, "ACShop_BuyAck", requestId, 0, Points::GetPoints(steam),
+                  Platform::LocalSales(steam) ? "1" : "0");
             return true;
         }
         requests.purchase = now;
@@ -340,7 +344,8 @@ bool Handle(AActor* actor, UFunction* fn, std::byte* args) {
                 auto* send = netActor->ClassField()->FindFunctionByName(
                     FName("ServerSendExecCommandToPlayer", EFindName::FNAME_Find), EIncludeSuperFlag::IncludeSuper);
                 if (send)
-                    Reply(netActor, target, send, "ACShop_BuyAck", requestId, delivered ? 1 : 0, balance, "");
+                    Reply(netActor, target, send, "ACShop_BuyAck", requestId, delivered ? 1 : 0, balance,
+                          Platform::LocalSales(steam) ? "1" : "0");
             } catch (const std::exception& error) {
                 Log::GetLog()->error("Shop purchase acknowledgement: {}", error.what());
             }
@@ -375,12 +380,70 @@ void SetBridgeHotkey(AActor* actor) {
     } catch (const std::exception& error) {
         Log::GetLog()->warn("Shop mod bridge hotkey: {}", error.what());
     }
+    // Older cooked bridges have no class reference. Keep the shop usable during upgrades.
+    badgeType = nullptr;
+    try {
+        auto* type = actor->ClassField();
+        auto* badge = Field<UClass*>(type, reinterpret_cast<std::byte*>(actor),
+            type->PropertiesSizeField(), "ShopBadgeClass", "ClassProperty");
+        if (badge && badge->IsChildOf(APrimalBuff::StaticClass()) &&
+            badge->NameField().ToString().ToString() == "Buff_ArkShop_C") {
+            Property(badge, "HotkeyNumber", "IntProperty");
+            badgeType = badge;
+            Log::GetLog()->info("ACShop bridge cache-v2, native badge F{} ready", hotkey);
+        } else {
+            Log::GetLog()->warn("ACShop ShopBadgeClass is missing or invalid");
+        }
+    } catch (const std::exception& error) {
+        Log::GetLog()->warn("ACShop native badge unavailable, check mod version: {}", error.what());
+    }
+}
+
+void EnsureShopBadges(UWorld* world) {
+    if (!world || !badgeType || Clock::now() < nextBadgeCheck) return;
+    nextBadgeCheck = Clock::now() + std::chrono::seconds(3);
+    for (auto weak : world->PlayerControllerListField()) {
+        auto* pc = weak.Get();
+        if (!pc || !pc->IsA(AShooterPlayerController::StaticClass())) continue;
+        auto* player = static_cast<AShooterPlayerController*>(pc);
+        auto* character = player->GetPlayerCharacter();
+        if (!character || ArkApi::IApiUtils::IsPlayerDead(player)) continue;
+        TArray<APrimalBuff*> buffs;
+        character->GetBuffs(&buffs);
+        APrimalBuff* badge = nullptr;
+        for (auto* buff : buffs) {
+            if (buff && buff->ClassField() == badgeType) {
+                badge = buff;
+                break;
+            }
+        }
+        if (!badge)
+            badge = APrimalBuff::StaticAddBuff(badgeType, character, nullptr, nullptr, false);
+        if (!badge || badge->ClassField() != badgeType) continue;
+        auto& key = Field<int>(badgeType, reinterpret_cast<std::byte*>(badge),
+            badgeType->PropertiesSizeField(), "HotkeyNumber", "IntProperty");
+        if (key != hotkey) {
+            key = hotkey;
+            badge->ForceNetUpdate(false, true, false);
+        }
+    }
 }
 
 void EnsureBridgeActor() {
     const auto now = Clock::now();
     auto& api = ArkApi::GetApiUtils();
-    if (actorReady || now < nextSpawnCheck || api.GetStatus() != ArkApi::ServerStatus::Ready)
+    if (api.GetStatus() != ArkApi::ServerStatus::Ready)
+        return;
+    if (actorReady) {
+        try {
+            EnsureShopBadges(api.GetWorld());
+        } catch (const std::exception& error) {
+            badgeType = nullptr;
+            Log::GetLog()->warn("ACShop badge disabled: {}", error.what());
+        }
+        return;
+    }
+    if (now < nextSpawnCheck)
         return;
     nextSpawnCheck = now + std::chrono::seconds(15);
     auto* world = api.GetWorld();
@@ -452,7 +515,8 @@ void CorrectBalance(std::uint64_t steam, int balance) {
     try {
         auto* reply = bridgeType->FindFunctionByName(
             FName("ServerSendExecCommandToPlayer", EFindName::FNAME_Find), EIncludeSuperFlag::IncludeSuper);
-        if (reply) Reply(actor, player, reply, "ACShop_Balance", 0, 0, balance, "");
+        if (reply) Reply(actor, player, reply, "ACShop_Balance", 0, 0, balance,
+                         Platform::LocalSales(steam) ? "1" : "0");
     } catch (const std::exception& error) {
         Log::GetLog()->error("ACShop balance correction failed: {}", error.what());
     }
@@ -481,6 +545,7 @@ void ReloadBridgeConfig() {
         Log::GetLog()->warn("Shop mod bridge could not read UiKey: {}", error.what());
     }
     refreshCatalogs = true;
+    badgeType = nullptr;
     actorReady = false;
     bridgeType = nullptr;
     bridgeLoadWarning = false;
@@ -508,6 +573,7 @@ void UnloadBridge() {
         ArkApi::GetHooks().DisableHook(ActorProcessEvent, &ProcessEvent);
     }
     hookInstalled = false;
+    badgeType = nullptr;
     actorReady = false;
     nextSpawnCheck = {};
     history.clear();

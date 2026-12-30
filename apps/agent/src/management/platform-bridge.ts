@@ -157,7 +157,7 @@ export class PlatformBridge {
           await remove(path);
           continue;
         }
-        if (folder === 'ArkShopPlatform' && request.data.kind === 'login')
+        if (folder === 'ArkShopPlatform' && ['login', 'buy'].includes(request.data.kind))
           request.data.supportsLocalSales = true;
         const reply = await this.client
           .request<unknown>(endpoint + '/request', request.data)
