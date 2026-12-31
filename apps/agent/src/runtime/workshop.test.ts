@@ -86,6 +86,47 @@ async function fixture() {
 }
 
 describe('ASE Workshop installation', () => {
+  it('downloads once for 12 maps on a host and refreshes the next batch', async () => {
+    const { root, instance, mods, download } = await fixture();
+    const completedBatches = new Map<string, string>();
+    let lock = Promise.resolve();
+    const withSteamLock = (work: () => Promise<void>) => (lock = lock.then(work));
+    const maps = Array.from({ length: 12 }, (_, i) => ({ ...instance, id: instance.id + i }));
+    const run = (batchId: string) =>
+      Promise.all(
+        maps.map((map) =>
+          prepareWorkshopMods(root, map, () => undefined, {
+            update: true,
+            completedBatches,
+            batchId,
+            withSteamLock,
+          }),
+        ),
+      );
+    await run('first');
+    expect(download).toHaveBeenCalledOnce();
+    for (const map of maps) {
+      const dir = mods.replace(instance.id, map.id);
+      expect(await readFile(join(dir, modId, 'Assets', 'Shop.umap'), 'utf8')).toBe('map data');
+      expect((await readFile(join(dir, modId + '.mod'))).length).toBeGreaterThan(0);
+    }
+    await prepareWorkshopMods(root, maps[0]!, () => undefined, {
+      update: true,
+      completedBatches,
+      batchId: 'next',
+      withSteamLock,
+    });
+    expect(download).toHaveBeenCalledTimes(2);
+  }, 30000);
+
+  it('does not reuse failed downloads within the batch', async () => {
+    const { root, instance, download } = await fixture();
+    const options = { update: true, batchId: 'start', completedBatches: new Map<string, string>() };
+    download.mockRejectedValueOnce(new Error('failed'));
+    await expect(prepareWorkshopMods(root, instance, () => undefined, options)).rejects.toThrow();
+    await prepareWorkshopMods(root, instance, () => undefined, options);
+    expect(download).toHaveBeenCalledTimes(2);
+  });
   it('installs missing mod assets and their descriptor before starting, then reuses them', async () => {
     const { root, instance, mods, asset, maps, metadata, download } = await fixture();
     const withSteamLock = vi.fn((work: () => Promise<void>) => work());
@@ -122,6 +163,11 @@ describe('ASE Workshop installation', () => {
     await prepareWorkshopMods(root, instance, () => undefined, { update: false, withSteamLock });
     expect(withSteamLock).not.toHaveBeenCalled();
     expect(download).not.toHaveBeenCalled();
+    for (const count of [1, 2]) {
+      await prepareWorkshopMods(root, instance, () => undefined, { update: true, withSteamLock });
+      expect(withSteamLock).toHaveBeenCalledTimes(count);
+      expect(download).toHaveBeenCalledTimes(count);
+    }
   });
 
   it('preserves the previous installation if a Workshop update has a corrupt archive', async () => {

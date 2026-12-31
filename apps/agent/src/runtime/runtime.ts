@@ -50,6 +50,8 @@ export class GameRuntime {
   private readonly statuses = new Map<string, InstanceReport['status']>();
   private pendingPersist: Promise<void> = Promise.resolve();
   private steamWork: Promise<void> = Promise.resolve();
+  // Only accessed under the host SteamCMD lock. One successful batch per mod.
+  private readonly workshopBatches = new Map<string, string>();
   private readonly starting = new Set<string>();
   private readonly startupReaders = new Map<string, StartupLogReader>();
   private readonly plugins: PluginRuntime;
@@ -254,6 +256,7 @@ export class GameRuntime {
     commandId: string,
     signal: AbortSignal,
     report: (text: string) => void,
+    workshopBatchId?: unknown,
   ) {
     if (instance.credentialError) throw new Error(instance.credentialError);
     signal.throwIfAborted();
@@ -289,11 +292,15 @@ export class GameRuntime {
     signal.throwIfAborted();
     const progress = this.state[instance.id]!.startup!;
     if (workshopMods(instance.config).length) {
-      progress.message = '正在检查 Workshop 模组，缺失的模组将自动下载安装。';
+      progress.message = instance.autoUpdateMods
+        ? '正在更新本地图的全部 Workshop 模组，完成后启动服务器。'
+        : '正在检查 Workshop 模组，缺失的模组将自动下载安装。';
       progress.updatedAt = new Date().toISOString();
       report(progress.message);
       await prepareWorkshopMods(this.config.root, instance, report, {
-        update: false,
+        update: instance.autoUpdateMods === true,
+        batchId: typeof workshopBatchId === 'string' ? workshopBatchId : undefined,
+        completedBatches: this.workshopBatches,
         signal,
         logFile: inside(this.config.root, 'logs', 'steamcmd', `${commandId}.log`),
         withSteamLock: (work) => this.withSteamLock(work, signal),
@@ -594,7 +601,7 @@ export class GameRuntime {
           return { installed: true, resumed: resume, ...result };
         }
         case 'start':
-          await this.start(instance, command.id, signal, output);
+          await this.start(instance, command.id, signal, output, command.payload.workshopBatchId);
           return { started: true };
         case 'stop':
           await this.stop(
@@ -613,7 +620,7 @@ export class GameRuntime {
             output,
             command.id,
           );
-          await this.start(instance, command.id, signal, output);
+          await this.start(instance, command.id, signal, output, command.payload.workshopBatchId);
           return { restarted: true };
         case 'delete': {
           await this.stop(
@@ -741,6 +748,7 @@ export class GameRuntime {
             () =>
               prepareWorkshopMods(root, instance, output, {
                 update: true,
+                completedBatches: this.workshopBatches,
                 signal,
                 logFile: inside(root, 'logs', 'steamcmd', `${command.id}.log`),
               }),

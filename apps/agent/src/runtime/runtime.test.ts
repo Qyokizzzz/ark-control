@@ -11,6 +11,7 @@ import { serverExecutable } from './install';
 import * as program from '@/program';
 import * as processes from '@/runtime/processes';
 import * as rconModule from '@/rcon';
+import * as workshop from './workshop';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -206,6 +207,29 @@ describe('stopped map deletion checkpoint', () => {
 });
 
 describe('Workshop preflight', () => {
+  it.each([undefined, false, true])(
+    'passes the cluster update policy %s before launch',
+    async (enabled) => {
+      const item = await fixture();
+      item.instance.autoUpdateMods = enabled;
+      item.instance.config.modIds = ['3864907792'];
+      item.instance.installed = true;
+      const executable = serverExecutable(item.root, item.instance.id);
+      await mkdir(dirname(executable), { recursive: true });
+      await writeFile(executable, '');
+      const prepare = vi
+        .spyOn(workshop, 'prepareWorkshopMods')
+        .mockRejectedValue(new Error('preflight stopped'));
+      await expect(
+        item.runtime.execute(
+          { ...item.command, kind: 'start' },
+          new AbortController().signal,
+          vi.fn(),
+        ),
+      ).rejects.toThrow('preflight stopped');
+      expect(prepare.mock.calls[0]?.[3]?.update).toBe(enabled === true);
+    },
+  );
   it('reports the missing mod and stops before spawning the server when the download fails', async () => {
     const item = await fixture();
     const modId = '2693727499';

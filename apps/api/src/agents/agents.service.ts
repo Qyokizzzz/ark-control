@@ -63,6 +63,11 @@ export class AgentsService {
     supportsProtection: boolean,
   ): Promise<AgentInstance[]> {
     const results: AgentInstance[] = [];
+    const updateMods = new Set(
+      (await this.db.list('cluster-settings', connection))
+        .filter((settings) => settings.autoUpdateMods === true)
+        .map(({ id }) => id),
+    );
     const commandSettings = new Map<string, Pick<PlayerLinkSettings, 'aliases' | 'suicide'>>();
     const configured = new Set(
       (await this.db.list('cluster-admin-passwords', connection)).map(({ id }) => id),
@@ -98,6 +103,9 @@ export class AgentsService {
         this.withCredential(
           {
             ...instance,
+            autoUpdateMods: instance.clusterId
+              ? updateMods.has(instance.clusterId)
+              : instance.autoUpdateMods === true,
             platformPublication: publication?.publicationId,
             qqCommands,
             tribeProtection:

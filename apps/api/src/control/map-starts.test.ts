@@ -263,7 +263,7 @@ it.each([false, true])(
     expect(restart).toMatchObject({
       instanceId: island.id,
       kind: 'restart',
-      payload: { countdownSeconds: 45 },
+      payload: { countdownSeconds: 45, workshopBatchId: input.batchId },
     });
     await db.put('commands', {
       ...restart!,
@@ -275,7 +275,7 @@ it.each([false, true])(
       expect.objectContaining({
         instanceId: center.id,
         kind: 'start',
-        payload: expect.objectContaining({ countdownSeconds: 0 }),
+        payload: expect.objectContaining({ countdownSeconds: 0, workshopBatchId: input.batchId }),
       }),
     );
     await queueMapStarts(db as never, input);
@@ -441,6 +441,27 @@ it('queues graceful shutdowns independently, skips stopped maps and cancels a wa
   expect(await db.list('commands')).toHaveLength(2);
 });
 
+it('saves standalone mod updates without touching clustered maps or partially applying stale selections', async () => {
+  const { control, db, addHost } = fixture();
+  const host = await addHost();
+  const base = await control.createInstance(
+    createInstanceSchema.parse({ hostId: host.id, map: 'TheIsland' }),
+  );
+  const standalone = { ...base, clusterId: '' };
+  const second = { ...standalone, id: randomUUID() };
+  const grouped = { ...standalone, id: randomUUID(), clusterId: 'group' };
+  for (const map of [standalone, second, grouped]) await db.put('instances', map);
+  await control.configureStandaloneMods([standalone.id, second.id], true);
+  await expect(control.configureStandaloneMods([second.id, grouped.id], false)).rejects.toThrow();
+  expect(await db.get('instances', grouped.id)).toEqual(grouped);
+  expect(await db.get('instances', second.id)).toEqual({ ...second, autoUpdateMods: true });
+  await control.configureStandaloneMods([standalone.id], false);
+  expect(await db.get('instances', standalone.id)).toEqual({
+    ...standalone,
+    autoUpdateMods: false,
+  });
+});
+
 it('applies a saved prefix to this group only and rolls back overlong names', async () => {
   const { control, db, addHost } = fixture();
   const host = await addHost();
@@ -465,6 +486,11 @@ it('applies a saved prefix to this group only and rolls back overlong names', as
   for (const map of [island, center, other]) await db.put('instances', map);
   const read = async (id: string) => (await db.get<Instance>('instances', id))!;
   await control.configureCluster('group', '新区', false, actor);
+  await control.configureCluster('group', undefined, false, actor, true);
+  expect(await db.get('cluster-settings', 'group')).toMatchObject({
+    serverNamePrefix: '新区',
+    autoUpdateMods: true,
+  });
   expect(await read(island.id)).toEqual(island);
   expect(await control.configureCluster('group', '新区', true, actor)).toMatchObject({
     updatedMaps: 2,
@@ -484,7 +510,12 @@ it('applies a saved prefix to this group only and rolls back overlong names', as
     '80',
   );
   expect((await read(island.id)).config.sessionName).toBe('新区-孤岛');
-  expect(await db.get('cluster-settings', 'group')).toMatchObject({ serverNamePrefix: '新区' });
+  expect(await db.get('cluster-settings', 'group')).toMatchObject({
+    serverNamePrefix: '新区',
+    autoUpdateMods: true,
+  });
+  await control.configureCluster('group', undefined, false, actor, false);
+  expect(await db.get('cluster-settings', 'group')).toMatchObject({ autoUpdateMods: false });
   await control.configureCluster('group', '', true, actor);
   expect((await read(center.id)).config.sessionName).toBe('中心岛');
 });

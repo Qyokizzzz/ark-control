@@ -9,6 +9,9 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
+  Switch,
+  Tooltip,
   Stack,
   MenuItem,
   TextField,
@@ -26,11 +29,14 @@ import {
 import { useTranslation } from 'react-i18next';
 import {
   mapPublicAddress,
+  type Instance,
   activeMapStart,
   effectiveGameConfig,
   instanceTarget,
 } from '@ark-control/common';
-import { useWorkspaceStore } from '@/store';
+import { useUiStore, useWorkspaceStore } from '@/store';
+import { request } from '@/api';
+import { useClusterPresets } from '@/components/use-cluster-presets';
 import { useWorkspaceCan, useWorkspaceSelection } from '@/store/workspace-selection';
 import {
   Empty,
@@ -46,6 +52,70 @@ import ChangeClusterDialog from '@/components/ChangeClusterDialog';
 import { groupInstances, selectedGroup } from './instance-groups';
 import BulkRconDialog from '@/components/BulkRconDialog';
 import BulkMapActionsDialog from '@/components/BulkMapActionsDialog';
+
+function ModUpdateSwitch({ clusterId, maps }: { clusterId: string; maps: Instance[] }) {
+  const { t } = useTranslation();
+  const can = useWorkspaceCan();
+  const { groups, loading, error, reload } = useClusterPresets(!!clusterId);
+  const group = groups.find(({ id }) => id === clusterId);
+  const enabledCount = maps.filter((map) => map.autoUpdateMods).length;
+  const mixed = !clusterId && enabledCount > 0 && enabledCount < maps.length;
+  const editable = clusterId
+    ? group?.canSave
+    : maps.every((map) => can('maps.configure', instanceTarget(map)));
+  const [saved, setSaved] = useState<boolean>();
+  const [busy, setBusy] = useState(false);
+  const notify = useUiStore((state) => state.notify);
+  async function change(enabled: boolean) {
+    setBusy(true);
+    try {
+      const result = await request<{ autoUpdateMods: boolean }>(
+        clusterId
+          ? '/clusters/' + encodeURIComponent(clusterId) + '/settings'
+          : '/instances/batch/auto-update-mods',
+        'PATCH',
+        clusterId
+          ? { autoUpdateMods: enabled }
+          : { autoUpdateMods: enabled, instanceIds: maps.map((map) => map.id) },
+      );
+      if (clusterId) setSaved(result.autoUpdateMods);
+      else await useWorkspaceStore.getState().load();
+    } catch (failure) {
+      notify(failure instanceof Error ? failure.message : t('保存失败。'), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (error)
+    return (
+      <Button color="error" onClick={reload}>
+        {t('重试读取模组更新设置')}
+      </Button>
+    );
+  return (
+    <Tooltip
+      title={
+        clusterId
+          ? t('本互通组的地图每次启动或重启前更新全部模组。更新失败时停止启动。')
+          : t('对当前列表的所有独立地图生效。每次启动或重启前更新全部模组，更新失败时停止启动。')
+      }
+    >
+      <FormControlLabel
+        sx={{ m: 0, whiteSpace: 'nowrap' }}
+        disabled={busy || loading || !editable}
+        control={
+          <Switch
+            checked={
+              clusterId ? (saved ?? group?.autoUpdateMods ?? false) : enabledCount === maps.length
+            }
+            onChange={(_, checked) => void change(checked)}
+          />
+        }
+        label={mixed ? t('自动更新模组（部分开启）') : t('自动更新模组')}
+      />
+    </Tooltip>
+  );
+}
 
 export default function Instances() {
   const { t } = useTranslation();
@@ -175,6 +245,7 @@ export default function Instances() {
             direction="row"
             alignItems="center"
             gap={2}
+            flexWrap="wrap"
             sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: 0 }}
           >
             <TextField
@@ -198,6 +269,11 @@ export default function Instances() {
                 total: ordered.length,
               })}
             </Typography>
+            <ModUpdateSwitch
+              key={space?.id + ':' + active.id}
+              clusterId={active.id}
+              maps={ordered}
+            />
           </Stack>
           <Stack direction="row" flexWrap="wrap" gap={1}>
             <Button

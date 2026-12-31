@@ -782,6 +782,13 @@ const en: Record<string, string> = {
   '所有地图与部落的运行状态，尽在这里。': 'Your maps, tribes and operations in one place.',
   新建地图: 'New instance',
   '一键启动/重启': 'Start / restart maps',
+  自动更新模组: 'Auto-update mods',
+  '自动更新模组（部分开启）': 'Auto-update mods (mixed)',
+  '对当前列表的所有独立地图生效。每次启动或重启前更新全部模组，更新失败时停止启动。':
+    'Update all mods before starting or restarting any standalone map in this list. A failed update stops startup.',
+  重试读取模组更新设置: 'Retry loading mod update settings',
+  '本互通组的地图每次启动或重启前更新全部模组。更新失败时停止启动。':
+    'Update all mods before each start or restart in this cluster. A failed update stops startup.',
   一键关闭: 'Shut down maps',
   '启动中的地图立即终止启动，排队中的地图取消启动。运行中的地图倒计时结束后保存世界并正常关闭。':
     'Starting maps are terminated immediately. Queued starts are cancelled. Running maps save and shut down after the countdown.',

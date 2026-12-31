@@ -81,6 +81,8 @@ export interface Instance {
   plugins?: PluginReport;
   branch?: GameBranch;
   autoBranchUpdate?: boolean;
+  /** Standalone maps only. Clustered maps inherit the cluster policy. */
+  autoUpdateMods?: boolean;
   serverFileSource?: string;
   serverFileId?: string | null;
   startup?: StartupProgress | null;

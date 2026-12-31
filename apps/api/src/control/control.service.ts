@@ -651,6 +651,7 @@ export class ControlService {
             id,
             branch: group.branch,
             serverNamePrefix: settingsById.get(id)?.serverNamePrefix ?? '',
+            autoUpdateMods: settingsById.get(id)?.autoUpdateMods ?? false,
             presets: canLoad
               ? group.presets.sort(
                   (left, right) =>
@@ -672,15 +673,21 @@ export class ControlService {
 
   async configureCluster(
     clusterId: string,
-    serverNamePrefix: string,
+    serverNamePrefix: string | undefined,
     updateMaps: boolean,
     operator: Admin,
+    autoUpdateMods?: boolean,
   ) {
     const target = { kind: 'cluster', clusterId } as const;
     requireAccess('maps.configure', target);
     return this.db.transaction(async (connection) => {
       const previous = await this.db.get('cluster-settings', clusterId, connection);
-      if (!updateMaps && previous?.serverNamePrefix === serverNamePrefix)
+      serverNamePrefix ??= previous?.serverNamePrefix ?? '';
+      if (
+        !updateMaps &&
+        previous?.serverNamePrefix === serverNamePrefix &&
+        (autoUpdateMods === undefined || previous.autoUpdateMods === autoUpdateMods)
+      )
         return { ...previous, updatedMaps: 0 };
       const members = await this.db.listBy('instances', 'clusterId', clusterId, connection);
       const map = members.find((item) => item.clusterId === clusterId);
@@ -688,7 +695,13 @@ export class ControlService {
         ? gameBranch(map.branch)
         : (previous?.branch ?? (await this.presetsForCluster(clusterId, connection))[0]?.branch);
       if (!branch) throw new BusinessError('NOT_FOUND', '当前工作空间没有这个互通组。', 404);
-      const settings = { id: clusterId, branch, serverNamePrefix };
+      const settings = {
+        ...previous,
+        id: clusterId,
+        branch,
+        serverNamePrefix,
+        ...(autoUpdateMods === undefined ? {} : { autoUpdateMods }),
+      };
       await this.db.put('cluster-settings', settings, connection);
       let updatedMaps = 0;
       if (updateMaps) {
@@ -723,8 +736,12 @@ export class ControlService {
       await this.audit(
         '编辑互通组设置',
         clusterId,
-        '已保存 Steam 服名公共前缀。' +
-          (updateMaps ? '已更新 ' + updatedMaps + ' 张地图的服名。' : ''),
+        autoUpdateMods !== undefined
+          ? autoUpdateMods
+            ? '开启启动时自动更新模组'
+            : '关闭启动时自动更新模组'
+          : '已保存 Steam 服名公共前缀。' +
+              (updateMaps ? '已更新 ' + updatedMaps + ' 张地图的服名。' : ''),
         connection,
       );
       return { ...settings, updatedMaps };
@@ -920,6 +937,30 @@ export class ControlService {
     )
       throw new BusinessError('FILES_BUSY', '所选文件正在操作，请稍后重试。');
   }
+  async configureStandaloneMods(instanceIds: string[], autoUpdateMods: boolean) {
+    return this.db.transaction(async (connection) => {
+      const maps: Instance[] = [];
+      for (const id of new Set(instanceIds)) {
+        const map = await this.requireInstance(id, connection);
+        requireAccess('maps.configure', instanceTarget(map));
+        if (map.clusterId)
+          throw new BusinessError('CLUSTER_CHANGED', '地图已加入互通组，请刷新后重试。', 409);
+        maps.push(map);
+      }
+      for (const map of maps) {
+        if ((map.autoUpdateMods ?? false) === autoUpdateMods) continue;
+        await this.db.put('instances', { ...map, autoUpdateMods }, connection);
+        await this.audit(
+          '编辑独立地图设置',
+          map.id,
+          autoUpdateMods ? '开启启动时自动更新模组' : '关闭启动时自动更新模组',
+          connection,
+        );
+      }
+      return { autoUpdateMods };
+    });
+  }
+
   async updateInstance(
     id: string,
     input: UpdateInstanceInput,
@@ -1095,10 +1136,11 @@ export class ControlService {
     input: CommandInput,
     connection?: Connection,
     source: 'command' | 'batch' = 'command',
+    workshopBatchId?: string,
   ): Promise<Command> {
     if (!connection)
       return this.db.transaction((transaction) =>
-        this.enqueue(instanceId, input, transaction, source),
+        this.enqueue(instanceId, input, transaction, source, workshopBatchId),
       );
     const previous = await this.db.findIdempotentCommand(input.idempotencyKey, connection);
     const terminateStartup = input.kind === 'force-stop' && input.terminateStartup === true;
@@ -1331,6 +1373,11 @@ export class ControlService {
     if (input.kind === 'broadcast' && !input.message)
       throw new BusinessError('MESSAGE_REQUIRED', '公告不能为空。');
     const payload: Record<string, Json> = {
+      ...(source === 'batch' &&
+      workshopBatchId &&
+      (input.kind === 'start' || input.kind === 'restart')
+        ? { workshopBatchId }
+        : {}),
       ...(input.kind === 'delete' ? { preserveServerFiles: true } : {}),
       ...(terminateStartup ? { terminateStartup: true } : {}),
       countdownSeconds: input.countdownSeconds,

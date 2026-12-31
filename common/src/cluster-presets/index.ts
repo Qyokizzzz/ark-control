@@ -23,6 +23,7 @@ export type ClusterPreset = ClusterPresetContent & {
 };
 export interface ClusterPresetGroup {
   id: string;
+  autoUpdateMods?: boolean;
   branch: GameBranch;
   serverNamePrefix: string;
   presets: ClusterPreset[];

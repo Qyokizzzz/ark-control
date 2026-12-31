@@ -521,7 +521,7 @@ export default function InstanceDetails() {
             </Stack>
           </Stack>
           <Alert severity="info" sx={{ mb: 3 }}>
-            按列表从上到下加载。启动前检查并安装缺失的模组，停服后可点击「更新模组」获取新版本。
+            按列表从上到下加载。启动前默认补装缺失的模组。开启「自动更新模组」后，每次启动前更新全部模组。也可停服后点击「更新模组」。
             加载结果请查看运行日志。
           </Alert>
           {config.modIds.length ? (

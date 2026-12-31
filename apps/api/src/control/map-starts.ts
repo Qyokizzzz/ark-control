@@ -40,6 +40,7 @@ export async function queueMapStarts(
       (await db.list('instances', connection)).map((item) => [item.id, item]),
     );
     const queued: MapStartJob[] = [];
+    const batchId = input.batchId ?? randomUUID();
     const createdAt = nowIso();
     const restartIds = new Set(input.restartIds);
     for (const [order, id] of input.instanceIds.entries()) {
@@ -77,7 +78,7 @@ export async function queueMapStarts(
         hostId: instance.hostId,
         clusterId: instance.clusterId,
         ...(restart ? { kind: 'restart', countdownSeconds: input.countdownSeconds } : {}),
-        ...(input.batchId ? { batchId: input.batchId } : {}),
+        batchId,
         prepareMissing,
         createdAt,
         order,
@@ -262,6 +263,7 @@ export async function advanceMapStarts(
         },
         connection,
         'batch',
+        job.batchId,
       );
       await db.put(
         'map-start-jobs',

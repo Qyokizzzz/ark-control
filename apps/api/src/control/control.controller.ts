@@ -109,7 +109,19 @@ export class ControlController {
     @Body() body: unknown,
     @Req() request: AdminRequest,
   ) {
-    const { serverNamePrefix, updateMaps } = parse(clusterSettingsSchema, body);
+    const settings = parse(
+      z.union([z.object({ autoUpdateMods: z.boolean() }).strict(), clusterSettingsSchema.strict()]),
+      body,
+    );
+    if ('autoUpdateMods' in settings)
+      return this.control.configureCluster(
+        parse(clusterIdSchema.min(1), id),
+        undefined,
+        false,
+        request.admin,
+        settings.autoUpdateMods,
+      );
+    const { serverNamePrefix, updateMaps } = settings;
     return this.control.configureCluster(
       parse(clusterIdSchema.min(1), id),
       serverNamePrefix,
@@ -123,6 +135,16 @@ export class ControlController {
   ) {
     const { password } = parse(z.object({ password: gameAdminPasswordSchema }), body);
     return this.control.configureClusterAdmin(id, password);
+  }
+  @Patch('instances/batch/auto-update-mods')
+  configureStandaloneMods(@Body() body: unknown) {
+    const { instanceIds, autoUpdateMods } = parse(
+      z
+        .object({ instanceIds: z.array(z.uuid()).min(1).max(2000), autoUpdateMods: z.boolean() })
+        .strict(),
+      body,
+    );
+    return this.control.configureStandaloneMods(instanceIds, autoUpdateMods);
   }
   @Patch('instances/:id') update(
     @Param('id') id: string,

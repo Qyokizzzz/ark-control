@@ -196,6 +196,8 @@ export async function prepareWorkshopMods(
   report: (text: string) => void,
   options: {
     update: boolean;
+    batchId?: string;
+    completedBatches?: Map<string, string>;
     signal?: AbortSignal;
     logFile?: string;
     withSteamLock?: (work: () => Promise<void>) => Promise<void>;
@@ -214,12 +216,10 @@ export async function prepareWorkshopMods(
       // Map-local reads run concurrently. Recheck under the SteamCMD lock on a miss.
       if (options.withSteamLock) {
         return options.withSteamLock(() =>
-          prepareWorkshopMods(root, instance, report, { update, signal, logFile }),
+          prepareWorkshopMods(root, instance, report, { ...options, withSteamLock: undefined }),
         );
       }
       executable ??= await steamCmd(root, report, signal);
-      report(`正在获取 Workshop 模组 ${id}。`);
-      await downloadWorkshopMod(executable, id, report, signal, logFile);
       const cache = inside(
         dirname(executable),
         'steamapps',
@@ -228,10 +228,24 @@ export async function prepareWorkshopMods(
         STEAM_WORKSHOP_APP_ID,
         id,
       );
-      if (!(await ownedDirectory(root, cache, true)))
-        throw new Error(`SteamCMD 未生成模组缓存目录：${cache}`);
+      const { batchId, completedBatches } = options;
+      const reuse =
+        batchId &&
+        completedBatches?.get(id) === batchId &&
+        (await ownedDirectory(root, cache, true));
+      // Never reuse a partial download or a cache that failed to unpack.
+      completedBatches?.delete(id);
+      if (reuse) {
+        report(`复用本批次已下载的 Workshop 模组 ${id}。`);
+      } else {
+        report(`正在获取 Workshop 模组 ${id}。`);
+        await downloadWorkshopMod(executable, id, report, signal, logFile);
+        if (!(await ownedDirectory(root, cache, true)))
+          throw new Error(`SteamCMD 未生成模组缓存目录：${cache}`);
+      }
       report(`正在解包 Workshop 模组 ${id}，并写入地图运行目录。`);
       await installMod(root, cache, mods, id, report, signal);
+      if (batchId) completedBatches?.set(id, batchId);
       report(`Workshop 模组 ${id} 已安装。`);
     } catch (error) {
       if (signal?.aborted) throw error;
