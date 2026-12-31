@@ -27,7 +27,6 @@ constexpr auto timer="ArkShop.Platform";
 struct Player {
   bool localSales{};
   bool restricted{};
-  int debt{};
   bool ready{};
   std::vector<std::string> groups{"Default"};
   bool spawn{};
@@ -66,7 +65,6 @@ void CollectSales() {
         row.version = version;
         if (ack.value("restricted", false)) {
           row.restricted = true;
-          row.debt = ack.value("debt", 0);
           row.points = ack.at("balance").get<int>();
           for (const auto& other : sales)
             if (other.steam == sale.steam && other.id != sale.id) row.points -= other.amount;
@@ -116,12 +114,12 @@ void Balance(RCONClientConnection* conn,RCONPacket* packet,UWorld*){
   std::string cmd,extra;
   uint64 steam,version;
   int points;
-  if(!(stream>>cmd>>steam>>points>>version)||stream>>extra||points<0)return;
+  if(!(stream>>cmd>>steam>>points>>version)||stream>>extra)return;
   const bool found=online.contains(steam);
   if(found){
     auto& row = online.at(steam);
     const int before = row.points;
-    Apply(steam,points-row.debt,version);
+    Apply(steam,points,version);
     if (before != row.points) ShopUI::CorrectBalance(steam, row.points);
   }
   FString reply(found?"ARKSHOP_PLATFORM_OK":"ARKSHOP_PLATFORM_OFFLINE");
@@ -168,7 +166,6 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
   if(!result.is_object()||!result.value("ok",false)){
     if(kind=="buy" && result.is_object() && result.value("restricted",false)){
       row.restricted=true;
-      row.debt=result.value("debt",0);
       Apply(steam,result.at("balance").get<int>(),result.at("version").get<uint64>());
     } else if(kind=="buy"){row.ready=false;row.retry=Clock::now();}
     if(kind=="login")row.retry=Clock::now()+8s;
@@ -182,9 +179,8 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
   const bool groupsChanged = refreshAccount && result.contains("groups") &&
     result.at("groups") != json(row.groups);
   if(version>=row.kitVersion && result.contains("groups"))row.groups=result.at("groups").get<std::vector<std::string>>();
-  if (result.contains("debt")) row.debt=result.at("debt").get<int>();
   const auto previous = row.points;
-  Apply(steam,result.at("balance").get<int>()-(result.contains("debt") ? 0 : row.debt),version);
+  Apply(steam,result.at("balance").get<int>(),version);
   if (kind!="login" && kind!="buy" && previous!=row.points)
     ShopUI::CorrectBalance(steam,row.points);
   if(version>=row.kitVersion && result.contains("kits")){
@@ -219,7 +215,7 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
   if (refreshAccount && success && !uncertainSales.contains(steam)) {
     const bool wasLocal = row.localSales && !row.restricted;
     row.restricted=result.value("restricted",row.restricted);
-    row.localSales=!row.restricted && row.debt==0 && result.value("localSales",false);
+    row.localSales=!row.restricted && row.points>=0 && result.value("localSales",false);
     Log::GetLog()->info("ACShop verified order={} localSales={} restricted={} groupsChanged={}",
                         order.id, row.localSales, row.restricted, groupsChanged);
     if (groupsChanged || (!wasLocal && row.localSales)) ShopUI::AccountReady(steam);

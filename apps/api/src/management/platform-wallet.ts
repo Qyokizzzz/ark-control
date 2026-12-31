@@ -1,5 +1,10 @@
 import type { RowDataPacket } from 'mysql2/promise';
-import { CoinActivityRejected, maxCoinBalance, settleCoinChange } from '@ark-control/common';
+import {
+  CoinActivityRejected,
+  maxCoinBalance,
+  maxCoinChange,
+  settleCoinChange,
+} from '@ark-control/common';
 import type { CoinChange } from '@ark-control/common';
 import { BusinessError } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
@@ -48,6 +53,7 @@ export async function applyChange(
     reserve?: number;
     release?: number;
     spent?: number;
+    deliveredDebit?: number;
     kit?: { id: string; initial: number; delta: number };
   } = {},
 ) {
@@ -60,9 +66,23 @@ export async function applyChange(
   const other = targetId ? accounts.get(targetId)! : undefined;
   let settlement;
   try {
-    settlement = change
-      ? settleCoinChange(change, owner.points, other?.points)
-      : { amount: 0, before: owner.points, balance: owner.points };
+    if (options.deliveredDebit !== undefined) {
+      // Only irrevocably delivered orders may overdraw the signed game wallet.
+      const debit = options.deliveredDebit;
+      if (
+        change ||
+        !Number.isSafeInteger(debit) ||
+        debit <= 0 ||
+        debit > maxCoinChange ||
+        debit !== options.spent ||
+        owner.points - debit < -2147483648
+      )
+        return invalid('已发货订单扣款金额或余额超出范围。');
+      settlement = { before: owner.points, amount: -debit, balance: owner.points - debit };
+    } else
+      settlement = change
+        ? settleCoinChange(change, owner.points, other?.points)
+        : { amount: 0, before: owner.points, balance: owner.points };
   } catch (error) {
     if (error instanceof CoinActivityRejected) return invalid(error.message);
     throw error;

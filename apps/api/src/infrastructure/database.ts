@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import mysql from 'mysql2/promise';
-import { playerTable, saveProfile, readProfiles } from './arkshop-players';
+import { playerTable, saveProfile, readProfiles, migrateSignedBalances } from './arkshop-players';
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import type {
   AuditEntry,
@@ -122,7 +122,7 @@ export interface RecordMap {
     closed?: boolean;
   };
   'courier-attempts': { id: string; since: number; count: number };
-  'shop-restrictions': { id: string; debt: number; orderId: string };
+  'shop-restrictions': { id: string; orderId: string };
   'shop-anomalies': {
     id: string;
     scopeId: string;
@@ -310,6 +310,7 @@ export class Database implements OnModuleInit, OnModuleDestroy {
     ) ENGINE=InnoDB`);
     await ensureResourceSchema(this.pool);
     await this.pool.execute(playerTable);
+    await migrateSignedBalances(this.pool);
     const [columns] = await this.pool.query<RowDataPacket[]>(
       "SHOW COLUMNS FROM arkshop_players LIKE 'VIP'",
     );

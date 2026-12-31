@@ -12,6 +12,7 @@ import {
 import { ManagementService } from './management.service';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
 import { Database } from '../infrastructure/database';
+import { migrateSignedBalances } from '../infrastructure/arkshop-players';
 import { quote, finishPlatformOrder, platformMessage } from './platform-shop';
 import { publicCatalog, loadPublicShop } from './public-shop';
 import { courierPrice, newCode } from './courier';
@@ -68,7 +69,12 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
   expect(await send(sale.id)).toMatchObject({ balance: 0, restricted: false });
   expect(await send(sale.id)).toMatchObject({ balance: 0, version: 1 });
   expect(wallet.version).toBe(1);
-  expect(await send(randomUUID())).toMatchObject({ balance: -200, restricted: true });
+  const overdrawn = randomUUID();
+  expect(await send(overdrawn)).toMatchObject({ balance: -200, restricted: true });
+  expect(await send(overdrawn)).toMatchObject({ balance: -200, version: 2 });
+  expect(wallet.Points).toBe(-200);
+  const key = 'shop-restrictions' + playerKey('cluster:demo', steamId);
+  expect(records.get(key)).not.toHaveProperty('debt');
   records.set('instances', { id: map, hostId, clusterId: 'demo', status: 'running' });
   records.set('shop-publications', { publicationId });
   const attempt = {
@@ -104,24 +110,26 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
     request: { rejectedInput: invalid.rejectedInput },
   });
   expect(wallet.version).toBe(2);
-  wallet.Points = 400;
+  const credit = (amount: number) =>
+    applyChange(connection as never, 'workspace', 'cluster:demo', steamId, {
+      kind: 'adjust',
+      amount,
+    });
+  await expect(credit(-1)).rejects.toThrow();
+  expect((await credit(100)).balance).toBe(-100);
+  expect((await credit(300)).balance).toBe(200);
   const approved = { ...attempt, id: randomUUID(), supportsLocalSales: true };
   expect(await verify(approved)).toMatchObject({
     ok: true,
     balance: 0,
-    debt: 200,
-    restricted: true,
-    localSales: false,
+    restricted: false,
+    localSales: true,
   });
   expect(records.get('platform-requests' + approved.id)).toMatchObject({
     status: 'pending',
     debit: 200,
   });
-  expect(wallet.Points).toBe(200);
-  const key = 'shop-restrictions' + playerKey('cluster:demo', steamId);
-  records.set(key, { debt: 0 });
-  const recovered = { ...approved, id: randomUUID() };
-  const reply = await verify(recovered);
+  const reply = await verify(approved);
   expect(reply).toMatchObject({
     ok: true,
     balance: 0,
@@ -130,7 +138,7 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
     groups: expect.any(Array),
   });
   expect(records.has(key)).toBe(false);
-  expect(await verify(recovered)).toEqual(reply);
+  expect(await verify(approved)).toEqual(reply);
   expect(wallet.Points).toBe(0);
 });
 
@@ -711,6 +719,36 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
       await runInWorkspace(b, async () => {
         expect((await read()).balance).toBe(0);
         expect((await db.platformBalances(scope, [steamId]))[0]?.balanceVersion).toBe(0);
+        await db.pool.query('ALTER TABLE arkshop_players ADD CHECK (Points >= 0)');
+        const id = playerKey(scope, steamId);
+        const legacy = { id, orderId: randomUUID(), debt: 1000 };
+        await db.put('shop-restrictions', legacy);
+        await migrateSignedBalances(db.pool);
+        await migrateSignedBalances(db.pool);
+        expect((await read()).balance).toBe(-1000);
+        expect(await db.get('shop-restrictions', id)).toEqual({ id, orderId: legacy.orderId });
+        expect(await send(request('login', { supportsLocalSales: true }))).toMatchObject({
+          balance: -1000,
+          restricted: true,
+          localSales: false,
+        });
+        for (const amount of [600, 400])
+          await db.transaction((c) =>
+            applyChange(c, b, scope, steamId, { kind: 'adjust', amount }),
+          );
+        expect((await read()).balance).toBe(0);
+        const sale = request('delivered-buy', {
+          product: 'food',
+          quantity: 10,
+          amount: 1000,
+          before: 1000,
+          after: 0,
+          occurredAt: Date.now(),
+        });
+        const receipt = await send(sale);
+        expect(receipt).toMatchObject({ balance: -1000, restricted: true });
+        expect(await send(sale)).toEqual(receipt);
+        expect((await db.platformBalances(scope, [steamId]))[0]?.balance).toBe(-1000);
       });
     } finally {
       await db.pool.end();

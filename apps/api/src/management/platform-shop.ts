@@ -161,10 +161,9 @@ export async function platformMessage(
       const row = await account(...key);
       return {
         ok: true,
-        balance: row.points - (restriction?.debt ?? 0),
-        debt: restriction?.debt ?? 0,
+        balance: row.points,
         restricted: Boolean(restriction),
-        localSales: !restriction && req.supportsLocalSales === true,
+        localSales: !restriction && row.points >= 0 && req.supportsLocalSales === true,
         version: row.version,
         kits: row.kits,
         groups: activeVipGroups(player ?? { vip: [] }),
@@ -206,7 +205,7 @@ export async function platformMessage(
       const restriction = await db.get('shop-restrictions', pid, c);
       if (!restriction) return { ok: false };
       const owner = await account(...key);
-      await recordAnomaly('invalid-input', owner.points - restriction.debt, true);
+      await recordAnomaly('invalid-input', owner.points, true);
       const reply = { ok: true, recorded: true };
       await db.put(
         'platform-requests',
@@ -240,23 +239,22 @@ export async function platformMessage(
           valid = false;
         }
       }
-      const before = owner.points - (restriction?.debt ?? 0);
-      const balance = before - req.amount;
+      const before = owner.points;
       const restricted = Boolean(restriction) || !valid || before !== req.before;
-      const paid = Math.min(owner.points, req.amount + (restriction?.debt ?? 0));
-      const result = await applyChange(...key, paid ? { kind: 'adjust', amount: -paid } : null, {
+      const result = await applyChange(...key, null, {
+        deliveredDebit: req.amount,
         spent: req.amount,
       });
-      const debt = Math.max(0, -balance);
+      const balance = result.balance;
       if (restricted) {
-        await db.put('shop-restrictions', { id: pid, debt, orderId: id }, c);
+        await db.put('shop-restrictions', { id: pid, orderId: id }, c);
         await recordAnomaly(
           !valid ? 'catalog' : before !== req.before ? 'balance' : 'late-delivery',
           balance,
           false,
         );
       }
-      const reply = { ok: true, balance, version: result.version, restricted, debt };
+      const reply = { ok: true, balance, version: result.version, restricted };
       await db.put(
         'ledger',
         {
@@ -320,14 +318,13 @@ export async function platformMessage(
     if (usesCatalog && link?.scopeId !== scope) return invalid('未找到此互通组已发布的商店。');
     // Restricted orders use the reservation and delivery receipt workflow below.
     // Persist a rejection in this transaction so retries return the original decision.
-    let verifiedDebt: number | undefined;
+    let verifyingRestricted = false;
     if (req.kind === 'buy') {
       const owner = await account(...key);
       const restriction = await db.get('shop-restrictions', pid, c);
       if (restriction) {
-        const debt = restriction.debt;
-        verifiedDebt = debt;
-        const balance = owner.points - debt;
+        verifyingRestricted = true;
+        const balance = owner.points;
         let reason = '';
         try {
           quote(link!.config, req, groups);
@@ -349,7 +346,6 @@ export async function platformMessage(
             ok: false,
             restricted: true,
             balance,
-            debt,
             version: owner.version,
             message,
           };
@@ -465,25 +461,21 @@ export async function platformMessage(
     }
     if (kind === 'suicide') await push(scope, steamId, result.balance, result.version, c);
     const { kits, ...detail } = result;
-    if (verifiedDebt !== undefined) {
-      if ('before' in detail) detail.before -= verifiedDebt;
-      detail.balance -= verifiedDebt;
-    }
     // Only a verified purchase can restore local delivery. Keep the anomaly history.
     const resumeLocal =
       kind === 'buy' &&
       req.supportsLocalSales === true &&
-      !verifiedDebt &&
+      detail.balance >= 0 &&
       req.before !== undefined &&
       'before' in detail &&
       req.before === detail.before &&
       req.after === detail.balance;
-    if (resumeLocal && verifiedDebt === 0) await db.remove('shop-restrictions', pid, c);
+    if (resumeLocal && verifyingRestricted) await db.remove('shop-restrictions', pid, c);
     const reply = {
       ok: true,
       ...detail,
       ...(kind === 'buy' ? { localSales: resumeLocal } : {}),
-      ...(verifiedDebt !== undefined ? { restricted: !resumeLocal, debt: verifiedDebt } : {}),
+      ...(verifyingRestricted ? { restricted: !resumeLocal } : {}),
       kits,
       groups,
       ...(kitPoints ? { kitPoints } : {}),

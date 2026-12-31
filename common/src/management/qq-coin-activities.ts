@@ -179,10 +179,12 @@ export function settleCoinChange(
   const balance = before + amount;
   const targetBalance =
     'target' in change && targetBefore !== undefined ? targetBefore - amount : undefined;
+  // Credits can partially repay a negative wallet. Ordinary debits may not overdraw it.
+  const valid = (value: number, previous: number) =>
+    Number.isSafeInteger(value) && value >= Math.min(0, previous) && value <= balanceLimit;
   if (
-    [balance, targetBalance ?? 0].some(
-      (value) => !Number.isSafeInteger(value) || value < 0 || value > balanceLimit,
-    )
+    !valid(balance, before) ||
+    (targetBalance !== undefined && !valid(targetBalance, targetBefore!))
   )
     throw new CoinActivityRejected('结算后的金币余额超出范围，本次未扣款。');
   return {
