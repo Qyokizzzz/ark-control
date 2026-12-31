@@ -122,14 +122,22 @@ export interface RecordMap {
     closed?: boolean;
   };
   'courier-attempts': { id: string; since: number; count: number };
-  'shop-restrictions': { id: string; orderId: string };
+  'shop-restrictions': { id: string; orderId: string; strikes?: number; banId?: string };
   'shop-anomalies': {
     id: string;
+    location?: Pick<Instance, 'id' | 'hostId' | 'name' | 'map' | 'mapLabel' | 'gamePort'>;
     scopeId: string;
     instanceId: string;
     steamId: string;
     createdAt: string;
     restrictedAtAttempt: boolean;
+    strikes?: number;
+    counted?: boolean;
+    action?: 'logout' | 'ban';
+    evidence?: {
+      addresses: import('@ark-control/common').ManagedPlayer['addresses'];
+      devices: import('@ark-control/common').ManagedPlayer['devices'];
+    };
     reason: string;
     balance: number;
     request: import('@ark-control/common').PlatformRequest;

@@ -112,6 +112,10 @@ export class ManagementRuntime {
         throw new Rejected('地图已重启或停止，下线请求已结束。');
       await checkpoint();
       if (Date.now() >= deadline) throw new Rejected('下线请求已过期。');
+      if (task.payload.shopOrderId)
+        await ask(`ServerChatTo ${steam} 检测到连续异常商城交易，请重新登录游戏。`).catch(
+          () => undefined,
+        );
       await ask(`KickPlayer ${steam}`);
       const players = pluginReply(await ask('ListPlayers'));
       if (!players || parsePlayerList(players).some((player) => player.steamId === steam))

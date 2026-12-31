@@ -783,6 +783,7 @@ const en: Record<string, string> = {
   新建地图: 'New instance',
   '一键启动/重启': 'Start / restart maps',
   自动更新模组: 'Auto-update mods',
+  最近商城异常地图: 'Last shop anomaly map',
   '自动更新模组（部分开启）': 'Auto-update mods (mixed)',
   '对当前列表的所有独立地图生效。每次启动或重启前更新全部模组，更新失败时停止启动。':
     'Update all mods before starting or restarting any standalone map in this list. A failed update stops startup.',

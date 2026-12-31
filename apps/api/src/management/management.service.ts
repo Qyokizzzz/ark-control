@@ -47,6 +47,7 @@ import { DinoGrantsService, dinoGrantView, materialGrantView } from './dino-gran
 import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './arkshop-players';
 import { mergePlayerMapProfile } from './player-profiles';
 import { platformMessage, finishPlatformOrder, type PushBalance } from './platform-shop';
+import { expireShopBan } from './shop-enforcement';
 import { applyChange } from './platform-wallet';
 import { shopTier, checkInReward } from '@ark-control/common';
 import { activeVipGroups } from './arkshop-players';
@@ -267,6 +268,7 @@ export class ManagementService {
               tribeId: null,
               tribeName: null,
               mapProfiles: undefined,
+              lastShopAnomaly: undefined,
               addresses: [],
               devices: [],
               note: '',
@@ -814,6 +816,14 @@ export class ManagementService {
         if (!ban || ban.scopeId !== input.scopeId || ban.steamId !== input.steamId)
           throw new BusinessError('BAN_NOT_FOUND', '封禁记录不存在。');
         await this.db.put('player-bans', { ...ban, revokedAt: nowIso() }, connection);
+        const pid = playerKey(ban.scopeId, ban.steamId);
+        const restriction = await this.db.get('shop-restrictions', pid, connection);
+        if (restriction?.banId === ban.id)
+          await this.db.put(
+            'shop-restrictions',
+            { id: pid, orderId: randomUUID(), strikes: 0 },
+            connection,
+          );
         payload.banId = ban.id;
         payload.ips = ban.targets.ips;
         payload.devices = ban.targets.devices;
@@ -1031,6 +1041,22 @@ export class ManagementService {
             a.createdAt.localeCompare(b.createdAt),
         )) {
         const notice = task.kind === 'wallet-notify';
+        if (task.payload.shopOrderId && (task.kind === 'ban' || task.kind === 'unban')) {
+          const ban = await this.db.get('player-bans', String(task.payload.banId), connection);
+          const superseded =
+            task.kind === 'unban' &&
+            (await this.db.listBy('player-bans', 'scopeId', task.scopeId, connection)).some(
+              (other) => other.steamId === task.steamId && activeBan(other),
+            );
+          if (!ban || (task.kind === 'ban' && !activeBan(ban)) || superseded) {
+            await this.finish(
+              task,
+              { status: 'failed', error: '封禁状态已变化，跳过过期操作。' },
+              connection,
+            );
+            continue;
+          }
+        }
         if (notice) {
           if (walletNoticeExpired(task)) {
             await this.finish(
@@ -1483,6 +1509,10 @@ export class ManagementService {
   async expireBans() {
     for (const ban of await this.db.list('player-bans'))
       if (!ban.revokedAt && ban.expiresAt && ban.expiresAt < nowIso()) {
+        if (ban.shopOrderId) {
+          await expireShopBan(this.db, ban.id);
+          continue;
+        }
         const key = digest(`expire:${ban.id}`);
         await this.enqueue({
           scopeId: ban.scopeId,

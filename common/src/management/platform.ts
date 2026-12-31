@@ -22,6 +22,11 @@ export const shopOrderPlayerSchema = z.object({
     z.union([z.ipv4(), z.ipv6()]).optional().catch(undefined),
   ),
   machineId: z.string().min(1).max(128).optional(),
+  mac: z
+    .string()
+    .regex(/^(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}$/i)
+    .optional()
+    .catch(undefined),
 });
 export const platformRequestSchema = base
   .extend({
@@ -43,6 +48,8 @@ export const platformRequestSchema = base
     ]),
     publicationId: z.uuid().optional(),
     supportsLocalSales: z.boolean().optional(),
+    restrictionId: z.uuid().optional(),
+    accountVersion: z.number().int().nonnegative().optional(),
     rejectedInput: z
       .object({
         product: z.string().max(128),

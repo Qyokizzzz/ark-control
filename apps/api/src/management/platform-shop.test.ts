@@ -17,6 +17,7 @@ import { quote, finishPlatformOrder, platformMessage } from './platform-shop';
 import { publicCatalog, loadPublicShop } from './public-shop';
 import { courierPrice, newCode } from './courier';
 import { applyChange } from './platform-wallet';
+import { expireShopBan } from './shop-enforcement';
 
 it('settles a delivered VIP purchase once, even after expiry, and records a shortfall', async () => {
   const hostId = randomUUID(),
@@ -737,6 +738,7 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             applyChange(c, b, scope, steamId, { kind: 'adjust', amount }),
           );
         expect((await read()).balance).toBe(0);
+        await db.remove('shop-restrictions', id);
         const sale = request('delivered-buy', {
           product: 'food',
           quantity: 10,
@@ -749,6 +751,103 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
         expect(receipt).toMatchObject({ balance: -1000, restricted: true });
         expect(await send(sale)).toEqual(receipt);
         expect((await db.platformBalances(scope, [steamId]))[0]?.balance).toBe(-1000);
+        expect(await db.get('shop-restrictions', id)).toMatchObject({
+          strikes: 1,
+          orderId: sale.id,
+        });
+        const peer = randomUUID();
+        const origin = (await db.get('instances', map))!;
+        await db.put('instances', {
+          ...origin,
+          name: '测试图',
+          map: 'Extinction',
+          mapLabel: '灭绝',
+          gamePort: 7803,
+        });
+        await db.put('instances', {
+          ...origin,
+          id: peer,
+          name: '跨图测试',
+          map: 'TheIsland',
+          mapLabel: '孤岛',
+          gamePort: 7804,
+        });
+        await db.put('instances', { ...origin, id: randomUUID(), clusterId: 'other' });
+        const version = (await read()).balanceVersion;
+        const player = { ip: '192.0.2.90', mac: '02:00:00:00:00:01', machineId: 'device' };
+        const attempt = {
+          product: 'food',
+          amount: 100,
+          before: -1000,
+          after: -1100,
+          player,
+          restrictionId: sale.id,
+          accountVersion: version,
+          supportsLocalSales: true,
+        };
+        for (const overrides of [{ restrictionId: undefined }, { accountVersion: 0 }]) {
+          const stale = request('buy', { ...attempt, ...overrides });
+          expect(await send(stale)).toMatchObject({ ok: false });
+          expect(await db.get('shop-anomalies', stale.id)).toMatchObject({
+            counted: false,
+            strikes: 1,
+          });
+        }
+        const second = request('buy', attempt);
+        const denied = await send(second);
+        expect(await send(second)).toEqual(denied);
+        expect(await db.get('shop-anomalies', second.id)).toMatchObject({
+          action: 'logout',
+          location: { id: map, mapLabel: '灭绝', gamePort: 7803 },
+          strikes: 2,
+          request: { player },
+        });
+        expect((await db.list('management-tasks')).filter((t) => t.kind === 'logout')).toHaveLength(
+          1,
+        );
+        const onPeer = (r: typeof second) => platformMessage(db, host, peer, r, push);
+        expect(await onPeer(request('login'))).toMatchObject({
+          restrictionId: sale.id,
+          restricted: true,
+        });
+        const third = request('restricted-attempt', {
+          ...attempt,
+          rejectedInput: { product: 'food', quantity: -1 },
+          occurredAt: Date.now(),
+        });
+        const response = await onPeer(third);
+        expect(await onPeer(third)).toEqual(response);
+        expect(await db.get('shop-anomalies', third.id)).toMatchObject({
+          action: 'ban',
+          location: { id: peer, mapLabel: '孤岛', gamePort: 7804 },
+          strikes: 3,
+        });
+        await db.put('instances', { ...origin, id: peer, name: '已改名', gamePort: 7900 });
+        expect((await read()).lastShopAnomaly?.location).toMatchObject({
+          id: peer,
+          name: '跨图测试',
+          gamePort: 7804,
+        });
+        const bans = await db.list('player-bans');
+        expect(bans).toHaveLength(1);
+        const ban = bans[0]!;
+        expect(ban.targets).toEqual({ steam: true, ips: [], devices: [] });
+        expect(Date.parse(ban.expiresAt!) - Date.parse(ban.createdAt)).toBe(7 * 86400000);
+        const tasks = (await db.list('management-tasks')).filter((t) => t.kind === 'ban');
+        expect(tasks.map((t) => t.instanceId).sort()).toEqual([map, peer].sort());
+        await db.put('management-tasks', { ...tasks[0]!, status: 'succeeded' });
+        await db.put('player-bans', {
+          ...ban,
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        });
+        await expireShopBan(db, ban.id);
+        await expireShopBan(db, ban.id);
+        expect((await db.get('player-bans', ban.id))?.revokedAt).toBeTruthy();
+        expect((await db.get('management-tasks', tasks[1]!.id))?.status).toBe('cancelled');
+        expect((await db.list('management-tasks')).filter((t) => t.kind === 'unban')).toHaveLength(
+          1,
+        );
+        expect((await read()).balance).toBe(-1000);
       });
     } finally {
       await db.pool.end();

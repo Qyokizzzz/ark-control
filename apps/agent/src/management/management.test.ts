@@ -123,6 +123,35 @@ describe('automatic player sampling', () => {
   });
 });
 describe('ArkShop management execution', () => {
+  it('warns and kicks on the second anomaly and bans only the SteamID on the third', async () => {
+    const { config, task } = await fixture();
+    task.createdAt = new Date().toISOString();
+    task.instance.status = 'running';
+    task.instance.startedAt = task.createdAt;
+    task.payload = { serverStartedAt: task.createdAt, shopOrderId: randomUUID() };
+    const send = vi.fn(async (_instance: unknown, command: string) =>
+      command === 'ListPlayers' ? '0. Other Player, 76561198000000002' : 'Success',
+    );
+    const runtime = new ManagementRuntime(config, new AgentClient(config), new Set(), send);
+    expect((await runtime.runTask({ ...task, kind: 'logout' })).status).toBe('succeeded');
+    for (const kind of ['ban', 'unban'] as const) {
+      const result = await runtime.runTask({
+        ...task,
+        id: randomUUID(),
+        kind,
+        payload: { shopOrderId: randomUUID(), banId: randomUUID(), ips: [], devices: [] },
+      });
+      expect(result.status).toBe('succeeded');
+    }
+    expect(send.mock.calls.map(([, command]) => command)).toEqual([
+      `ServerChatTo ${task.steamId} 检测到连续异常商城交易，请重新登录游戏。`,
+      `KickPlayer ${task.steamId}`,
+      'ListPlayers',
+      `BanPlayer ${task.steamId}`,
+      `KickPlayer ${task.steamId}`,
+      `UnBanPlayer ${task.steamId}`,
+    ]);
+  });
   it('disconnects only the target SteamID and verifies the result via RCON', async () => {
     const { config, task } = await fixture();
     task.kind = 'logout';

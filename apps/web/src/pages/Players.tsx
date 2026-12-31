@@ -617,6 +617,8 @@ export default function Players() {
               {data.players.map((player) => {
                 const binding = player.qqBinding;
                 const currentMapId = player.onlineMaps[0] ?? player.lastMapId;
+                const anomaly = player.lastShopAnomaly;
+                const location = anomaly?.location;
                 const currentMap = workspace?.instances.find((map) => map.id === currentMapId);
                 const mapProfile = currentMapId ? player.mapProfiles?.[currentMapId] : undefined;
                 const vip = player.vip.filter(
@@ -737,6 +739,17 @@ export default function Players() {
                               id,
                           )
                           .join(', ') || '—'}
+                        {anomaly && location && (
+                          <>
+                            <br />
+                            {t('最近商城异常地图')}: {location.name || location.id}
+                            {location.mapLabel &&
+                              location.mapLabel !== location.name &&
+                              ` · ${location.mapLabel}`}
+                            {location.gamePort && ` · ${location.gamePort}`} ·{' '}
+                            {formatDate(anomaly.occurredAt)}
+                          </>
+                        )}
                       </Typography>
                       {player.note && (
                         <Typography sx={{ mt: 1, whiteSpace: 'pre-wrap' }}>

@@ -521,6 +521,10 @@ export interface ManagedPlayer {
   lastSeenAt: string;
   onlineMaps: string[];
   lastMapId: string | null;
+  lastShopAnomaly?: {
+    location: Pick<Instance, 'id' | 'hostId' | 'name' | 'map' | 'mapLabel' | 'gamePort'>;
+    occurredAt: string;
+  };
   onlineSeconds: number;
   tribeId: string | null;
   tribeName: string | null;
@@ -535,6 +539,7 @@ export interface ManagedPlayer {
   vipUpdatedAt: string | null;
 }
 export interface PlayerBan {
+  shopOrderId?: string;
   id: string;
   scopeId: string;
   steamId: string;

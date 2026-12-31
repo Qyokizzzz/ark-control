@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { PlatformRequest as Request, PlatformReceipt as Receipt } from '@ark-control/common';
 import {
   arkShopTimedPoints,
+  activeBan,
   kitAccess,
   kitPointsError,
   shopPrice,
@@ -17,6 +18,7 @@ import type { Json, LedgerEntry } from '@ark-control/common';
 import { BusinessError } from '@/infrastructure';
 import type { Connection, Database } from '@/infrastructure';
 import { account, applyChange, invalid } from './platform-wallet';
+import { enforceShopStrike, kickReason } from './shop-enforcement';
 
 const object = (v?: Json): Record<string, Json> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v : {};
@@ -163,6 +165,7 @@ export async function platformMessage(
         ok: true,
         balance: row.points,
         restricted: Boolean(restriction),
+        ...(restriction ? { restrictionId: restriction.orderId } : {}),
         localSales: !restriction && row.points >= 0 && req.supportsLocalSales === true,
         version: row.version,
         kits: row.kits,
@@ -185,27 +188,100 @@ export async function platformMessage(
     }
     if (!player) return invalid('正在同步玩家，请稍后重试。');
     const groups = activeVipGroups(player);
-    const recordAnomaly = (reason: string, balance: number, restrictedAtAttempt: boolean) =>
-      db.put(
+    const recordAnomaly = async (
+      reason: string,
+      balance: number,
+      restrictedAtAttempt: boolean,
+      version: number,
+      eligible: boolean,
+    ) => {
+      const previous = await db.get('shop-restrictions', pid, c);
+      const current = previous ?? { id: pid, orderId: id, strikes: 0 };
+      // A restriction ID is issued by the platform after correcting a balance.
+      // Orders already in flight, old wallet snapshots and chat commands lack this proof.
+      const counted =
+        eligible &&
+        !current.banId &&
+        (!previous ||
+          (restrictedAtAttempt &&
+            req.restrictionId === previous.orderId &&
+            req.accountVersion === version &&
+            req.expiresAt >= Date.now() &&
+            map.status === 'running'));
+      const strikes = (current.strikes ?? 0) + (counted ? 1 : 0);
+      const { action, banId } = counted
+        ? await enforceShopStrike(db, c, map, steamId, id, strikes)
+        : {};
+      if (!previous || counted)
+        await db.put('shop-restrictions', { ...current, strikes, ...(banId ? { banId } : {}) }, c);
+      // Snapshot the order's authenticated source, not the player's latest presence
+      // or a different map receiving the cluster-wide ban.
+      const location = {
+        id: map.id,
+        hostId: map.hostId,
+        name: map.name,
+        map: map.map,
+        mapLabel: map.mapLabel,
+        gamePort: map.gamePort,
+      };
+      const occurredAt =
+        req.occurredAt && req.occurredAt <= Date.parse(at)
+          ? new Date(req.occurredAt).toISOString()
+          : at;
+      if (!player.lastShopAnomaly || player.lastShopAnomaly.occurredAt <= occurredAt)
+        await db.put(
+          'managed-players',
+          { ...player, lastShopAnomaly: { location, occurredAt } },
+          c,
+        );
+      await db.put(
         'shop-anomalies',
         {
           id,
+          location,
           scopeId: scope,
           instanceId: mapId,
           steamId,
           createdAt: at,
           restrictedAtAttempt,
+          strikes,
+          counted,
+          ...(action ? { action } : {}),
+          evidence: { addresses: player.addresses ?? [], devices: player.devices ?? [] },
           reason,
           balance,
           request: req,
         },
         c,
       );
+      return action;
+    };
     if (req.kind === 'restricted-attempt') {
       const restriction = await db.get('shop-restrictions', pid, c);
       if (!restriction) return { ok: false };
       const owner = await account(...key);
-      await recordAnomaly('invalid-input', owner.points, true);
+      const published = await db.get('shop-publications', scope, c);
+      const input = req.rejectedInput!;
+      const catalog =
+        published?.publicationId && published.publicationId === req.publicationId
+          ? await db.get('shop-history', published.publicationId, c)
+          : null;
+      const items = object(catalog?.config.ShopItems);
+      const malformed =
+        input.quantity <= 0 ||
+        input.quantity > 10000 ||
+        !input.product ||
+        !/^[a-zA-Z0-9_-]{1,80}$/.test(input.product);
+      const denied =
+        Object.hasOwn(items, input.product) &&
+        !allowed(object(items[input.product]), groups, shopTier(catalog!.config, groups).name);
+      await recordAnomaly(
+        'invalid-input',
+        owner.points,
+        true,
+        owner.version,
+        catalog?.scopeId === scope && (malformed || denied),
+      );
       const reply = { ok: true, recorded: true };
       await db.put(
         'platform-requests',
@@ -247,14 +323,24 @@ export async function platformMessage(
       });
       const balance = result.balance;
       if (restricted) {
-        await db.put('shop-restrictions', { id: pid, orderId: id }, c);
         await recordAnomaly(
           !valid ? 'catalog' : before !== req.before ? 'balance' : 'late-delivery',
           balance,
           false,
+          owner.version,
+          valid &&
+            !restriction &&
+            before !== req.before &&
+            (await db.get('shop-publications', scope, c))?.publicationId === req.publicationId,
         );
       }
-      const reply = { ok: true, balance, version: result.version, restricted };
+      const reply = {
+        ok: true,
+        balance,
+        version: result.version,
+        restricted,
+        ...(restricted ? { restrictionId: restriction?.orderId ?? id } : {}),
+      };
       await db.put(
         'ledger',
         {
@@ -324,6 +410,10 @@ export async function platformMessage(
       const restriction = await db.get('shop-restrictions', pid, c);
       if (restriction) {
         verifyingRestricted = true;
+        if (restriction.banId) {
+          const ban = await db.get('player-bans', restriction.banId, c);
+          if (ban && activeBan(ban)) return invalid('该账号处于封禁期，无法购买。');
+        }
         const balance = owner.points;
         let reason = '';
         try {
@@ -340,16 +430,30 @@ export async function platformMessage(
         )
           reason = 'balance';
         if (reason) {
+          const action = await recordAnomaly(
+            reason,
+            balance,
+            true,
+            owner.version,
+            reason !== 'catalog' ||
+              Object.hasOwn(object(link!.config.ShopItems), req.product ?? ''),
+          );
           const message =
-            reason === 'insufficient' ? '余额不足' : '账户或商品信息已变化，请刷新后重试。';
+            action === 'logout'
+              ? kickReason
+              : action === 'ban'
+                ? '连续异常商城交易，已封禁 7 天。'
+                : reason === 'insufficient'
+                  ? '余额不足'
+                  : '账户或商品信息已变化，请刷新后重试。';
           const reply = {
             ok: false,
             restricted: true,
+            restrictionId: restriction.orderId,
             balance,
             version: owner.version,
             message,
           };
-          await recordAnomaly(reason, balance, true);
           await db.put(
             'platform-requests',
             {

@@ -27,6 +27,7 @@ constexpr auto timer="ArkShop.Platform";
 struct Player {
   bool localSales{};
   bool restricted{};
+  std::string restrictionId;
   bool ready{};
   std::vector<std::string> groups{"Default"};
   bool spawn{};
@@ -65,6 +66,7 @@ void CollectSales() {
         row.version = version;
         if (ack.value("restricted", false)) {
           row.restricted = true;
+          row.restrictionId = ack.value("restrictionId", std::string{});
           row.points = ack.at("balance").get<int>();
           for (const auto& other : sales)
             if (other.steam == sale.steam && other.id != sale.id) row.points -= other.amount;
@@ -166,6 +168,7 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
   if(!result.is_object()||!result.value("ok",false)){
     if(kind=="buy" && result.is_object() && result.value("restricted",false)){
       row.restricted=true;
+      row.restrictionId=result.value("restrictionId",std::string{});
       Apply(steam,result.at("balance").get<int>(),result.at("version").get<uint64>());
     } else if(kind=="buy"){row.ready=false;row.retry=Clock::now();}
     if(kind=="login")row.retry=Clock::now()+8s;
@@ -190,6 +193,7 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
   if(kind=="login"){
     row.localSales=result.value("localSales",false);
     row.restricted=result.value("restricted",false);
+    row.restrictionId=result.value("restrictionId",std::string{});
     row.ready=true;
     ShopUI::AccountReady(steam);
   }
@@ -215,6 +219,7 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
   if (refreshAccount && success && !uncertainSales.contains(steam)) {
     const bool wasLocal = row.localSales && !row.restricted;
     row.restricted=result.value("restricted",row.restricted);
+    if (!row.restricted) row.restrictionId.clear();
     row.localSales=!row.restricted && row.points>=0 && result.value("localSales",false);
     Log::GetLog()->info("ACShop verified order={} localSales={} restricted={} groupsChanged={}",
                         order.id, row.localSales, row.restricted, groupsChanged);
@@ -317,6 +322,11 @@ void ReportInvalidBuy(uint64 steam, const FString& product, int quantity) {
     {"occurredAt",now},{"expiresAt",now+25000},{"before",online.at(steam).points},
     {"rejectedInput",{{"product",product.Left(128).ToString()},{"quantity",quantity}}}};
   request["player"] = CaptureOrderPlayer(ArkApi::GetApiUtils().FindPlayerFromSteamId(steam));
+  const auto& row = online.at(steam);
+  if (!row.restrictionId.empty()) request["restrictionId"] = row.restrictionId;
+  request["accountVersion"] = row.version;
+  if (config.contains("ArkControlPublication") && config.at("ArkControlPublication").is_string())
+    request["publicationId"] = config.at("ArkControlPublication");
   if (!Shop::WriteRecord(spool / (id + ".request.json"),request))
     Log::GetLog()->error("Cannot persist rejected shop input {}",id);
 }
@@ -397,6 +407,12 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
       const auto& row = online.at(steam);
       if (row.restricted || (completion && !row.localSales)) {
         if (Pending(steam)) return false;
+        // Only UI orders have the client-side balance and permission checks.
+        // A chat /buy with insufficient funds is a normal rejection.
+        if (completion && row.restricted && !row.restrictionId.empty()) {
+          request["restrictionId"] = row.restrictionId;
+          request["accountVersion"] = row.version;
+        }
         request["before"] = row.points;
         request["after"] = static_cast<long long>(row.points) - amount;
       } else if (completion && request.contains("publicationId") && row.localSales) {
