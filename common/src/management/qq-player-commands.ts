@@ -188,6 +188,10 @@ export const nativePlayerCommandSchema = playerEventSchema.extend({
 });
 export const playerPresenceEventSchema = playerEventSchema.extend({
   stream: z.literal('presence'),
+  uploadedCharacterId: z
+    .string()
+    .regex(/^[1-9]\d{0,19}$/)
+    .optional(),
   character: z
     .object({ id: z.string().regex(/^[1-9]\d{0,19}$/), level: z.number().int().positive() })
     .optional(),

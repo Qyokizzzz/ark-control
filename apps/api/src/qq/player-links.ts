@@ -43,7 +43,7 @@ import { isHelp, playerHelp } from './player-help';
 import { registerBotBusiness } from './businesses';
 import { requireGameAccess } from '@/workspaces/access';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
-import { mergePlayerMapProfile } from '../management/player-profiles';
+import { mergePlayerMapProfile, survivorProfiles } from '../management/player-profiles';
 import { activityReply, parseCoins, QqCoinCommands } from './coin-commands';
 import type { PlayerCommandResponse } from './coin-commands';
 
@@ -304,6 +304,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     connection: Connection,
     tribe?: PlayerPresenceEvent['tribe'],
     character?: PlayerPresenceEvent['character'],
+    uploadedCharacterId?: string,
   ) {
     const scopeId = playerScope(instance);
     const key = playerKey(scopeId, identity.steamId);
@@ -318,8 +319,26 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       ? gameName || steamName || previous?.name || identity.steamId
       : previous.name;
     const base = previous ?? emptyPlayer(scopeId, identity.steamId, name);
+    const survivorId = uploadedCharacterId ?? character?.id;
+    const recordedTribe = tribe ? { id: String(tribe.id), name: shortName(tribe.name) } : tribe;
+    const survivors = survivorId
+      ? survivorProfiles(base, {
+          id: survivorId,
+          name: observedName,
+          at,
+          mapId: instance.id,
+          tribe: recordedTribe,
+          uploaded: !!uploadedCharacterId,
+        })
+      : base.survivors;
+    if (uploadedCharacterId) {
+      const updated = { ...base, survivors };
+      await this.db.put('managed-players', updated, connection);
+      return updated;
+    }
     const player: ManagedPlayer = {
       ...base,
+      survivors,
       name,
       gameName,
       steamName,
@@ -334,7 +353,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       mapProfiles: mergePlayerMapProfile(base, instance.id, at, {
         gameName: observedName,
         character,
-        tribe: tribe ? { id: String(tribe.id), name: shortName(tribe.name) } : tribe,
+        tribe: recordedTribe,
       }),
       ...(latest && tribe !== undefined
         ? {
@@ -366,6 +385,7 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
           connection,
           event.tribe,
           event.character,
+          event.uploadedCharacterId,
         );
     });
   }

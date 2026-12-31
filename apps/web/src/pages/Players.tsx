@@ -46,6 +46,8 @@ import {
 import type { Field, FormValues } from '@/components';
 import DinoGrantDialog from '@/components/DinoGrantDialog';
 import MaterialGrantDialog from '@/components/MaterialGrantDialog';
+import PlayerSurvivors from './PlayerSurvivors';
+import { playerSurvivors } from './player-survivors';
 
 const taskLabels: Record<string, string> = {
   coins: '调整金币',
@@ -616,11 +618,11 @@ export default function Players() {
             <Stack gap={2} ref={list}>
               {data.players.map((player) => {
                 const binding = player.qqBinding;
-                const currentMapId = player.onlineMaps[0] ?? player.lastMapId;
+                const view = playerSurvivors(player);
+                const { currentMapId } = view;
                 const anomaly = player.lastShopAnomaly;
                 const location = anomaly?.location;
                 const currentMap = workspace?.instances.find((map) => map.id === currentMapId);
-                const mapProfile = currentMapId ? player.mapProfiles?.[currentMapId] : undefined;
                 const vip = player.vip.filter(
                   (entry) => !entry.expiresAt || Date.parse(entry.expiresAt) > Date.now(),
                 );
@@ -629,8 +631,8 @@ export default function Players() {
                   [
                     vip.map(({ group }) => group).join('、') || '普通玩家',
                     currentMap?.name,
-                    mapProfile?.tribe?.value?.name ?? (mapProfile?.tribe ? '无部落' : undefined),
-                    mapProfile?.gameName?.value ?? player.gameName,
+                    view.tribe?.name ?? (view.tribe === null ? '无部落' : undefined),
+                    view.characterName,
                   ]
                     .filter(Boolean)
                     .join(' · ');
@@ -654,7 +656,9 @@ export default function Players() {
                       >
                         <Box sx={{ minWidth: 0 }}>
                           <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
-                            <Typography variant="h5">{player.name}</Typography>
+                            <Typography variant="h5">
+                              {player.steamName || view.characterName || player.name}
+                            </Typography>
                             <Chip
                               size="small"
                               color={player.onlineMaps.length ? 'success' : 'default'}
@@ -705,14 +709,25 @@ export default function Players() {
                           </Typography>
                         </Box>
                       </Stack>
-                      <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 2 }}>
+                      {player.survivors && (
+                        <PlayerSurvivors
+                          player={player}
+                          view={view}
+                          maps={workspace?.instances ?? []}
+                        />
+                      )}
+                      <Stack
+                        direction="row"
+                        gap={1}
+                        flexWrap="wrap"
+                        sx={{ mt: vip.length ? 2 : 0 }}
+                      >
                         {vip.map((vip) => (
                           <Chip
                             key={vip.group}
                             label={`${vip.group} · ${vip.expiresAt ? formatDate(vip.expiresAt) : t('永久')}`}
                           />
                         ))}
-                        {player.tribeName && <Chip label={`${t('部落')} · ${player.tribeName}`} />}
                       </Stack>
                       <Typography
                         variant="body2"
@@ -730,15 +745,6 @@ export default function Players() {
                         {t('客户端设备')}:{' '}
                         {player.devices.map((device) => device.id.slice(0, 16) + '…').join(', ') ||
                           t('未绑定')}
-                        <br />
-                        {t('当前地图')}:{' '}
-                        {player.onlineMaps
-                          .map(
-                            (id) =>
-                              workspace?.instances.find((instance) => instance.id === id)?.name ??
-                              id,
-                          )
-                          .join(', ') || '—'}
                         {anomaly && location && (
                           <>
                             <br />

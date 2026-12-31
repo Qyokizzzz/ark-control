@@ -45,7 +45,7 @@ import { allowed, gameTarget, requireGameAccess } from '@/workspaces/access';
 import { workspaceContext } from '@/workspaces/context';
 import { DinoGrantsService, dinoGrantView, materialGrantView } from './dino-grants';
 import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './arkshop-players';
-import { mergePlayerMapProfile } from './player-profiles';
+import { mergePlayerMapProfile, survivorProfiles } from './player-profiles';
 import { platformMessage, finishPlatformOrder, type PushBalance } from './platform-shop';
 import { expireShopBan } from './shop-enforcement';
 import { applyChange } from './platform-wallet';
@@ -250,6 +250,7 @@ export class ManagementService {
         const link = bindingByPlayer.get(item.id);
         return {
           ...item,
+          survivors: playerDetails ? survivorProfiles(item) : undefined,
           qqBinding: link
             ? {
                 nickname: link.nickname,
@@ -295,6 +296,14 @@ export class ManagementService {
               item.steamId,
               item.note,
               item.tribeName ?? '',
+              ...Object.values(item.survivors ?? {}).flatMap((role) => [
+                role.id,
+                role.name,
+                ...Object.values(role.maps).flatMap((m) => [
+                  m.tribe?.name ?? '',
+                  m.tribe?.id ?? '',
+                ]),
+              ]),
               item.qqBinding?.nickname ?? '',
               ...item.names,
               ...item.addresses.map((address) => address.address),

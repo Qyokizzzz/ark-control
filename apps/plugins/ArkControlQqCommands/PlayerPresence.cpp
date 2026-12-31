@@ -11,6 +11,27 @@ namespace {
 constexpr auto timerName = L"ArkControlQqCommands.Players";
 constexpr auto interval = std::chrono::seconds(5);
 bool registered{};
+constexpr auto uploadHook = "AShooterPlayerController.OnCurrentCharacterAndItemsUploaded";
+DECLARE_HOOK(CharacterUploaded, void, AShooterPlayerController*, bool);
+bool uploadRegistered{};
+
+void Hook_CharacterUploaded(AShooterPlayerController* player, bool success) {
+  // Read identity before the original callback releases the survivor.
+  if (success && player && Ready()) {
+    try {
+      const auto identity = ArkControl::CaptureIdentity(player);
+      auto* connection = player->PlayerField();
+      auto id = connection ? connection->TransferringPlayerDataIdField() : 0;
+      if (!id) id = ArkApi::IApiUtils::GetPlayerID(player);
+      if (identity && id) {
+        json event{{"player", identity->ToJson()}, {"uploadedCharacterId", std::to_string(id)},
+                   {"stream", "presence"}, {"id", ArkControl::Id()}, {"at", ArkControl::Timestamp()}};
+        if (!Spool::Publish(std::move(event), true)) Status("character-upload-event", false);
+      }
+    } catch (...) { Status("character-upload-event", false); }
+  }
+  CharacterUploaded_original(player, success);
+}
 Clock::time_point nextSample;
 struct Profile {
   uint64 key;
@@ -79,7 +100,7 @@ void Process(std::stop_token stop) {
           json tribe = nullptr;
           if (profile.tribeId) tribe = {{"id", profile.tribeId}, {"name", profile.tribeName}};
           json event{{"player", profile.player.ToJson()}, {"tribe", std::move(tribe)},
-              {"stream", "presence"}, {"id", ArkControl::Id()}, {"at", ArkControl::Timestamp()}};
+              {"stream", "presence"}, {"id", ArkControl::Id()}, {"at", sample.at}};
           if (profile.characterId && profile.characterLevel > 0) {
             event["character"] = {{"id", std::to_string(profile.characterId)}, {"level", profile.characterLevel}};
           }
@@ -146,10 +167,16 @@ bool Start() {
   worker = std::jthread(&Process);
   ArkApi::GetCommands().AddOnTimerCallback(timerName, &SampleOnlinePlayers);
   registered = true;
+  try {
+    uploadRegistered = ArkApi::GetHooks().SetHook(uploadHook, &Hook_CharacterUploaded, &CharacterUploaded_original);
+  } catch (...) { uploadRegistered = false; }
+  Status("character-upload-hook", uploadRegistered);
   return true;
 }
 
 void Stop() {
+  if (uploadRegistered) ArkApi::GetHooks().DisableHook(uploadHook, &Hook_CharacterUploaded);
+  uploadRegistered = false;
   if (registered) ArkApi::GetCommands().RemoveOnTimerCallback(timerName);
   registered = false;
   if (worker.joinable()) {

@@ -264,6 +264,39 @@ describe('QQ player link and economy', () => {
     expect(message).toContain('/tpstatus');
     expect(message).not.toContain('分页');
   });
+  it('stores successful uploads without losing the previous survivor and tribe on the map', async () => {
+    const event = {
+      stream: 'presence' as const,
+      player: { steamId, steamName: 'Steam', gameName: 'First' },
+    };
+    await env.service.recordPresence(instance, [
+      {
+        ...event,
+        id: randomUUID(),
+        at: '2026-12-11T12:04:01.000Z',
+        character: { id: '101', level: 1 },
+        tribe: { id: 33, name: 'Alpha' },
+      },
+      { ...event, id: randomUUID(), at: '2026-12-11T12:04:02.000Z', uploadedCharacterId: '101' },
+      {
+        ...event,
+        id: randomUUID(),
+        at: '2026-12-11T12:04:03.000Z',
+        player: { ...event.player, gameName: 'Second' },
+        character: { id: '102', level: 1 },
+        tribe: null,
+      },
+    ]);
+    const saved = await env.db.get('managed-players', playerKey(scopeId, steamId));
+    expect(saved?.survivors).toMatchObject({
+      '101': {
+        name: 'First',
+        uploaded: true,
+        maps: { [instance.id]: { tribe: { id: '33', name: 'Alpha' } } },
+      },
+      '102': { name: 'Second', uploaded: false, maps: { [instance.id]: { tribe: null } } },
+    });
+  });
   it('sends a full offline profile and preserves the latest character on this map', async () => {
     await link();
     const key = playerKey(scopeId, steamId);

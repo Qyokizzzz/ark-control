@@ -509,7 +509,22 @@ export interface PlayerMapProfile {
   gameName?: { value: string; observedAt: string };
   tribe?: { value: { id: string; name: string } | null; observedAt: string };
 }
+export interface SurvivorProfile {
+  id: string;
+  name: string;
+  lastMapId: string;
+  observedAt: string;
+  uploaded: boolean;
+  maps: Record<
+    string,
+    {
+      observedAt: string;
+      tribe?: { id: string; name: string } | null;
+    }
+  >;
+}
 export interface ManagedPlayer {
+  survivors?: Record<string, SurvivorProfile>;
   steamName?: string;
   gameName?: string;
   id: string;
