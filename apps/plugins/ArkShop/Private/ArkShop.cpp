@@ -3,6 +3,8 @@
 #include "ArkShop.h"
 #include "ShopUIBridge.h"
 #include "RandomDinoStats.h"
+#include "CustomStatPoints.h"
+#include <cmath>
 #include "SharedCatalog.h"
 
 #include <fstream>
@@ -359,8 +361,9 @@ FCustomItemData ArkShop::GetDinoCustomItemData(APrimalDinoCharacter* dino, UPrim
 	return customItemData;
 }
 
-void HandleStryder(APrimalDinoCharacter* dino, int stryderhead, int stryderchest)
+bool HandleStryder(APrimalDinoCharacter* dino, int stryderhead, int stryderchest)
 {
+	if (!dino->MyInventoryComponentField()) return false;
 	if (stryderhead >= 0 && stryderhead < 3)
 	{
 		FString attachmentBP("");
@@ -381,12 +384,13 @@ void HandleStryder(APrimalDinoCharacter* dino, int stryderhead, int stryderchest
 		}
 
 		UPrimalItem* head = dino->MyInventoryComponentField()->GetEquippedItemOfType(EPrimalEquipmentType::Hat);
-		if (head)
+		if (!head) return false;
 		{
 			head->bForceDropDestruction().Set(true);
 			head->RemoveItemFromInventory(true, false);
 
 			UClass* Class = UVictoryCore::BPLoadClass(&attachmentBP);
+			if (!Class) return false;
 			UPrimalItem* item = UPrimalItem::AddNewItem(Class, dino->MyInventoryComponentField(), true, true, 1, true, 1, false, 0, false, nullptr, 0, false, false);
 			if (item)
 			{
@@ -400,8 +404,7 @@ void HandleStryder(APrimalDinoCharacter* dino, int stryderhead, int stryderchest
 			}
 			else
 			{
-				dino->Destroy(false, false);
-				return;
+				return false;
 			}
 		}
 	}
@@ -426,12 +429,13 @@ void HandleStryder(APrimalDinoCharacter* dino, int stryderhead, int stryderchest
 		}
 
 		UPrimalItem* chest = dino->MyInventoryComponentField()->GetEquippedItemOfType(EPrimalEquipmentType::Shirt);
-		if (chest)
+		if (!chest) return false;
 		{
 			chest->bForceDropDestruction().Set(true);
 			chest->RemoveItemFromInventory(true, false);
 
 			UClass* Class = UVictoryCore::BPLoadClass(&attachmentBP);
+			if (!Class) return false;
 			UPrimalItem* item = UPrimalItem::AddNewItem(Class, dino->MyInventoryComponentField(), true, true, 1, true, 1, false, 0, false, nullptr, 0, false, false);
 			if (item)
 			{
@@ -445,11 +449,11 @@ void HandleStryder(APrimalDinoCharacter* dino, int stryderhead, int stryderchest
 			}
 			else
 			{
-				dino->Destroy(false, false);
-				return;
+				return false;
 			}
 		}
 	}
+	return true;
 }
 
 void HandleGacha(APrimalDinoCharacter* dino, nlohmann::json resourceOverrides)
@@ -497,6 +501,58 @@ void HandleGacha(APrimalDinoCharacter* dino, nlohmann::json resourceOverrides)
 
 namespace
 {
+	bool ApplyCustomPoints(APrimalDinoCharacter& dino, int level, const ArkShop::CustomPoints& points)
+	{
+		auto* status = dino.MyCharacterStatusComponentField();
+		if (!status) return false;
+		using namespace EPrimalCharacterStatusValue;
+		constexpr std::array stats{Health, Stamina, Oxygen, Food, Weight, MeleeDamageMultiplier,
+			SpeedMultiplier, CraftingSpeedMultiplier};
+		static_assert(stats.size() == ArkShop::StatNames.size());
+		for (size_t i = 0; i < stats.size(); ++i)
+			if (points[i] && status->DontUseValueField()()[stats[i]]) return false;
+
+		// Probe the penultimate point using the same tame and map multipliers.
+		// A changed points byte alone does not prove that the actual stat was recalculated.
+		status->ClearAllLevelUpPoints(false);
+		status->ClearAllLevelUpPoints(true);
+		int probeLevel = level;
+		for (size_t i = 0; i < stats.size(); ++i)
+		{
+			if (!points[i]) continue;
+			status->SetLevelUpPoints(stats[i], false, points[i] - 1);
+			--probeLevel;
+		}
+		dino.AbsoluteBaseLevelField() = probeLevel;
+		status->SetBaseLevelNoStatChange(probeLevel);
+		status->RescaleAllStats();
+		std::array<float, stats.size()> before{};
+		for (size_t i = 0; i < stats.size(); ++i)
+			before[i] = status->MaxStatusValuesField()()[stats[i]];
+
+		dino.AbsoluteBaseLevelField() = level;
+		status->SetBaseLevelNoStatChange(level);
+		for (size_t i = 0; i < stats.size(); ++i)
+			status->SetLevelUpPoints(stats[i], false, points[i]);
+		status->RescaleAllStats();
+		status->SetAllStatsToMaximumExcluding(Torpidity);
+		if (status->GetCharacterLevel() != level) return false;
+		for (size_t i = 0; i < stats.size(); ++i)
+		{
+			const auto stat = stats[i];
+			if (status->GetLevelUpPoints(stat, false) != points[i] ||
+				status->GetLevelUpPoints(stat, true) != 0) return false;
+			if (!points[i]) continue;
+			const float actual = status->MaxStatusValuesField()()[stat];
+			Log::GetLog()->info("CustomStatPoints {}={} max {} -> {}",
+				ArkShop::StatNames[i].data(), points[i], before[i], actual);
+			if (!std::isfinite(actual) || !std::isfinite(before[i])) return false;
+			if ((stat == Health || stat == Weight || stat == MeleeDamageMultiplier) &&
+				!(actual > before[i])) return false;
+		}
+		return true;
+	}
+
 	bool ApplyRandomDinoWildPoints(APrimalDinoCharacter& dino, int level, int featured_stat_points)
 	{
 		auto* status = dino.MyCharacterStatusComponentField();
@@ -539,20 +595,41 @@ namespace
 }
 
 //Spawns dino or gives in cryopod
-bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, bool neutered, std::string gender, std::string blueprint, std::string saddleblueprint, bool PreventCryo, int stryderhead, int stryderchest, nlohmann::json resourceOverrides, int random_base_stat_points)
+bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, bool neutered, std::string gender, std::string blueprint, std::string saddleblueprint, bool PreventCryo, int stryderhead, int stryderchest, nlohmann::json resourceOverrides, int random_base_stat_points, const nlohmann::json* custom_points)
 {
 	bool success = false;
+	std::optional<CustomPoints> exact;
+	if (custom_points)
+	{
+		exact = ParseCustomPoints(*custom_points, level, random_base_stat_points);
+		if (!exact)
+		{
+			Log::GetLog()->error("Invalid CustomStatPoints for {} level {}", blueprint, level);
+			return false;
+		}
+	}
 	const FString fblueprint(blueprint.c_str());
 	APrimalDinoCharacter* dino = ArkApi::GetApiUtils().SpawnDino(player_controller, fblueprint, nullptr, level, true, neutered);
 	if (dino)
 	{
-		if (random_base_stat_points != 0)
+		if (exact || random_base_stat_points != 0)
 		{
 			try
 			{
-				if (!ApplyRandomDinoWildPoints(*dino, level, random_base_stat_points))
+				if (exact && (gender == "male" || gender == "female"))
 				{
-					Log::GetLog()->error("Could not apply random base stat points to shop dino {}", blueprint);
+					if (!dino->bUsesGender()())
+					{
+						dino->Destroy(true, false);
+						return false;
+					}
+					dino->bIsFemale() = gender == "female";
+				}
+				const bool applied = exact ? ApplyCustomPoints(*dino, level, *exact)
+					: ApplyRandomDinoWildPoints(*dino, level, random_base_stat_points);
+				if (!applied)
+				{
+					Log::GetLog()->error("Could not apply base stat points to shop dino {}", blueprint);
 					dino->Destroy(true, false);
 					return false;
 				}
@@ -560,13 +637,19 @@ bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, b
 			catch (const std::exception& error)
 			{
 				dino->Destroy(true, false);
-				Log::GetLog()->error("Could not apply random base stat points to shop dino {}: {}", blueprint, error.what());
+				Log::GetLog()->error("Could not apply base stat points to shop dino {}: {}", blueprint, error.what());
 				return false;
 			}
 		}
 
 		if (fblueprint.Contains("Blueprint'/Game/Genesis2/Dinos/TekStrider/TekStrider_Character_BP.TekStrider_Character_BP'"))
-			HandleStryder(dino, stryderhead, stryderchest);
+		{
+			if (!HandleStryder(dino, stryderhead, stryderchest))
+			{
+				dino->Destroy(true, false);
+				return false;
+			}
+		}
 		else if (fblueprint.Contains("Blueprint'/Game/Extinction/Dinos/Gacha/Gacha_Character_BP.Gacha_Character_BP'"))
 			HandleGacha(dino, resourceOverrides);
 
@@ -576,6 +659,13 @@ bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, b
 				dino->bIsFemale() = false;
 			else if (strcmp(gender.c_str(), "female") == 0)
 				dino->bIsFemale() = true;
+		}
+
+		if (exact && ((gender == "male" && dino->bIsFemale()()) ||
+			(gender == "female" && !dino->bIsFemale()()) || dino->bNeutered()() != neutered))
+		{
+			dino->Destroy(true, false);
+			return false;
 		}
 
 		if (!PreventCryo && ArkShop::config["General"].value("GiveDinosInCryopods", false))
@@ -608,6 +698,12 @@ bool ArkShop::GiveDino(AShooterPlayerController* player_controller, int level, b
 				}
 
 				FCustomItemData customItemData = GetDinoCustomItemData(dino, saddle, Modded);
+				if (!Modded && (customItemData.CustomDataBytes.ByteArrays.Num() == 0 ||
+					customItemData.CustomDataBytes.ByteArrays[0].Bytes.Num() == 0))
+				{
+					dino->Destroy(true, false);
+					return false;
+				}
 				item->SetCustomItemData(&customItemData);
 				item->UpdatedItem(true);
 

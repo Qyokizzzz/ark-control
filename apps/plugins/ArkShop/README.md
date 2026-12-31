@@ -63,6 +63,10 @@ General.resourceTypes 是由 resourceType 和 description 构成的数组。每�
 cmake -S apps/plugins/ArkShop -B build/arkshop -A x64 -DARKAPI_SDK=C:/sdk/ARK-Server-API -DBUILD_TESTING=ON
 cmake --build build/arkshop --config Release
 ctest --test-dir build/arkshop -C Release --output-on-failure
+# 更新包保留共享配置，默认附带内容为 true 的 ShopModBridge.enabled
+# 删除该文件或将内容改为 false 后重启地图，即可关闭模组桥接
+cmake -E chdir build/arkshop cmake -P ../../apps/plugins/ArkShop/PackageUpdate.cmake
+# 下方通用安装包包含默认配置，仅供新安装使用
 cmake --install build/arkshop --prefix build/arkshop/package --config Release
 Compress-Archive -LiteralPath build/arkshop/package/ArkShop -DestinationPath build/arkshop/ArkShop.zip -Force
 ```

@@ -1,5 +1,6 @@
 {
   "General": {
+    "EnableModShopBridge": true,
     "TimedPointsReward": {
       "Enabled": false,
       "Interval": 5,

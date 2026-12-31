@@ -238,7 +238,8 @@ namespace ArkShop::Store
         if (Platform::Delivering(steam_id))
 		{
 			success = ArkShop::GiveDino(player_controller, level, neutered, gender, blueprint, saddleblueprint,
-				preventCryo, stryderhead, stryderchest, resourceoverrides, random_base_stat_points);
+				preventCryo, stryderhead, stryderchest, resourceoverrides, random_base_stat_points,
+				item_entry.contains("CustomStatPoints") ? &item_entry.at("CustomStatPoints") : nullptr);
 		}
 		else
 		{

@@ -179,7 +179,8 @@ return true;
 			const int random_base_stat_points = dino.value("RandomBaseStatPoints", 0);
 
 			bool success = ArkShop::GiveDino(player_controller, level, neutered, gender, blueprint, saddleblueprint,
-				preventCryo, stryderhead, stryderchest, resourceoverrides, random_base_stat_points);
+				preventCryo, stryderhead, stryderchest, resourceoverrides, random_base_stat_points,
+				dino.contains("CustomStatPoints") ? &dino.at("CustomStatPoints") : nullptr);
             if (!success) throw std::runtime_error("Kit dino delivery failed");
 		}
 

@@ -19,7 +19,7 @@ namespace ArkShop
 	void ApplyItemStats(TArray<UPrimalItem*> items, int armor, int durability, int damage);
 	FString GetBlueprintShort(UObjectBase* object);
 	FCustomItemData GetDinoCustomItemData(APrimalDinoCharacter* dino, UPrimalItem* saddle, bool Modded);
-	bool GiveDino(AShooterPlayerController* player_controller, int level, bool neutered, std::string gender, std::string blueprint, std::string saddleblueprint, bool PreventCryo, int stryderhead = -1, int stryderchest = -1, nlohmann::json resourceOverrides = "", int random_base_stat_points = 0);
+	bool GiveDino(AShooterPlayerController* player_controller, int level, bool neutered, std::string gender, std::string blueprint, std::string saddleblueprint, bool PreventCryo, int stryderhead = -1, int stryderchest = -1, nlohmann::json resourceOverrides = "", int random_base_stat_points = 0, const nlohmann::json* custom_points = nullptr);
 	bool ShouldPreventStoreUse(AShooterPlayerController* player_controller);
 	FString GetText(const std::string& str);
 	bool IsStoreEnabled(AShooterPlayerController* player_controller);

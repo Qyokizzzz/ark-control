@@ -3,6 +3,7 @@
 #include "Points.h"
 #include "ShopUIBridge.h"
 #include "ShopUIWire.h"
+#include "ShopBridgeMarker.h"
 #include "Store.h"
 
 #include <algorithm>
@@ -555,8 +556,14 @@ void ReloadBridgeConfig() {
 void InitBridge() {
     const auto marker = std::filesystem::path(ArkApi::Tools::GetCurrentDir()) /
         "ArkApi/Plugins/ArkShop/ShopModBridge.enabled";
-    if (!config["General"].value("EnableModShopBridge", false) && !std::filesystem::is_regular_file(marker))
+    if (!BridgeMarkerEnabled(marker)) {
+        Log::GetLog()->info("Shop mod bridge disabled: ShopModBridge.enabled missing or inactive");
         return;
+    }
+    if (!config["General"].value("EnableModShopBridge", true)) {
+        Log::GetLog()->info("Shop mod bridge disabled by General.EnableModShopBridge");
+        return;
+    }
     hookInstalled = ArkApi::GetHooks().SetHook(ActorProcessEvent, &ProcessEvent, &OriginalProcessEvent);
     Log::GetLog()->info("Shop mod bridge hook installed: {}", hookInstalled);
     if (hookInstalled) {

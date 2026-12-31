@@ -1,9 +1,22 @@
 #include "ShopUI.h"
 #include "ShopUIWire.h"
+#include "ShopBridgeMarker.h"
 #include <fstream>
 #include <iostream>
 using namespace ArkShop::ShopUI;
 int main(int argc, char** argv) {
+    const auto marker = std::filesystem::path("ShopUITest-marker.tmp");
+    if (std::filesystem::exists(marker) || BridgeMarkerEnabled(marker)) return 101;
+    for (const auto* value : {"true", "true\r\n", "\xEF\xBB\xBFtrue"}) {
+        std::ofstream(marker) << value;
+        if (!BridgeMarkerEnabled(marker)) return 102;
+    }
+    for (const auto* value : {"false", "0", "7803", "", "unknown", "true false"}) {
+        std::ofstream(marker) << value;
+        if (BridgeMarkerEnabled(marker)) return 103;
+    }
+    std::filesystem::remove(marker);
+    if (BridgeMarkerEnabled(marker)) return 104;
     auto config = Json::parse(R"({
       "General":{"resourceTypes":[{"resourceType":"weapon","description":"武器"}]},
       "ShopItems":{
