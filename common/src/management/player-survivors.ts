@@ -1,4 +1,4 @@
-import type { ManagedPlayer } from '@ark-control/common';
+import type { ManagedPlayer } from '../types';
 
 export function playerSurvivors(player: ManagedPlayer) {
   const roles = Object.values(player.survivors ?? {}).sort(

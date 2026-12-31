@@ -45,7 +45,7 @@ import { allowed, gameTarget, requireGameAccess } from '@/workspaces/access';
 import { workspaceContext } from '@/workspaces/context';
 import { DinoGrantsService, dinoGrantView, materialGrantView } from './dino-grants';
 import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './arkshop-players';
-import { mergePlayerMapProfile, survivorProfiles } from './player-profiles';
+import { mergePlayerMapProfile, onlineMapsByPlayer, survivorProfiles } from './player-profiles';
 import { platformMessage, finishPlatformOrder, type PushBalance } from './platform-shop';
 import { expireShopBan } from './shop-enforcement';
 import { applyChange } from './platform-wallet';
@@ -208,21 +208,10 @@ export class ManagementService {
           allowed('branches.read', gameTarget(instance)) ||
           allowed('branches.retry', gameTarget(instance)),
       );
-    const running = new Map(
-      instances
-        .filter((map) => playerScope(map) === selected && map.status === 'running')
-        .map((map) => [map.id, map]),
+    const online = onlineMapsByPlayer(
+      instances.filter((map) => playerScope(map) === selected),
+      await this.db.list('player-presence'),
     );
-    const presence = (await this.db.list('player-presence'))
-      .filter((sample) => {
-        const map = running.get(sample.instanceId);
-        return (
-          map &&
-          Math.abs(Date.now() - Date.parse(sample.sampledAt)) < 60000 &&
-          (!map.startedAt || map.startedAt <= sample.sampledAt)
-        );
-      })
-      .sort((a, b) => b.sampledAt.localeCompare(a.sampledAt));
     const bans = playerDetails ? await this.db.listBy('player-bans', 'scopeId', selected) : [];
     const needle = query.trim().toLowerCase();
     const [storedPlayers, storedBindings] = await Promise.all([
@@ -284,9 +273,7 @@ export class ManagementService {
               vipUpdatedAt: null,
             }
           : {}),
-        onlineMaps: presence
-          .filter((sample) => sample.players.some((p) => p.steamId === item.steamId))
-          .map((sample) => sample.instanceId),
+        onlineMaps: online.get(item.steamId) ?? [],
       }))
       .filter(
         (item) =>

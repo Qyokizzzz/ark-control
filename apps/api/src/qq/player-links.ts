@@ -14,6 +14,7 @@ import {
   playerKey,
   playerLinkSettingsSchema,
   playerScope,
+  playerSurvivors,
   resolvePlayerCommand,
   steamIdSchema,
 } from '@ark-control/common';
@@ -43,7 +44,11 @@ import { isHelp, playerHelp } from './player-help';
 import { registerBotBusiness } from './businesses';
 import { requireGameAccess } from '@/workspaces/access';
 import { runInWorkspace, workspaceContext } from '../workspaces/context';
-import { mergePlayerMapProfile, survivorProfiles } from '../management/player-profiles';
+import {
+  mergePlayerMapProfile,
+  onlineMapsByPlayer,
+  survivorProfiles,
+} from '../management/player-profiles';
 import { activityReply, parseCoins, QqCoinCommands } from './coin-commands';
 import type { PlayerCommandResponse } from './coin-commands';
 
@@ -546,7 +551,6 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async playerDetails(player: ManagedPlayer, connection: Connection, boundAt?: string) {
-    const now = Date.now();
     const maps = (await this.db.list('instances', connection)).filter(
       (instance) => playerScope(instance) === player.scopeId,
     );
@@ -554,32 +558,21 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
     const samples = await Promise.all(
       running.map((map) => this.db.get('player-presence', map.id, connection)),
     );
-    const online = running
-      .flatMap((map, index) => {
-        const sample = samples[index];
-        if (
-          !sample ||
-          Math.abs(now - Date.parse(sample.sampledAt)) >= 60000 ||
-          (map.startedAt && sample.sampledAt < map.startedAt) ||
-          !sample.players.some((entry) => entry.steamId === player.steamId)
-        )
-          return [];
-        return [{ map, sampledAt: sample.sampledAt }];
-      })
-      .sort((a, b) => b.sampledAt.localeCompare(a.sampledAt))[0]?.map;
-    const last = maps.find((map) => map.id === player.lastMapId);
-    const location = online ?? last;
+    const onlineMaps =
+      onlineMapsByPlayer(running, samples, player.steamId).get(player.steamId) ?? [];
+    const view = playerSurvivors({
+      ...player,
+      survivors: survivorProfiles(player),
+      onlineMaps,
+    });
+    const location = maps.find((map) => map.id === view.currentMapId);
     const steamName = player.steamName;
-    const gameName = player.names.filter((name) => name !== steamName).join('，');
+    const { characterName: gameName, characterId, tribe } = view;
     const { vip, duration, balance } = this.playerEconomy(player);
-    const profile = location ? player.mapProfiles?.[location.id] : undefined;
-    const tribe = profile?.tribe
-      ? profile.tribe.value
-      : location && location.id === player.lastMapId && player.tribeId
-        ? { id: player.tribeId, name: player.tribeName }
-        : undefined;
+    const profile = view.currentMapId ? player.mapProfiles?.[view.currentMapId] : undefined;
     const unknown = tribe === null ? '无部落' : '待采集';
-    const character = profile?.character?.value;
+    const character =
+      profile?.character?.value.id === characterId ? profile?.character?.value : undefined;
     return [
       '【会员等级】 ' + vip,
       '【VIP时长】 ' + duration,
@@ -588,11 +581,11 @@ export class PlayerLinksService implements OnModuleInit, OnModuleDestroy {
       '【角色等级】 ' + (character?.level ?? '待采集'),
       '【部落名称】 ' + (shortName(tribe?.name ?? '') || unknown),
       '【所在地图】 ' +
-        (location ? shortName(location.name) : '待采集') +
+        (location ? shortName(location.name) : view.currentMapId || '待采集') +
         '（' +
-        (online ? '在线' : '离线') +
+        (view.current?.uploaded ? '角色已上传' : onlineMaps.length ? '在线' : '离线') +
         '）',
-      '【角色ID】 ' + (character?.id ?? '待采集'),
+      '【角色ID】 ' + (characterId ?? '待采集'),
       '【部落ID】 ' + (tribe?.id ?? unknown),
       '【SteamID】 ' + player.steamId,
       '【Steam名字】 ' + steamName,

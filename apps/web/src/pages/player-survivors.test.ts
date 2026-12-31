@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
-import { emptyPlayer } from '@ark-control/common';
-import { playerSurvivors } from './player-survivors';
+import { emptyPlayer, playerSurvivors } from '@ark-control/common';
 
 it('prefers the online map, then the last seen survivor when offline', () => {
   const player = emptyPlayer('cluster:a', '76561198000000001');

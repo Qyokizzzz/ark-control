@@ -23,6 +23,7 @@ import {
   getDinoGrantSpecies,
   getMaterialGrantItem,
   playerKey,
+  playerSurvivors,
 } from '@ark-control/common';
 import type {
   ManagedPlayer,
@@ -47,7 +48,6 @@ import type { Field, FormValues } from '@/components';
 import DinoGrantDialog from '@/components/DinoGrantDialog';
 import MaterialGrantDialog from '@/components/MaterialGrantDialog';
 import PlayerSurvivors from './PlayerSurvivors';
-import { playerSurvivors } from './player-survivors';
 
 const taskLabels: Record<string, string> = {
   coins: '调整金币',

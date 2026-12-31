@@ -8,6 +8,7 @@ export * from './game-config/index';
 export * from './cluster-presets/index';
 export * from './connections/index';
 export * from './management/index';
+export * from './management/player-survivors';
 export * from './workspaces/index';
 export * from './server-plugins/index';
 export * from './performance';

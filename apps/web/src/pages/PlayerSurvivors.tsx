@@ -12,9 +12,8 @@ import {
 } from '@mui/material';
 import { CheckCircleIcon, UserListIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
-import type { Instance, ManagedPlayer } from '@ark-control/common';
+import type { Instance, ManagedPlayer, playerSurvivors } from '@ark-control/common';
 import { formatDate } from '@/components';
-import type { playerSurvivors } from './player-survivors';
 
 export default function PlayerSurvivors({
   player,

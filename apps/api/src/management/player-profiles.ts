@@ -1,4 +1,42 @@
-import type { ManagedPlayer, PlayerMapProfile, SurvivorProfile } from '@ark-control/common';
+import type {
+  Instance,
+  ManagedPlayer,
+  PlayerMapProfile,
+  PlayerPresence,
+  SurvivorProfile,
+} from '@ark-control/common';
+
+export function onlineMapsByPlayer(
+  maps: Instance[],
+  samples: (PlayerPresence | null | undefined)[],
+  onlySteamId?: string,
+) {
+  const running = new Map(
+    maps.filter((map) => map.status === 'running').map((map) => [map.id, map]),
+  );
+  const now = Date.now();
+  const fresh = samples
+    .filter((sample): sample is PlayerPresence => {
+      if (!sample) return false;
+      const map = running.get(sample.instanceId);
+      return (
+        !!map &&
+        Math.abs(now - Date.parse(sample.sampledAt)) < 60000 &&
+        (!map.startedAt || map.startedAt <= sample.sampledAt)
+      );
+    })
+    .sort((a, b) => b.sampledAt.localeCompare(a.sampledAt));
+  const result = new Map<string, string[]>();
+  for (const sample of fresh) {
+    for (const { steamId } of sample.players) {
+      if (onlySteamId && onlySteamId !== steamId) continue;
+      const ids = result.get(steamId) ?? [];
+      if (!ids.includes(sample.instanceId)) ids.push(sample.instanceId);
+      result.set(steamId, ids);
+    }
+  }
+  return result;
+}
 
 type Observation = {
   id: string;

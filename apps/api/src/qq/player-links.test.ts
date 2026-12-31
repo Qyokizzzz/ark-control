@@ -334,6 +334,7 @@ describe('QQ player link and economy', () => {
         '【角色ID】 437366667',
         '【部落ID】 1836534521',
         '【SteamID】 ' + steamId,
+        '【Steam名字】 a',
         '【累计在线】 暂无记录（上线后开始记录）',
         '【绑定时间】 2026-12-11 20:04:02',
       ].join('\n'),
@@ -347,8 +348,22 @@ describe('QQ player link and economy', () => {
       balanceUpdatedAt: at,
     });
     await env.message('我的信息');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[VIP时长] 59分钟');
-    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('[累计在线] 1小时1分钟1秒');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【VIP时长】 59分钟');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【累计在线】 1小时1分钟1秒');
+    await env.service.recordPresence(instance, [
+      {
+        stream: 'presence',
+        id: randomUUID(),
+        at: new Date(Date.parse(at) + 1000).toISOString(),
+        player: { steamId, steamName: 'a', gameName: '小小' },
+        uploadedCharacterId: '437366667',
+      },
+    ]);
+    await env.message('资料 ' + steamId, 'ADMIN', 'admin');
+    const uploaded = env.reply.mock.calls.at(-1)?.[3];
+    expect(uploaded).toContain('【所在地图】 孤岛（角色已上传）');
+    expect(uploaded).toContain('【角色ID】 437366667');
+    expect(uploaded).toContain('【部落ID】 1836534521');
   });
   it('returns public running map addresses in map management order without a Steam binding', async () => {
     await env.db.put('hosts', { id: instance.hostId, address: '103.45.134.51:7777' });
@@ -484,11 +499,14 @@ describe('QQ player link and economy', () => {
     await env.message('查询资料 <@MEMBER-1>', 'ADMIN', 'admin');
     expect(env.reply.mock.calls.at(-1)?.slice(3)).toEqual([own, 'ADMIN']);
     expect(own).toContain('【部落名称】 云边');
+    expect(own).toContain('【角色名字】 孤岛角色\n');
+    expect(own).toContain('【部落ID】 1\n');
     expect(own).not.toContain('【部落名称】 沙海');
     await env.db.remove('player-presence', instance.id);
     await env.observe(second, '焦土角色', null, new Date(now + 1000).toISOString());
     await env.message('/查询资料 ' + steamId, 'OWNER', 'owner');
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【所在地图】 焦土（离线）');
+    expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【角色名字】 焦土角色\n');
     expect(env.reply.mock.calls.at(-1)?.[3]).toContain('【部落名称】 无部落');
     await env.db.remove('player-links', key);
     await env.message('资料 ' + steamId, 'ADMIN', 'admin');
