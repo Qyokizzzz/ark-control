@@ -61,12 +61,12 @@ export default function PlayerSurvivors({
             characterName || unknown,
             t('角色 ID') + ' · ' + (characterId || '—'),
           ],
+          [t('部落名'), tribeName(tribe), t('部落 ID') + ' · ' + (tribe?.id || '—')],
           [
             online ? t('所在地图') : t('最后离线地图'),
             current?.uploaded ? t('角色已上传') : mapName(currentMapId),
             current?.uploaded ? mapName(currentMapId) : '',
           ],
-          [t('部落名'), tribeName(tribe), t('部落 ID') + ' · ' + (tribe?.id || '—')],
         ].map(([label, value, extra], i) => (
           <Box
             key={label}
