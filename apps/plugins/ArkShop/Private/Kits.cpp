@@ -215,11 +215,11 @@ return true;
 	/**
 	 * \brief Redeem the kit for the specific player
 	 */
-	void RedeemKit(AShooterPlayerController* player_controller, const FString& kit_name, bool should_log, bool from_spawn)
+	bool SubmitKit(AShooterPlayerController* player_controller, const FString& kit_name, bool from_spawn, Platform::PurchaseCompletion completion)
 	{
 		if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
 		{
-			return;
+			return false;
 		}
 
 		const uint64 steam_id = ArkApi::IApiUtils::GetSteamIdFromController(player_controller);
@@ -230,7 +230,7 @@ return true;
 			{
 				ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
 					*GetText("NoPermissionsKit"));
-				return;
+				return false;
 			}
 
 			std::string kit_name_str = kit_name.ToString();
@@ -242,7 +242,7 @@ return true;
 			{
 				ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
 					*GetText("WrongId"));
-				return;
+				return false;
 			}
 
 			const auto kit_entry = kit_entry_iter.value();
@@ -251,32 +251,36 @@ return true;
 			{
 				ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
 					*GetText("OnlyOnSpawnKit"));
-				return;
+				return false;
 			}
 
             // Pure points kits are settled by the wallet. No local delivery or second order.
             if (kit_entry.contains("Points")) {
-                Platform::Submit(steam_id, "kit", kit_name_str, 1, 0);
-                return;
+                return Platform::Submit(steam_id, "kit", kit_name_str, 1, 0, {}, 0, std::move(completion));
             }
 
 			if (player_controller->GetPlayerInventoryComponent() && player_controller->GetPlayerInventoryComponent()->IsAtMaxInventoryItems())
 			{
 				ArkApi::GetApiUtils().SendChatMessage(player_controller, GetText("Sender"),
 					*GetText("InventoryIsFull"));
-				return;
+				return false;
 			}
 
-            Platform::Submit(steam_id,"kit",kit_name_str,1,0,[steam_id,kit_name,kit_entry](auto* pc){
+            return Platform::Submit(steam_id,"kit",kit_name_str,1,0,[steam_id,kit_name,kit_entry](auto* pc){
                 if (!CanUseKit(pc,steam_id,kit_name) || !pc->GetPlayerInventoryComponent() ||
                     pc->GetPlayerInventoryComponent()->IsAtMaxInventoryItems()) return false;
                 GiveKitFromJson(pc,kit_entry);
                 return true;
-            });
-		}
-	}
+            }, 0, std::move(completion));
+        }
+        return false;
+    }
 
-	/**
+    void RedeemKit(AShooterPlayerController* player, const FString& name, bool, bool from_spawn) {
+        SubmitKit(player, name, from_spawn, {});
+    }
+
+    /**
 	 * \brief Lists all available kits using notification
 	 */
 	void ListKits(AShooterPlayerController* player_controller)

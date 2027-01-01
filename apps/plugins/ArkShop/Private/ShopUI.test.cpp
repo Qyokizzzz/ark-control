@@ -52,6 +52,41 @@ int main(int argc, char** argv) {
        snapshot["products"][1]["productPrice"]!=6 || snapshot.contains("page")) return 8;
     snapshot["products"][0]["productName"] = "name|with%\r\n~separator";
     const auto chunks = CatalogChunks(snapshot);
+    auto tabs = snapshot;
+    auto services = Json::parse(R"({"Kits":{"daily":{"DefaultAmount":1},"spawn":{"OnlyFromSpawn":true}},"SellItems":{"ore":{"Type":"item","Amount":10,"Price":25}}})");
+    services["General"] = Json::parse(R"({"StackKits":true,"Permissions":{"vip1":{},"vip2":{}}})");
+    services["Kits"]["daily"]["Permissions"]="vip1";
+    AppendTabs(tabs, services, {"vip2"});
+    if (!tabs["products"][25]["canBuy"].get<bool>() ||
+        ArkShop::Catalog::ServiceAllowed(services["General"],services["Kits"]["daily"],{"Default"},true) ||
+        ArkShop::Catalog::ServiceAllowed(services["General"],services["Kits"]["daily"],{"vip2"},false)) return 113;
+    if (tabs["total"] != 27 || tabs["products"][25]["productKey"] != "@tab:kit:daily" ||
+        tabs["products"][26]["productKey"] != "@tab:sell:ore" ||
+        tabs["products"][26]["productPrice"] != 25 ||
+        tabs["categories"][0]["description"] != "金币商城" ||
+        tabs["categories"][1]["resourceType"] != "@tab:kit" ||
+        tabs["categories"][2]["resourceType"] != "@tab:sell") return 111;
+    if (CatalogChunks(tabs).front().find("C|@tab:gold|金币商城~C|@tab:kit|礼包~C|@tab:sell|回收~") == std::string::npos) return 112;
+    auto unlock = snapshot;
+    auto& entry = unlock["products"][0];
+    entry["resourceType"] = "unlock";
+    entry["blueprint"] = "";
+    entry["productIcon"] = "custom";
+    if (CatalogChunks(unlock).front().find("|unlock|@/Game/PrimalEarth/UI/Textures/IconUnlocked.IconUnlocked|custom~") == std::string::npos) return 110;
+    auto decorated = config;
+    auto& gun = decorated["ShopItems"]["gun"];
+    gun["Blueprint"] = "parent";
+    gun["Items"] = Json::parse(R"([{"Blueprint":"first"},{"Blueprint":"second"}])");
+    gun["ProductIcon"] = " None ";
+    gun["Icon"] = " custom|icon ";
+    if (CatalogChunks(Snapshot(decorated,{"god"},34)).front().find("|first|custom%7Cicon~") == std::string::npos) return 105;
+    gun["Icon"] = std::string(900, '%');
+    if (CatalogChunks(Snapshot(decorated,{"god"},34)).front().find("|first~") == std::string::npos) return 106;
+    if (ProductBlueprint(Json{{"Type","dino"},{"Blueprint","Rex"}}) != "Rex") return 107;
+    if (DinoPortrait("Blueprint'/Game/PrimalEarth/Dinos/Dodo/Dodo_Character_BP.Dodo_Character_BP'") !=
+        "@/Game/PrimalEarth/UI/Empty_DodoHead_Icon.Empty_DodoHead_Icon") return 108;
+    if (DinoPortrait("BionicRex_Character_BP_C") != DinoPortrait("Rex_Character_BP") ||
+        !DinoPortrait("PrimalItemResource_Metal").empty()) return 109;
     if (chunks.front().find("H|34|GOD|25~") != 0 ||
         chunks.front().find("name%7Cwith%25  %7Eseparator") == std::string::npos) return 9;
     std::size_t records = 0;
@@ -64,6 +99,7 @@ int main(int argc, char** argv) {
         std::ifstream(argv[1]) >> config;
         const std::vector<std::string> groups{"Default","vip2","vip3","vip4","vip5","svip"};
         auto all=Snapshot(config,groups,128600);
+        AppendTabs(all, config, groups);
         std::cout<<all["products"].size()<<" products, "<<all.dump().size()<<" bytes"<<std::endl;
         const auto packets = CatalogChunks(all);
         std::cout << packets.size() << " catalog chunks" << std::endl;

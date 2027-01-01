@@ -119,7 +119,7 @@ namespace ArkShop::StoreSell
 		return success;
 	}
 
-	bool Sell(AShooterPlayerController* player_controller, const FString& item_id, int amount)
+	bool SubmitSell(AShooterPlayerController* player_controller, const FString& item_id, int amount, Platform::PurchaseCompletion completion)
 	{
 		if (ArkApi::IApiUtils::IsPlayerDead(player_controller))
 		{
@@ -156,7 +156,7 @@ namespace ArkShop::StoreSell
 				const auto total = item_entry.value("Price",0LL) * amount;
 				if (amount < 1 || amount > 10000 || total <= 0 || total > 100000000 || item_entry.value("Amount",1LL)*amount > INT_MAX) return false;
 				return Platform::Submit(steam_id,"sell",item_id.ToString(),amount,static_cast<int>(total),
-					[item_entry,steam_id,amount](auto* pc){return SellItem(pc,item_entry,steam_id,amount);});
+					[item_entry,steam_id,amount](auto* pc){return SellItem(pc,item_entry,steam_id,amount);}, 0, std::move(completion));
 			}
 		}
 
@@ -187,7 +187,7 @@ namespace ArkShop::StoreSell
 				}
 			}
 
-			Sell(player_controller, parsed[1], amount);
+			SubmitSell(player_controller, parsed[1], amount, {});
 		}
 		else
 		{

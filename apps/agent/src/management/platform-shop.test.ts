@@ -47,6 +47,18 @@ it('retries a delivered sale with the same ID after expiry and accepts a zero ba
     expect(
       JSON.parse(await readFile(join(directory, sale.id + '.settled.json'), 'utf8')),
     ).toMatchObject({ balance: 0 });
+    for (const extra of [
+      { kind: 'delivered-sell', after: 400 },
+      { kind: 'delivered-kit', amount: 0, quantity: 1, kitRemaining: 1, kitPoints: 50, after: 250 },
+    ]) {
+      const next = { ...sale, ...extra, id: randomUUID() };
+      await writeFile(
+        join(directory, next.occurredAt + '.' + next.id + '.sale.json'),
+        JSON.stringify(next),
+      );
+      await bridge.cycle([map]);
+      expect(request.mock.calls.at(-1)?.[1]).toMatchObject(next);
+    }
     const buy = { ...sale, id: randomUUID(), kind: 'buy', expiresAt: Date.now() + 25000 };
     await writeFile(join(directory, buy.id + '.request.json'), JSON.stringify(buy));
     request.mockResolvedValueOnce({ ok: true, balance: 0, localSales: true, groups: ['VIP'] });

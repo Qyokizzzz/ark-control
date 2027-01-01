@@ -18,6 +18,12 @@
 #include <optional>
 #include <unordered_map>
 
+namespace ArkShop::Kits {
+bool SubmitKit(AShooterPlayerController*, const FString&, bool, Platform::PurchaseCompletion);
+}
+namespace ArkShop::StoreSell {
+bool SubmitSell(AShooterPlayerController*, const FString&, int, Platform::PurchaseCompletion);
+}
 namespace ArkShop::ShopUI {
 namespace {
 constexpr auto ActorProcessEvent = "AActor.ProcessEvent";
@@ -66,7 +72,10 @@ std::deque<CatalogDelivery> catalogDeliveries;
 
 void PrepareCatalog(uint64 steam, RequestHistory& request, Clock::time_point now) {
     request.snapshotBalance = Points::GetPoints(steam);
-    auto chunks = CatalogChunks(Snapshot(config, Platform::Groups(steam), request.snapshotBalance));
+    const auto groups = Platform::Groups(steam);
+    auto snapshot = Snapshot(config, groups, request.snapshotBalance);
+    AppendTabs(snapshot, config, groups);
+    auto chunks = CatalogChunks(snapshot);
     if (chunks.size() > MaxChunks)
         throw std::length_error("ArkShop catalog exceeds the maximum chunk count");
     request.catalog = now;
@@ -353,6 +362,17 @@ bool Handle(AActor* actor, UFunction* fn, std::byte* args) {
         };
         const bool valid = product.Len() > 0 && product.Len() <= 128 && quantity > 0 && quantity <= 10000;
         if (!valid) Platform::ReportInvalidBuy(steam, product, quantity);
+        if (valid && product.ToString().starts_with("@tab:")) {
+            const auto key = product.ToString();
+            bool submitted = false;
+            if (key.starts_with("@tab:kit:") && quantity == 1 && key.size()>9)
+                submitted = Kits::SubmitKit(player, FString(ArkApi::Tools::Utf8Decode(key.substr(9)).c_str()), false, complete);
+            else if (key.starts_with("@tab:sell:") && key.size()>10)
+                submitted = StoreSell::SubmitSell(player, FString(ArkApi::Tools::Utf8Decode(key.substr(10)).c_str()), quantity, complete);
+            else Platform::ReportInvalidBuy(steam, product, quantity);
+            if (!submitted) complete(false, Points::GetPoints(steam));
+            return true;
+        }
         if (!valid || !Store::BuyWithCompletion(player, product, quantity, complete))
             complete(false, Points::GetPoints(steam));
     }

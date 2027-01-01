@@ -19,6 +19,81 @@ import { courierPrice, newCode } from './courier';
 import { applyChange } from './platform-wallet';
 import { expireShopBan } from './shop-enforcement';
 
+it('settles offline kits and recycling once, rejects fabricated credits and corrects stale counts', async () => {
+  const hostId = randomUUID(),
+    map = randomUUID(),
+    publicationId = randomUUID(),
+    steamId = '76561198000000001';
+  const records = new Map<string, unknown>([
+    ['instances', { id: map, hostId, clusterId: 'demo', status: 'stopped' }],
+    ['managed-players', { vip: [] }],
+    [
+      'shop-history',
+      {
+        scopeId: 'cluster:demo',
+        config: {
+          Kits: { daily: { DefaultAmount: 1, Points: 50 }, box: { DefaultAmount: 2 } },
+          SellItems: { ore: { Type: 'item', Price: 20 } },
+        },
+      },
+    ],
+  ]);
+  const wallet = { Points: 0, Reserved: 0, Kits: '{}', version: 0 };
+  const connection = {
+    execute: async (sql: string, args: unknown[]) => {
+      if (sql.startsWith('SELECT')) return [[wallet]];
+      wallet.Points = Number(args[0]);
+      wallet.Kits = String(args[3]);
+      wallet.version++;
+      return [];
+    },
+  };
+  const db = {
+    transaction: (run: (c: unknown) => unknown) => run(connection),
+    get: (table: string, id: string) => records.get(table + id) ?? records.get(table),
+    put: (table: string, row: { id: string }) => records.set(table + row.id, row),
+  } as unknown as Database;
+  const base = { steamId, publicationId, occurredAt: 1, expiresAt: 2, quantity: 1, amount: 0 };
+  async function send(data: object) {
+    const order = platformRequestSchema.parse({ ...base, id: randomUUID(), ...data });
+    const result = await platformMessage(db, hostId, map, order, vi.fn());
+    expect(await platformMessage(db, hostId, map, order, vi.fn())).toEqual(result);
+    return result;
+  }
+  const daily = {
+    kind: 'delivered-kit',
+    product: 'daily',
+    kitRemaining: 1,
+    kitPoints: 50,
+    before: 0,
+    after: 50,
+  };
+  expect(await send(daily)).toMatchObject({ balance: 50, restricted: false });
+  expect(
+    await send({ ...daily, product: 'box', kitRemaining: 2, kitPoints: 0, before: 50 }),
+  ).toMatchObject({ balance: 50, restricted: false });
+  const sale = {
+    kind: 'delivered-sell',
+    product: 'ore',
+    quantity: 2,
+    amount: 40,
+    before: 50,
+    after: 90,
+  };
+  expect(await send(sale)).toMatchObject({ balance: 90, restricted: false });
+  expect(await send({ ...daily, before: 90, after: 140 })).toMatchObject({
+    balance: 90,
+    restricted: true,
+    kits: { daily: { Amount: 0 } },
+  });
+  expect(await send({ ...sale, before: 90, amount: 100, after: 190 })).toMatchObject({
+    balance: 90,
+    restricted: true,
+  });
+  expect(JSON.parse(wallet.Kits)).toEqual({ daily: { Amount: 0 }, box: { Amount: 1 } });
+  expect(wallet.version).toBe(5);
+});
+
 it('settles a delivered VIP purchase once, even after expiry, and records a shortfall', async () => {
   const hostId = randomUUID(),
     map = randomUUID(),

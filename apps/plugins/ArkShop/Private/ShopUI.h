@@ -18,6 +18,33 @@ inline std::string Fold(std::string value) {
     return value;
 }
 
+inline std::string IconField(const Json& source, const char* key) {
+    const auto field = source.find(key);
+    if (field == source.end() || !field->is_string()) return {};
+    const auto& value = field->get_ref<const std::string&>();
+    const auto begin = value.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) return {};
+    auto path = value.substr(begin, value.find_last_not_of(" \t\r\n") - begin + 1);
+    return Fold(path) == "none" ? std::string{} : path;
+}
+
+inline std::string ProductBlueprint(const Json& product) {
+    const auto items = product.find("Items");
+    if (items != product.end() && items->is_array() && !items->empty()) {
+        auto first = IconField(items->front(), "Blueprint");
+        if (!first.empty()) return first;
+    }
+    return IconField(product, "Blueprint");
+}
+
+inline std::string CustomIcon(const Json& product) {
+    for (const auto key : {"ProductIcon", "Icon", "Image"}) {
+        auto path = IconField(product, key);
+        if (!path.empty()) return path;
+    }
+    return {};
+}
+
 inline std::string VipLabel(const std::vector<std::string>& groups) {
     int highest = 0;
     for (const auto& group : groups) {
@@ -67,13 +94,10 @@ inline Json BuildListings(const Json& config, const Query& q, const std::vector<
         const auto suffix = Fold(name).rfind(" · ");
         if (discount && suffix != std::string::npos && name.ends_with("%折扣"))
             name.resize(suffix);
-        auto blueprint = it->value("Blueprint","");
-        if (blueprint.empty() && it->contains("Items") && it->at("Items").is_array() && !it->at("Items").empty())
-            blueprint = it->at("Items").at(0).value("Blueprint","");
         products.push_back({{"productKey",it.key()},{"productId",id},{"productName",name},
             {"canBuy",Catalog::Allowed(*it, groups, tier)},
             {"productPrice",price},{"productDiscount",discount},{"resourceType",it->value("ResourceType",it->value("resourceType",""))},
-            {"blueprint",blueprint}});
+            {"blueprint",ProductBlueprint(*it)},{"productIcon",CustomIcon(*it)}});
     }
     return {{"requestId",q.requestId},{"page",page},{"pageSize",size},{"total",total},{"totalPages",pages},
             {"vipLevel",tier.name=="Default" ? VipLabel(groups) : tier.Label()},{"coins",coins},{"products",std::move(products)}};
@@ -90,6 +114,32 @@ inline Json Categories(const Json& config) {
         if (!type.empty()) result.push_back({{"resourceType",type},{"description",row.value("Description",row.value("description",type))}});
     }
     return result;
+}
+
+inline void AppendTabs(Json& snapshot, const Json& config, const std::vector<std::string>& groups) {
+    Json categories = Json::array();
+    for (const auto& [id,label] : {std::pair{"@tab:gold","金币商城"}, {"@tab:kit","礼包"}, {"@tab:sell","回收"}})
+        categories.push_back({{"resourceType",id},{"description",label}});
+    for (const auto& category : snapshot.at("categories")) categories.push_back(category);
+    snapshot["categories"] = std::move(categories);
+    for (bool kit : {true,false}) {
+        const auto section = config.find(kit ? "Kits" : "SellItems");
+        if (section == config.end() || !section->is_object()) continue;
+        const std::string tab = kit ? "@tab:kit" : "@tab:sell";
+        for (auto it = section->begin(); it != section->end(); ++it) {
+            if (!it->is_object() || it.key().empty() || it.key().size()>118) continue;
+            if (kit ? it->value("OnlyFromSpawn",false) : it->value("Type","")!="item") continue;
+            const int price = kit ? 1 : it->value("Price",0);
+            if (price<=0) continue;
+            snapshot["products"].push_back({
+                {"productKey",tab+":"+it.key()}, {"productId",0},
+                {"productName",it->value("Description",it.key())}, {"resourceType",tab},
+                {"productPrice",price},{"productDiscount",0},
+                {"canBuy",Catalog::ServiceAllowed(config.at("General"),*it,groups,kit)},
+                {"blueprint",ProductBlueprint(*it)},{"productIcon",CustomIcon(*it)}});
+        }
+    }
+    snapshot["total"] = snapshot.at("products").size();
 }
 
 inline Json Snapshot(const Json& config, const std::vector<std::string>& groups, int coins) {

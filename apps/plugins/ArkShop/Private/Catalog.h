@@ -73,6 +73,29 @@ inline bool Allowed(const Json& item, const std::vector<std::string>& groups, co
     return false;
 }
 
+inline bool ServiceAllowed(const Json& general, const Json& item,
+                           const std::vector<std::string>& groups, bool kit) {
+    if (item.contains("Permissions") && !item.at("Permissions").is_string()) return false;
+    if (Allowed(item, groups)) return true;
+    if (!kit || !general.value("StackKits", false) || !general.contains("Permissions")) return false;
+    const auto& tiers = general.at("Permissions");
+    const std::vector<std::string> ranks{"vip1","vip2","vip3","vip4","vip5","svip","ssvip","sssvip","god"};
+    auto rank = [&](std::string key) {
+        for (auto& c : key) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
+        return std::find(ranks.begin(), ranks.end(), key);
+    };
+    std::istringstream input(item.value("Permissions",""));
+    std::string key;
+    while (std::getline(input,key,',')) {
+        key.erase(0,key.find_first_not_of(" \t\r\n"));
+        key.erase(key.find_last_not_of(" \t\r\n")+1);
+        if (!tiers.contains(key)) continue;
+        for (const auto& group : groups)
+            if (tiers.contains(group) && rank(group)!=ranks.end() && rank(group)>rank(key)) return true;
+    }
+    return false;
+}
+
 inline std::string Group(Json::const_iterator it) {
     return it->value("GroupId", it.key());
 }

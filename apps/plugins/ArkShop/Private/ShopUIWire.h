@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ShopUI.h"
+#include "ShopDinoIcons.h"
 #include <stdexcept>
 #include <string_view>
 
@@ -55,8 +56,21 @@ inline std::vector<std::string> CatalogChunks(const Json& snapshot) {
         // Only positive prices can be sold. Reserve -1 for locked cards in the existing wire format.
         AppendCatalogField(record, product.at("canBuy").get<bool>() ? product.at("productPrice").dump() : "-1");
         AppendCatalogField(record, product.at("productDiscount").dump());
-        AppendCatalogField(record, product.at("resourceType").get_ref<const std::string&>());
-        AppendCatalogField(record, product.at("blueprint").get_ref<const std::string&>());
+        const auto& category = product.at("resourceType").get_ref<const std::string&>();
+        AppendCatalogField(record, category);
+        const auto& blueprint = product.at("blueprint").get_ref<const std::string&>();
+        const auto portrait = DinoPortrait(blueprint);
+        if (blueprint.empty() && Fold(category) == "unlock")
+            AppendCatalogField(record, "@/Game/PrimalEarth/UI/Textures/IconUnlocked.IconUnlocked");
+        else
+            AppendCatalogField(record, portrait.empty() ? blueprint : portrait);
+        // Preserve the original blueprint column. Optional artwork must never break the catalog.
+        const auto icon = product.value("productIcon", "");
+        if (!icon.empty() && icon.size() < CatalogChunkBytes) {
+            const auto original = record.size();
+            AppendCatalogField(record, icon);
+            if (record.size() + 1 > CatalogChunkBytes) record.resize(original);
+        }
         append(record);
     }
     return chunks;

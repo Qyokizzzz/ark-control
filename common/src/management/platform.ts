@@ -34,6 +34,8 @@ export const platformRequestSchema = base
       'login',
       'buy',
       'delivered-buy',
+      'delivered-kit',
+      'delivered-sell',
       'restricted-attempt',
       'sell',
       'kit',
@@ -48,6 +50,9 @@ export const platformRequestSchema = base
     ]),
     publicationId: z.uuid().optional(),
     supportsLocalSales: z.boolean().optional(),
+    supportsLocalServices: z.boolean().optional(),
+    kitRemaining: z.number().int().positive().max(2147483647).optional(),
+    kitPoints: z.number().int().min(0).max(maxCoinChange).optional(),
     restrictionId: z.uuid().optional(),
     accountVersion: z.number().int().nonnegative().optional(),
     rejectedInput: z
@@ -75,6 +80,24 @@ export const platformRequestSchema = base
     expiresAt: z.number().int().positive(),
   })
   .refine((req) => req.kind === 'courier-send' || req.quantity <= 10000)
+  .refine((req) => {
+    if (req.kind !== 'delivered-kit' && req.kind !== 'delivered-sell') return true;
+    if (
+      !req.publicationId ||
+      !req.product ||
+      !req.occurredAt ||
+      req.before === undefined ||
+      req.before < 0
+    )
+      return false;
+    return req.kind === 'delivered-sell'
+      ? req.amount > 0 && req.after === req.before + req.amount
+      : req.quantity === 1 &&
+          req.amount === 0 &&
+          !!req.kitRemaining &&
+          req.kitPoints !== undefined &&
+          req.after === req.before + req.kitPoints;
+  })
   .refine(
     (req) => req.kind !== 'restricted-attempt' || Boolean(req.rejectedInput && req.occurredAt),
   )

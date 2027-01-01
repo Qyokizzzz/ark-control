@@ -140,7 +140,8 @@ export async function platformMessage(
         ? saved.reply
         : { ok: false, message: '该订单已经处理。' };
     }
-    const delivered = req.kind === 'delivered-buy';
+    const delivered =
+      req.kind === 'delivered-buy' || req.kind === 'delivered-kit' || req.kind === 'delivered-sell';
     if (
       !delivered &&
       req.kind !== 'restricted-attempt' &&
@@ -167,6 +168,7 @@ export async function platformMessage(
         restricted: Boolean(restriction),
         ...(restriction ? { restrictionId: restriction.orderId } : {}),
         localSales: !restriction && row.points >= 0 && req.supportsLocalSales === true,
+        localServices: req.supportsLocalServices === true,
         version: row.version,
         kits: row.kits,
         groups: activeVipGroups(player ?? { vip: [] }),
@@ -303,34 +305,66 @@ export async function platformMessage(
       return reply;
     }
     if (delivered) {
+      const operation =
+        req.kind === 'delivered-kit' ? 'kit' : req.kind === 'delivered-sell' ? 'sell' : 'buy';
       const owner = await account(...key);
       const restriction = await db.get('shop-restrictions', pid, c);
       const history = await db.get('shop-history', req.publicationId!, c);
       let valid = history?.scopeId === scope;
+      let credit = 0;
+      let kit: ReturnType<typeof quote>['kit'];
+      let remainingMismatch = false;
       if (valid) {
         try {
-          quote(history!.config, { ...req, kind: 'buy' }, groups);
+          const price = quote(history!.config, { ...req, kind: operation }, groups);
+          if (operation === 'kit' && price.kit) {
+            const remaining = owner.kits[price.kit.id]?.Amount ?? price.kit.initial;
+            remainingMismatch = remaining !== req.kitRemaining;
+            if (
+              remaining < 1 ||
+              price.points !== req.kitPoints ||
+              object(object(history!.config.Kits)[price.kit.id]).OnlyFromSpawn === true
+            )
+              valid = false;
+            else {
+              kit = price.kit;
+              credit = price.points;
+            }
+          } else if (operation === 'sell') credit = price.total;
         } catch (error) {
           if (!(error instanceof BusinessError)) throw error;
           valid = false;
         }
       }
       const before = owner.points;
-      const restricted = Boolean(restriction) || !valid || before !== req.before;
-      const result = await applyChange(...key, null, {
-        deliveredDebit: req.amount,
-        spent: req.amount,
-      });
+      if (credit && before + credit + owner.reserved > 2147483647) {
+        valid = false;
+        credit = 0;
+        kit = undefined;
+      }
+      const restricted =
+        Boolean(restriction) || !valid || before !== req.before || remainingMismatch;
+      const result =
+        operation === 'buy'
+          ? await applyChange(...key, null, {
+              deliveredDebit: req.amount,
+              spent: req.amount,
+            })
+          : await applyChange(...key, credit ? { kind: 'adjust', amount: credit } : null, { kit });
       const balance = result.balance;
       if (restricted) {
         await recordAnomaly(
-          !valid ? 'catalog' : before !== req.before ? 'balance' : 'late-delivery',
+          !valid || remainingMismatch
+            ? 'catalog'
+            : before !== req.before
+              ? 'balance'
+              : 'late-delivery',
           balance,
           false,
           owner.version,
-          valid &&
+          (valid || operation !== 'buy') &&
             !restriction &&
-            before !== req.before &&
+            (before !== req.before || remainingMismatch || !valid) &&
             (await db.get('shop-publications', scope, c))?.publicationId === req.publicationId,
         );
       }
@@ -339,6 +373,7 @@ export async function platformMessage(
         balance,
         version: result.version,
         restricted,
+        ...(operation === 'kit' && restricted ? { kits: result.kits } : {}),
         ...(restricted ? { restrictionId: restriction?.orderId ?? id } : {}),
       };
       await db.put(
@@ -348,11 +383,11 @@ export async function platformMessage(
           scopeId: scope,
           instanceId: mapId,
           steamId,
-          kind: 'platform-buy',
+          kind: 'platform-' + operation,
           operationId: id,
           source: 'game',
           createdAt: at,
-          status: 'succeeded',
+          status: !valid && operation !== 'buy' ? 'failed' : 'succeeded',
           detail: {
             before,
             balance,
@@ -381,7 +416,7 @@ export async function platformMessage(
           reply,
           fingerprint,
           status: 'completed',
-          debit: req.amount,
+          debit: operation === 'buy' ? req.amount : -credit,
           createdAt: at,
           player: req.player,
           occurredAt: req.occurredAt,
@@ -405,7 +440,7 @@ export async function platformMessage(
     // Restricted orders use the reservation and delivery receipt workflow below.
     // Persist a rejection in this transaction so retries return the original decision.
     let verifyingRestricted = false;
-    if (req.kind === 'buy') {
+    if (req.kind === 'buy' || req.kind === 'sell' || req.kind === 'kit') {
       const owner = await account(...key);
       const restriction = await db.get('shop-restrictions', pid, c);
       if (restriction) {
@@ -422,11 +457,18 @@ export async function platformMessage(
           if (!(error instanceof BusinessError)) throw error;
           reason = 'catalog';
         }
-        if (!reason && balance < req.amount) reason = 'insufficient';
+        if (!reason && req.kind === 'buy' && balance < req.amount) reason = 'insufficient';
         if (
           !reason &&
           req.before !== undefined &&
-          (req.before !== balance || req.after !== balance - req.amount)
+          (req.before !== balance ||
+            req.after !==
+              balance +
+                (req.kind === 'buy'
+                  ? -req.amount
+                  : req.kind === 'sell'
+                    ? req.amount
+                    : (req.kitPoints ?? 0)))
         )
           reason = 'balance';
         if (reason) {
@@ -436,7 +478,14 @@ export async function platformMessage(
             true,
             owner.version,
             reason !== 'catalog' ||
-              Object.hasOwn(object(link!.config.ShopItems), req.product ?? ''),
+              Object.hasOwn(
+                object(
+                  link!.config[
+                    req.kind === 'buy' ? 'ShopItems' : req.kind === 'kit' ? 'Kits' : 'SellItems'
+                  ],
+                ),
+                req.product ?? '',
+              ),
           );
           const message =
             action === 'logout'

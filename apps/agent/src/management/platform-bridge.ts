@@ -120,7 +120,7 @@ export class PlatformBridge {
       const result = platformRequestSchema.safeParse(await readRecord(path, info.size));
       if (
         !result.success ||
-        result.data.kind !== 'delivered-buy' ||
+        !['delivered-buy', 'delivered-sell', 'delivered-kit'].includes(result.data.kind) ||
         result.data.id !== localSale.exec(name)?.[1]
       )
         throw new Error('无效的已发货订单');
@@ -157,8 +157,13 @@ export class PlatformBridge {
           await remove(path);
           continue;
         }
-        if (folder === 'ArkShopPlatform' && ['login', 'buy'].includes(request.data.kind))
+        if (
+          folder === 'ArkShopPlatform' &&
+          ['login', 'buy', 'kit', 'sell'].includes(request.data.kind)
+        ) {
           request.data.supportsLocalSales = true;
+          request.data.supportsLocalServices = true;
+        }
         const reply = await this.client
           .request<unknown>(endpoint + '/request', request.data)
           .catch((error: unknown) => {

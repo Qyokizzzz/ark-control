@@ -5,6 +5,7 @@
 #include <ArkShopUIHelper.h>
 #include <Kits.h>
 #include <Orders.h>
+#include "Catalog.h"
 #include <objbase.h>
 #include <sstream>
 #include <fstream>
@@ -26,6 +27,7 @@ constexpr auto balanceCommand="ArkShop.PlatformBalance";
 constexpr auto timer="ArkShop.Platform";
 struct Player {
   bool localSales{};
+  bool localServices{};
   bool restricted{};
   std::string restrictionId;
   bool ready{};
@@ -42,7 +44,15 @@ struct LocalSale {
   std::string id;
   uint64 steam;
   int amount;
+  std::string kit;
 };
+// Positive values debit the cache. Recovery and corrections must also replay credits.
+int LocalDebit(const json& order) {
+  const auto kind = order.at("kind").get<std::string>();
+  if (kind == "delivered-kit" || kind == "kit") return -order.value("kitPoints",0);
+  const int amount = order.at("amount");
+  return kind == "delivered-sell" || kind == "sell" ? -amount : amount;
+}
 std::deque<LocalSale> sales;
 std::set<uint64> uncertainSales;
 
@@ -67,9 +77,16 @@ void CollectSales() {
         if (ack.value("restricted", false)) {
           row.restricted = true;
           row.restrictionId = ack.value("restrictionId", std::string{});
-          row.points = ack.at("balance").get<int>();
-          for (const auto& other : sales)
-            if (other.steam == sale.steam && other.id != sale.id) row.points -= other.amount;
+          long long corrected = ack.at("balance").get<int>();
+          auto kits = ack.value("kits",json::object());
+          for (const auto& other : sales) {
+            if (other.steam != sale.steam || other.id == sale.id) continue;
+            corrected -= other.amount;
+            if (!other.kit.empty() && kits.contains(other.kit))
+              kits[other.kit]["Amount"] = std::max(0,kits[other.kit].value("Amount",0)-1);
+          }
+          if (ack.contains("kits")) { row.kits=kits.dump(); row.kitVersion=version; }
+          row.points = static_cast<int>(std::clamp(corrected, -2147483648LL, 2147483647LL));
           ArkShopUI::UpdatePoints(sale.steam, row.points);
           ShopUI::CorrectBalance(sale.steam, row.points);
         }
@@ -166,7 +183,7 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
   auto& result=order.reply;
   const auto kind=order.request.at("kind").get<std::string>();
   if(!result.is_object()||!result.value("ok",false)){
-    if(kind=="buy" && result.is_object() && result.value("restricted",false)){
+    if((kind=="buy" || kind=="kit" || kind=="sell") && result.is_object() && result.value("restricted",false)){
       row.restricted=true;
       row.restrictionId=result.value("restrictionId",std::string{});
       Apply(steam,result.at("balance").get<int>(),result.at("version").get<uint64>());
@@ -186,12 +203,13 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
   Apply(steam,result.at("balance").get<int>(),version);
   if (kind!="login" && kind!="buy" && previous!=row.points)
     ShopUI::CorrectBalance(steam,row.points);
-  if(version>=row.kitVersion && result.contains("kits")){
+  if(version>=row.kitVersion && result.contains("kits") && !Pending(steam)){
     row.kitVersion=version;
     row.kits=result.at("kits").dump();
   }
   if(kind=="login"){
     row.localSales=result.value("localSales",false);
+    row.localServices=result.value("localServices",false);
     row.restricted=result.value("restricted",false);
     row.restrictionId=result.value("restrictionId",std::string{});
     row.ready=true;
@@ -204,8 +222,9 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
     if(kind=="courier-list")Courier::Show(pc,result.at("parcels"));
     if(kind=="transfer")Whisper(pc,"转账成功。");
     if(kind=="reward"||kind=="adjust"||kind=="transfer")Whisper(pc,"当前余额 "+std::to_string(row.points)+" 金币");
+    const bool creditedKit = kind=="kit" && result.contains("kitPoints");
     order.Finish(std::nullopt);
-    return false;
+    return creditedKit;
   }
   bool success=false;
   const bool courier = kind=="courier-send" || kind=="courier-claim";
@@ -334,17 +353,29 @@ void ReportInvalidBuy(uint64 steam, const FString& product, int quantity) {
 static bool DeliverLocal(AShooterPlayerController* pc, uint64 steam, json& request,
                          const Delivery& deliver, const PurchaseCompletion& complete) {
   auto& row = online.at(steam);
-  const int total = request.at("amount");
-  if (!pc || delivering || !deliver || total <= 0 || row.restricted || uncertainSales.contains(steam) ||
+  const auto kind = request.at("kind").get<std::string>();
+  const bool kit = kind=="kit";
+  const int total = LocalDebit(request);
+  if (!pc || delivering || (!deliver && !(kit && total<0)) ||
+      (kind=="buy" && total<=0) || (kind=="sell" && total>=0) ||
+      row.restricted || uncertainSales.contains(steam) ||
       !pc->GetPlayerCharacter() || !pc->GetPlayerInventoryComponent() ||
       ArkApi::IApiUtils::IsPlayerDead(pc) || !IsStoreEnabled(pc) || ShouldPreventStoreUse(pc))
     return false;
-  if (row.points < total) {
+  if (row.points < 0 || row.points < total) {
     Whisper(pc, "余额不足");
     return false;
   }
+  if (static_cast<long long>(row.points)-total > INT_MAX) return false;
+  std::string kitId, nextKits;
+  if (kit) {
+    kitId = request.at("product").get<std::string>();
+    auto kits = json::parse(row.kits);
+    kits[kitId]["Amount"]=request.at("kitRemaining").get<int>()-1;
+    nextKits=kits.dump();
+  }
   const auto id = request.at("id").get<std::string>();
-  request["kind"] = "delivered-buy";
+  request["kind"] = "delivered-" + kind;
   request["before"] = row.points;
   request["after"] = row.points - total;
   static int64 lastStamp{};
@@ -354,10 +385,11 @@ static bool DeliverLocal(AShooterPlayerController* pc, uint64 steam, json& reque
   const auto ready = spool / (prefix + ".sale.json");
   if (!Shop::WriteRecord(intent, request)) return false;
   row.points -= total;
+  if (kit) row.kits.swap(nextKits);
   delivering = steam;
   bool delivered = false;
   try {
-    delivered = deliver(pc);
+    delivered = deliver ? deliver(pc) : kit && total < 0;
   } catch (...) {
     delivering = 0;
     row.restricted = true;
@@ -368,6 +400,7 @@ static bool DeliverLocal(AShooterPlayerController* pc, uint64 steam, json& reque
   delivering = 0;
   if (!delivered) {
     row.points += total;
+    if (kit) row.kits.swap(nextKits);
     std::error_code ec;
     std::filesystem::remove(intent, ec);
     return false;
@@ -376,7 +409,7 @@ static bool DeliverLocal(AShooterPlayerController* pc, uint64 steam, json& reque
     row.restricted = true;
     uncertainSales.insert(steam);
     Log::GetLog()->error("Delivered sale pending journal recovery {}", id);
-  } else sales.push_back({id, steam, total});
+  } else sales.push_back({id, steam, total, kitId});
   if (complete) complete(true, row.points);
   return true;
 }
@@ -395,7 +428,8 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
 {"quantity",quantity},
       {"expiresAt",std::chrono::duration_cast<std::chrono::milliseconds>(
         now.time_since_epoch()+25s).count()}};
-    if (kind == "buy") {
+    const bool service = completion && (kind=="kit" || kind=="sell");
+    if (kind == "buy" || service) {
       try { request["player"] = CaptureOrderPlayer(pc); } catch (const std::exception&) {}
       request["occurredAt"] = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
     }
@@ -403,9 +437,33 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
       request["publicationId"]=config.at("ArkControlPublication");
     if(!product.empty())request["product"]=product;
     if(target)request["target"]=std::to_string(target);
-    if (kind == "buy") {
+    if (kind == "buy" || service) {
       const auto& row = online.at(steam);
-      if (row.restricted || (completion && !row.localSales)) {
+      bool eligible = true;
+      if (service) {
+        if (product.empty() || product.size()>80 ||
+            product.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos ||
+            product=="__proto__" || product=="prototype" || product=="constructor") return false;
+        const auto& item = config.at(kind=="kit"?"Kits":"SellItems").at(product);
+        eligible = Catalog::ServiceAllowed(config.at("General"),item,row.groups,kind=="kit");
+        if (!eligible && !row.restricted) {
+          Whisper(pc,"权限不足。");
+          return false;
+        }
+        if (kind=="kit") {
+          const auto points=item.value("Points",0LL);
+          if (quantity!=1 || points<0 || points>100000000 || (item.contains("Points") && points==0)) return false;
+          request["kitPoints"]=points;
+          const int remaining=Kits::GetKitAmount(steam,FString(ArkApi::Tools::Utf8Decode(product).c_str()));
+          if (remaining>0) request["kitRemaining"]=remaining;
+          else {
+            Whisper(pc,"礼包剩余次数不足。");
+            return false;
+          }
+        }
+      }
+      if (row.restricted || (completion && !row.localSales) ||
+          (service && (!row.localServices || !eligible || row.points<0 || !LocalSales(steam)))) {
         if (Pending(steam)) return false;
         // Only UI orders have the client-side balance and permission checks.
         // A chat /buy with insufficient funds is a normal rejection.
@@ -414,9 +472,11 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
           request["accountVersion"] = row.version;
         }
         request["before"] = row.points;
-        request["after"] = static_cast<long long>(row.points) - amount;
+        const auto after=static_cast<long long>(row.points)-LocalDebit(request);
+        if (after>INT_MAX) return false;
+        request["after"] = after;
       } else if (completion && request.contains("publicationId") && row.localSales) {
-        Log::GetLog()->info("ACShop buy order={} route=local", id);
+        Log::GetLog()->info("ACShop {} order={} route=local", kind, id);
         return DeliverLocal(pc, steam, request, deliver, completion);
       }
       Log::GetLog()->info("ACShop buy order={} route=platform restricted={} localSales={} publication={} ui={}",
@@ -427,7 +487,7 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
       if(kind!="login")Whisper(pc,"上一笔订单正在处理，请稍后再试。");
       return false;
     }
-    if(deliver)callbacks.emplace(id,PurchaseCallbacks{std::move(deliver),std::move(completion)});
+    if(deliver || completion)callbacks.emplace(id,PurchaseCallbacks{std::move(deliver),std::move(completion)});
     return true;
   }catch(...){return false;}
 }
@@ -455,7 +515,8 @@ void Start(){
       uncertainSales.insert(steam);
       Log::GetLog()->error("Unresolved delivery intent {}", path.filename().string());
     } else {
-      sales.push_back({record.at("id").get<std::string>(), steam, record.at("amount").get<int>()});
+      sales.push_back({record.at("id").get<std::string>(), steam, LocalDebit(record),
+        record.at("kind")=="delivered-kit" ? record.at("product").get<std::string>() : ""});
     }
   }
   orders=new Shop::Orders(spool);
