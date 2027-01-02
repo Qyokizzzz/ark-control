@@ -531,8 +531,18 @@ export async function platformMessage(
     let result;
     let parcel: { code: string; product: string; quantity: number } | undefined;
     if (kind === 'courier-send') {
-      debit = courierPrice(link?.config ?? {}, groups, req.product, req.quantity);
-      result = await applyChange(...key, { kind: 'adjust', amount: -debit }, { reserve: debit });
+      const settings = await db.get('player-link-settings', scope, c);
+      debit = courierPrice(
+        link?.config ?? {},
+        groups,
+        req.product,
+        req.quantity,
+        steamId,
+        settings?.courier,
+      );
+      result = await applyChange(...key, debit ? { kind: 'adjust', amount: -debit } : null, {
+        reserve: debit,
+      });
       const code = await reserveCode(db, c);
       parcel = { code, product: req.product!, quantity: req.quantity };
       await db.put(

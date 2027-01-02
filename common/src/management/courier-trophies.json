@@ -1,0 +1,110 @@
+[
+  {
+    "id": "PrimalItemTrophy_Broodmother_Gamma",
+    "name": "育母蜘蛛战利品简单",
+    "alias": "育母蜘蛛简单",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Broodmother_Gamma.PrimalItemTrophy_Broodmother_Gamma'"
+  },
+  {
+    "id": "PrimalItemTrophy_Broodmother_Beta",
+    "name": "育母蜘蛛战利品中等",
+    "alias": "育母蜘蛛中等",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Broodmother_Beta.PrimalItemTrophy_Broodmother_Beta'"
+  },
+  {
+    "id": "PrimalItemTrophy_Broodmother_Alpha",
+    "name": "育母蜘蛛战利品困难",
+    "alias": "育母蜘蛛困难",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Broodmother_Alpha.PrimalItemTrophy_Broodmother_Alpha'"
+  },
+  {
+    "id": "PrimalItemTrophy_Gorilla_Gamma",
+    "name": "大金刚战利品简单",
+    "alias": "大金刚简单",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Gorilla_Gamma.PrimalItemTrophy_Gorilla_Gamma'"
+  },
+  {
+    "id": "PrimalItemTrophy_Gorilla_Beta",
+    "name": "大金刚战利品中等",
+    "alias": "大金刚中等",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Gorilla_Beta.PrimalItemTrophy_Gorilla_Beta'"
+  },
+  {
+    "id": "PrimalItemTrophy_Gorilla_Alpha",
+    "name": "大金刚战利品困难",
+    "alias": "大金刚困难",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Gorilla_Alpha.PrimalItemTrophy_Gorilla_Alpha'"
+  },
+  {
+    "id": "PrimalItemTrophy_Dragon_Gamma",
+    "name": "喷火龙战利品简单",
+    "alias": "喷火龙简单",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Dragon_Gamma.PrimalItemTrophy_Dragon_Gamma'"
+  },
+  {
+    "id": "PrimalItemTrophy_Dragon_Beta",
+    "name": "喷火龙战利品中等",
+    "alias": "喷火龙中等",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Dragon_Beta.PrimalItemTrophy_Dragon_Beta'"
+  },
+  {
+    "id": "PrimalItemTrophy_Dragon_Alpha",
+    "name": "喷火龙战利品困难",
+    "alias": "喷火龙困难",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Dragon_Alpha.PrimalItemTrophy_Dragon_Alpha'"
+  },
+  {
+    "id": "PrimalItemTrophy_Manticore_Alpha",
+    "name": "精英狮身蝎尾兽战利品",
+    "alias": "精英狮身蝎尾兽",
+    "blueprint": "Blueprint'/Game/ScorchedEarth/Structures/TrophyHeads/Manticore_Trophy/PrimalItemTrophy_Manticore_Alpha.PrimalItemTrophy_Manticore_Alpha'"
+  },
+  {
+    "id": "PrimalItemTrophy_Rockwell_Beta_Alpha",
+    "name": "罗克韦尔战利品困难",
+    "alias": "罗克韦尔困难",
+    "blueprint": "Blueprint'/Game/Aberration/CoreBlueprints/Items/Trophies/PrimalItemTrophy_Rockwell_Beta_Alpha.PrimalItemTrophy_Rockwell_Beta_Alpha'"
+  },
+  {
+    "id": "PrimalItemTrophy_AlphaWorm",
+    "name": "精英死亡蠕虫战利品",
+    "alias": "精英死亡蠕虫",
+    "blueprint": "Blueprint'/Game/PrimalEarth/CoreBlueprints/Items/Trophies/PrimalItemTrophy_AlphaWorm.PrimalItemTrophy_AlphaWorm'"
+  },
+  {
+    "id": "PrimalItemTrophy_Kaiju_Desert",
+    "name": "沙漠泰坦战利品",
+    "alias": "沙漠泰坦",
+    "blueprint": "Blueprint'/Game/Extinction/CoreBlueprints/Trophies/PrimalItemTrophy_Kaiju_Desert.PrimalItemTrophy_Kaiju_Desert'"
+  },
+  {
+    "id": "PrimalItemTrophy_Kaiju_Ice",
+    "name": "冰原泰坦战利品",
+    "alias": "冰原泰坦",
+    "blueprint": "Blueprint'/Game/Extinction/CoreBlueprints/Trophies/PrimalItemTrophy_Kaiju_Ice.PrimalItemTrophy_Kaiju_Ice'"
+  },
+  {
+    "id": "PrimalItemTrophy_Kaiju_Forest",
+    "name": "森林泰坦战利品",
+    "alias": "森林泰坦",
+    "blueprint": "Blueprint'/Game/Extinction/CoreBlueprints/Trophies/PrimalItemTrophy_Kaiju_Forest.PrimalItemTrophy_Kaiju_Forest'"
+  },
+  {
+    "id": "PrimalItemTrophy_Kaiju_King_Gamma",
+    "name": "君王泰坦战利品（简单）",
+    "alias": "君王泰坦简单",
+    "blueprint": "Blueprint'/Game/Extinction/CoreBlueprints/Trophies/PrimalItemTrophy_Kaiju_King_Gamma.PrimalItemTrophy_Kaiju_King_Gamma'"
+  },
+  {
+    "id": "PrimalItemTrophy_Kaiju_King_Beta",
+    "name": "君王泰坦战利品（普通）",
+    "alias": "君王泰坦普通",
+    "blueprint": "Blueprint'/Game/Extinction/CoreBlueprints/Trophies/PrimalItemTrophy_Kaiju_King_Beta.PrimalItemTrophy_Kaiju_King_Beta'"
+  },
+  {
+    "id": "PrimalItemTrophy_Kaiju_King_Alpha",
+    "name": "君王泰坦战利品（困难）",
+    "alias": "君王泰坦困难",
+    "blueprint": "Blueprint'/Game/Extinction/CoreBlueprints/Trophies/PrimalItemTrophy_Kaiju_King_Alpha.PrimalItemTrophy_Kaiju_King_Alpha'"
+  }
+]

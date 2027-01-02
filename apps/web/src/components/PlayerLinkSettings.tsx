@@ -29,6 +29,8 @@ import {
   checkInReward,
   coinDoubleSettingsSchema,
   coinRobSettingsSchema,
+  courierSettingsSchema,
+  courierTrophies,
   defaultPlayerCommandAliases,
   playerCommandName,
   defaultPlayerSuicideSettings,
@@ -44,6 +46,7 @@ import type {
   PlayerLinkSummary,
   PlayerLinkView,
   PlayerCommandKind,
+  CourierSettings,
 } from '@ark-control/common';
 import { request } from '@/api';
 import { useUiStore } from '@/store';
@@ -78,6 +81,104 @@ const commandSections = [
   { title: '普通用户指令', kinds: ordinaryPlayerCommandKinds },
   { title: '管理员指令', kinds: adminPlayerCommandKinds },
 ];
+
+function CourierEditor({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: CourierSettings;
+  disabled: boolean;
+  onChange: (next: CourierSettings) => void;
+}) {
+  const percent = value.mode === 'percent';
+  const amount = percent ? 'percent' : 'fixed';
+  const limit = percent ? 100 : coinInput.max;
+  const overlap = value.blacklist.some((id) => value.whitelist.includes(id));
+  return (
+    <Stack spacing={2}>
+      <Box>
+        <Typography variant="subtitle1">寄快递</Typography>
+        <Typography color="text.secondary" variant="body2">
+          仅对当前互通组生效。寄件人支付手续费，名单不影响查件和取件。
+        </Typography>
+      </Box>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+        <TextField
+          select
+          fullWidth
+          disabled={disabled}
+          label="计费方式"
+          value={value.mode}
+          onChange={(e) => onChange({ ...value, mode: e.target.value as CourierSettings['mode'] })}
+        >
+          <MenuItem value="percent">按商品价值比例</MenuItem>
+          <MenuItem value="fixed">每单固定金币</MenuItem>
+        </TextField>
+        <TextField
+          fullWidth
+          disabled={disabled}
+          type="number"
+          label={percent ? '手续费（%）' : '每单手续费（金币）'}
+          value={value[amount]}
+          slotProps={{ htmlInput: { min: 0, max: limit, step: 1 } }}
+          error={!Number.isInteger(value[amount]) || value[amount] < 0 || value[amount] > limit}
+          onChange={(e) => onChange({ ...value, [amount]: Number(e.target.value) })}
+          helperText={
+            percent
+              ? '0–100 的整数。按可购最低单价 × 数量计费，整单向上取整。'
+              : '每单只收一次，填 0 免费。'
+          }
+        />
+      </Stack>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+        {(['whitelist', 'blacklist'] as const).map((k) => {
+          const invalid = value[k].some((id) => !/^765\d{14}$/.test(id)) || value[k].length > 1000;
+          return (
+            <TextField
+              key={k}
+              fullWidth
+              multiline
+              minRows={3}
+              maxRows={7}
+              disabled={disabled}
+              label={k === 'whitelist' ? '白名单 · 免费寄件' : '黑名单 · 禁止寄件'}
+              defaultValue={value[k].join('\n')}
+              error={invalid}
+              helperText={
+                invalid
+                  ? '请填写 17 位 SteamID，最多 1000 个。'
+                  : '填写 SteamID，可用换行、空格或逗号分隔。'
+              }
+              onChange={(e) =>
+                onChange({ ...value, [k]: e.target.value.split(/[\s,，]+/).filter(Boolean) })
+              }
+            />
+          );
+        })}
+      </Stack>
+      {overlap && <Alert severity="warning">名单有重复，重叠的玩家将被禁止寄件。</Alert>}
+      <Accordion disableGutters>
+        <AccordionSummary>游戏内用法与可寄战利品（{courierTrophies.length} 种）</AccordionSummary>
+        <AccordionDetails>
+          <Stack spacing={1}>
+            <Typography variant="body2">
+              /寄快递 元素 100 · /寄快递 碎片 1000 · /寄快递 战利品 沙漠泰坦 1
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              战利品使用下列名称，按件寄送。比例收费时需有对应的可购单品。
+            </Typography>
+            <Stack direction="row" flexWrap="wrap" gap={1}>
+              {courierTrophies.map((t) => (
+                <Chip key={t.id} label={t.alias} size="small" />
+              ))}
+            </Stack>
+          </Stack>
+        </AccordionDetails>
+      </Accordion>
+    </Stack>
+  );
+}
 
 function LinkEditor({
   value,
@@ -464,6 +565,13 @@ function LinkEditor({
           </Box>
         ))}
         <Divider />
+        <CourierEditor
+          key={settings.revision}
+          value={settings.courier}
+          disabled={!canEdit}
+          onChange={(courier) => onChange({ ...settings, courier })}
+        />
+        <Divider />
         <Typography variant="subtitle1">自杀指令</Typography>
         <FormControlLabel
           label="启用游戏内自杀"
@@ -588,6 +696,7 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
           data.settings
             ? {
                 ...data.settings,
+                courier: courierSettingsSchema.parse(data.settings.courier),
                 suicide: data.settings.suicide ?? structuredClone(defaultPlayerSuicideSettings),
               }
             : {
@@ -605,6 +714,7 @@ export default function PlayerLinkSettings({ scopeId, botId }: { scopeId: string
                 coinRob: coinRobSettingsSchema.parse(undefined),
                 coinDouble: coinDoubleSettingsSchema.parse(undefined),
                 aliases: defaultPlayerCommandAliases,
+                courier: courierSettingsSchema.parse(undefined),
                 suicide: structuredClone(defaultPlayerSuicideSettings),
               },
         );

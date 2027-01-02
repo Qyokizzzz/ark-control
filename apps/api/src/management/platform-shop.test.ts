@@ -4,6 +4,8 @@ import mysql from 'mysql2/promise';
 import {
   type Json,
   arkShopTimedPoints,
+  courierSettingsSchema,
+  courierTrophies,
   offerName,
   platformRequestSchema,
   playerKey,
@@ -317,6 +319,39 @@ const element = {
     },
   ],
 };
+it('validates the courier item before discounts and denies blacklisted senders even when free', () => {
+  const steam = '76561198012345678';
+  const settings = courierSettingsSchema.parse(undefined);
+  const order = (overrides: Partial<typeof settings>) =>
+    courierPrice({ ShopItems: { element } }, [], 'element', 3, steam, {
+      ...settings,
+      ...overrides,
+    });
+  expect(order({})).toBe(15);
+  expect(order({ percent: 25 })).toBe(8);
+  expect(order({ mode: 'fixed', fixed: 12 })).toBe(12);
+  expect(order({ whitelist: [steam] })).toBe(0);
+  expect(() => order({ whitelist: [steam], blacklist: [steam] })).toThrow('禁止');
+  expect(() =>
+    courierPrice({}, [], 'other', 1, steam, { ...settings, whitelist: [steam] }),
+  ).toThrow('只支持');
+  expect(courierSettingsSchema.safeParse({ ...settings, blacklist: ['bad'] }).success).toBe(false);
+  expect(courierSettingsSchema.safeParse({ ...settings, percent: -1 }).success).toBe(false);
+});
+it('quotes every listed single trophy, excluding bundles and inaccessible offers', () => {
+  expect(new Set(courierTrophies.map((t) => t.alias)).size).toBe(18);
+  for (const t of courierTrophies) {
+    const item = { Type: 'item', Price: 51, Items: [{ Blueprint: t.blueprint, Amount: 1 }] };
+    const config = {
+      ShopItems: {
+        item,
+        bundle: { ...item, Price: 1, Items: [...item.Items, ...item.Items] },
+        locked: { ...item, Price: 2, Permissions: { VIP: 0.5 } },
+      },
+    };
+    expect(courierPrice(config, [], t.id, 3)).toBe(77);
+  }
+});
 it('prices actual units using permitted offers, rounds once, and uses mixed codes', () => {
   const config = {
     ShopItems: {

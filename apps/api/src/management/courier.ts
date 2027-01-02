@@ -1,5 +1,13 @@
 import { randomInt } from 'node:crypto';
-import { shopPrice, shopTier, maxCoinChange, type Json } from '@ark-control/common';
+import {
+  courierTrophies,
+  courierSettingsSchema,
+  shopPrice,
+  shopTier,
+  maxCoinChange,
+  type Json,
+  type CourierSettings,
+} from '@ark-control/common';
 import type { Connection, Database } from '@/infrastructure';
 import { invalid } from './platform-wallet';
 
@@ -11,11 +19,22 @@ export function courierPrice(
   groups: string[],
   product: string | undefined,
   quantity: number,
+  steamId = '',
+  settings: CourierSettings = courierSettingsSchema.parse(undefined),
 ) {
-  if (product !== 'element' && product !== 'shard') return invalid('只支持元素和碎片。');
+  if (settings.blacklist.includes(steamId)) return invalid('你已被禁止寄快递。');
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000000)
+    return invalid('寄送数量无效。');
+  const trophy = courierTrophies.find((t) => t.id === product);
+  if (product !== 'element' && product !== 'shard' && !trophy)
+    return invalid('只支持元素、碎片和指定战利品。');
+  if (settings.whitelist.includes(steamId)) return 0;
+  if (settings.mode === 'fixed') return settings.fixed;
+  if (!settings.percent) return 0;
   const name =
     product === 'element' ? 'PrimalItemResource_Element' : 'PrimalItemResource_ElementShard';
   const blueprint =
+    trophy?.blueprint ??
     "Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/" + name + '.' + name + "'";
   const tier = shopTier(config, groups);
   let fee = Infinity;
@@ -26,6 +45,12 @@ export function courierPrice(
       !Array.isArray(item.Items) ||
       item.Items.length !== 1 ||
       item.ImprintPotion
+    )
+      continue;
+    if (
+      item.Permissions &&
+      typeof item.Permissions === 'object' &&
+      !Object.hasOwn(item.Permissions, tier.name)
     )
       continue;
     if (
@@ -47,7 +72,9 @@ export function courierPrice(
       price <= 0
     )
       continue;
-    fee = Math.min(fee, Math.ceil((price * quantity) / (2 * count)));
+    const denominator = BigInt(count) * 100n;
+    const numerator = BigInt(price) * BigInt(quantity) * BigInt(settings.percent);
+    fee = Math.min(fee, Number((numerator + denominator - 1n) / denominator));
   }
   if (!Number.isFinite(fee)) return invalid('已发布商店没有可用的同类商品。');
   if (fee > maxCoinChange) return invalid('运费超限，请分批寄送。');

@@ -121,6 +121,7 @@ export function formatHelp(
     lines.push('\n【仅游戏内 · 快递和角色】');
     add('邮寄元素', '/寄快递', '元素 数量', '元素 100');
     add('邮寄碎片', '/寄快递', '碎片 数量', '碎片 1000');
+    add('邮寄战利品', '/寄快递', '战利品 名称 数量', '战利品 沙漠泰坦 1');
     add('查询快递', '/查快递', '', '', '（最近10件待取寄件）');
     add('领取快递', '/取快递', '四位邮寄码', 'A3B5', '（任何人持码可取，请勿公开）');
     const suicide = settings?.suicide;
@@ -146,7 +147,13 @@ export function formatHelp(
     add('部落保护', '/tpstatus', '', '', '（保护状态和最近攻击）');
     if (examples)
       lines.push(
-        '\n运费按可购最低单价的一半计算，整单向上取整。部分指令需绑定 SteamID。游戏指令以地图已加载插件为准。',
+        '\n' +
+          (settings?.courier?.mode === 'fixed'
+            ? '每单运费 ' + settings.courier.fixed + ' 金币。'
+            : '运费按可购最低单价的 ' +
+              (settings?.courier?.percent ?? 50) +
+              '% 计算，整单向上取整。') +
+          '白名单免运费，黑名单禁寄。部分指令需绑定 SteamID。游戏指令以地图已加载插件为准。',
       );
     return lines.join('\n');
   }

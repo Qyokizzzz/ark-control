@@ -10,10 +10,32 @@ void Tell(Player* pc, const std::string& text) {
   ArkApi::GetApiUtils().SendChatMessage(pc, "ArkControl", L"{}", ArkApi::Tools::Utf8Decode(text));
 }
 
+const nlohmann::json& Trophies() {
+  static const auto entries = nlohmann::json::parse(
+#include "CourierTrophies.inc"
+  );
+  return entries;
+}
+
+std::string Label(const std::string& product) {
+  if (product=="element") return "元素";
+  if (product=="shard") return "碎片";
+  for (const auto& t : Trophies())
+    if (t.at("id")==product) return t.at("name").get<std::string>();
+  return "未知物品";
+}
+
 UClass* Material(const std::string& product) {
-  if (product != "element" && product != "shard") return nullptr;
-  const std::string name = product == "element" ? "PrimalItemResource_Element" : "PrimalItemResource_ElementShard";
-  FString path("Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/" + name + "." + name + "'");
+  std::string blueprint;
+  if (product=="element" || product=="shard") {
+    const std::string name = product=="element" ? "PrimalItemResource_Element" : "PrimalItemResource_ElementShard";
+    blueprint="Blueprint'/Game/PrimalEarth/CoreBlueprints/Resources/" + name + "." + name + "'";
+  } else {
+    for (const auto& t : Trophies())
+      if (t.at("id")==product) blueprint=t.at("blueprint").get<std::string>();
+    if (blueprint.empty()) return nullptr;
+  }
+  FString path(blueprint);
   auto* type = UVictoryCore::BPLoadClass(&path);
   auto* base = UPrimalItem::GetPrivateStaticClass();
   if (!type || !type->IsChildOf(base)) return nullptr;
@@ -90,17 +112,20 @@ void Send(Player* pc,FString* message,EChatSendMode::Type) {
   message->ParseIntoArray(args,L" ",true);
   int quantity = 0;
   std::string product;
-  if (args.Num()==3) {
-    const std::wstring name(*args[1]);
-    if (name==L"元素") product="element";
-    if (name==L"碎片") product="shard";
-    const auto text=args[2].ToString();
+  const bool trophy=args.Num()==4 && args[1].ToString()=="战利品";
+  if (args.Num()==3 || trophy) {
+    const auto name=args[trophy?2:1].ToString();
+    if (!trophy && name=="元素") product="element";
+    if (!trophy && name=="碎片") product="shard";
+    for (const auto& t : Trophies())
+      if (t.at("name")==name || t.at("alias")==name) product=t.at("id").get<std::string>();
+    const auto text=args[trophy?3:2].ToString();
     const auto end=text.data()+text.size();
     auto parsed=std::from_chars(text.data(),end,quantity);
     if(parsed.ec!=std::errc{} || parsed.ptr!=end) quantity=0;
   }
   if (product.empty() || quantity<=0 || quantity>1000000) {
-    Tell(pc,"用法 /寄快递 元素 数量 或 /寄快递 碎片 数量（1～1000000）。运费按可购最低单价的一半计算，整单向上取整。");
+    Tell(pc,"用法 /寄快递 元素 数量、/寄快递 碎片 数量 或 /寄快递 战利品 沙漠泰坦 1（1～1000000）。");
     return;
   }
   auto* inv=pc->GetPlayerInventoryComponent();
@@ -142,7 +167,7 @@ void Show(Player* pc,const nlohmann::json& parcels) {
   if(parcels.empty())return Tell(pc,"没有已寄出且待领取的快递。");
   std::string text="本人待领取的寄件（最近 10 件）";
   for(const auto& parcel:parcels){
-    text+="\n"+parcel.at("code").get<std::string>()+(parcel.at("product")=="element"?" 元素 ×":" 碎片 ×")+std::to_string(parcel.at("quantity").get<int>());
+    text+="\n"+parcel.at("code").get<std::string>()+" "+Label(parcel.at("product").get<std::string>())+" ×"+std::to_string(parcel.at("quantity").get<int>());
   }
   Tell(pc,text);
 }
@@ -171,7 +196,7 @@ bool Execute(Player* pc,const nlohmann::json& request,const nlohmann::json& repl
   auto* type=Material(product);
   auto* inv=pc->GetPlayerInventoryComponent();
   if (!type || !inv) return false;
-  const std::string label=(product=="element"?"元素 ×":"碎片 ×")+std::to_string(quantity);
+  const std::string label=Label(product)+" ×"+std::to_string(quantity);
   if (sending) {
     if (!Remove(inv,type,quantity)) return false;
     Tell(pc,"已寄出"+label+"，运费 "+std::to_string(reply.at("fee").get<int>())+" 金币。邮寄码 "+code+"，任何人可用 /取快递 "+code+" 领取，请勿公开。");

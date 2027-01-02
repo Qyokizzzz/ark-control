@@ -11,6 +11,12 @@ add_library(ArkShop SHARED Private/ArkShop.cpp Private/DBHelper.cpp Private/Kits
   Private/Store.cpp Private/StoreSell.cpp Private/TimedRewards.cpp Private/Platform.cpp Private/Potion.cpp Private/Courier.cpp
   Private/ShopUIBridge.cpp "${QUEUE}/Orders.cpp")
 target_compile_features(ArkShop PRIVATE cxx_std_20)
+set(trophies "${CMAKE_CURRENT_SOURCE_DIR}/../../../common/src/management/courier-trophies.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${trophies}")
+file(READ "${trophies}" trophy_json)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/CourierTrophies.inc"
+  CONTENT "R\"courier(${trophy_json})courier\"")
+target_include_directories(ArkShop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(ArkShop PRIVATE Public "${QUEUE}" "${ARKAPI_INCLUDE}")
 target_compile_definitions(ArkShop PRIVATE SHOP_EXPORTS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR _SILENCE_ALL_CXX17_DEPRECATION_WARNINGS)
 target_compile_options(ArkShop PRIVATE /utf-8 /bigobj /MP2)

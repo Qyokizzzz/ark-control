@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { maxCoinChange as playerSuicideMaxPrice } from './qq-coin-activities';
-import { playerEventSchema } from './player-events';
+import { playerEventSchema, steamIdSchema } from './player-events';
+export { default as courierTrophies } from './courier-trophies.json';
 import {
   STRYDER_SPECIES_ID,
   dinoLevel,
@@ -266,6 +267,26 @@ export function lotteryPrizeLabel(prize: PlayerLotteryPrize) {
   return `${names}${prize.itemIds.length > 3 ? `等 ${prize.itemIds.length} 种物资` : ''} · 每种 ${prize.quantity.toLocaleString('zh-CN')}`;
 }
 
+const courierPlayers = z
+  .array(steamIdSchema)
+  .max(1000)
+  .transform((ids) => [...new Set(ids)]);
+export const courierSettingsSchema = z
+  .object({
+    mode: z.enum(['percent', 'fixed']),
+    percent: z.number().int().min(0).max(100),
+    fixed: z.number().int().min(0).max(playerSuicideMaxPrice),
+    whitelist: courierPlayers,
+    blacklist: courierPlayers,
+  })
+  .default(() => ({
+    mode: 'percent' as const,
+    percent: 50,
+    fixed: 0,
+    whitelist: [],
+    blacklist: [],
+  }));
+export type CourierSettings = z.infer<typeof courierSettingsSchema>;
 const linkSettingsSchema = z
   .object({
     scopeId: z.string().min(1).max(112),
@@ -293,6 +314,7 @@ const linkSettingsSchema = z
     coinDouble: coinDoubleSettingsSchema,
     aliases: playerCommandAliasesSchema.default(() => structuredClone(defaultPlayerCommandAliases)),
     suicide: playerSuicideSettingsSchema,
+    courier: courierSettingsSchema,
   })
   .superRefine((settings, context) => {
     if (!settings.suicide.enabled) return;

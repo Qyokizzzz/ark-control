@@ -189,6 +189,7 @@ describe('QQ player link and economy', () => {
       expect(message).not.toMatch(/分页|抢钱|金币翻倍|角色自杀|未开启/);
       expect(message).toContain('/tpstatus');
       expect(message).toContain('例：/寄快递 元素 100');
+      expect(message).toContain('/寄快递 战利品 沙漠泰坦 1');
     }
     expect(text.length).toBeLessThanOrEqual(1000);
     for (const cmd of [
@@ -429,7 +430,12 @@ describe('QQ player link and economy', () => {
     await link('MEMBER-1', ownerSteamId);
     expect(await env.db.listBy('player-links', 'scopeId', scopeId)).toHaveLength(1);
     await env.message('/打卡');
-    expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({ kind: 'coins', amount: 100, steamId });
+    expect(env.enqueue.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'coins',
+      fixedCheckIn: true,
+      shopRewardMultiplier: 1,
+      steamId,
+    });
   });
 
   it('binds only once per SteamID and ignores messages from another group', async () => {
