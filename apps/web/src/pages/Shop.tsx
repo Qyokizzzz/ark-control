@@ -451,9 +451,16 @@ function Library({ workspace, owner }: { workspace: string; owner: boolean }) {
         </Alert>
       )}
       <Surface>
-        <Stack direction={{ xs: 'column', md: 'row' }} sx={{ p: 2 }} gap={2}>
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1fr) 220px 160px' },
+            gap: 2,
+            p: 2,
+          }}
+        >
           <TextField
-            sx={{ flex: 1 }}
+            fullWidth
             size="small"
             label="搜索配置名称或文件名"
             value={query}
@@ -465,7 +472,7 @@ function Library({ workspace, owner }: { workspace: string; owner: boolean }) {
           <TextField
             select
             size="small"
-            sx={{ minWidth: 200 }}
+            fullWidth
             value={group}
             label="互通组"
             onChange={(e) => {
@@ -483,7 +490,7 @@ function Library({ workspace, owner }: { workspace: string; owner: boolean }) {
           <TextField
             select
             size="small"
-            sx={{ minWidth: 150 }}
+            fullWidth
             label="绑定状态"
             value={status}
             onChange={(e) => {
@@ -495,7 +502,7 @@ function Library({ workspace, owner }: { workspace: string; owner: boolean }) {
             <MenuItem value="bound">已绑定</MenuItem>
             <MenuItem value="free">未绑定</MenuItem>
           </TextField>
-        </Stack>
+        </Box>
         {store.loading && <LinearProgress />}
         <TableContainer>
           <Table sx={{ minWidth: 920 }}>
