@@ -278,3 +278,57 @@ export function arkShopTimedPoints(config: Record<string, Json>, permissions: re
 export * from './platform';
 
 export * from './tribe-protection';
+
+export const shopFileCommand = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('create'),
+    name: z.string().trim().min(1).max(80),
+    filename: z.string().max(255),
+    config: z.record(z.string(), z.json()),
+    scopes: z.array(z.string()),
+  }),
+  z.object({
+    action: z.literal('replace'),
+    id: z.uuid(),
+    filename: z.string().max(255),
+    config: z.record(z.string(), z.json()),
+  }),
+  z.object({ action: z.literal('rename'), id: z.uuid(), name: z.string().trim().min(1).max(80) }),
+  z.object({ action: z.literal('bind'), id: z.uuid(), scopes: z.array(z.string()) }),
+  z.object({ action: z.literal('key'), scope: z.string(), key: arkShopUiKeySchema }),
+  z.object({ action: z.literal('restore'), id: z.uuid(), version: z.uuid() }),
+  z.object({ action: z.literal('delete'), id: z.uuid() }),
+]);
+export type ShopFileCommand = z.infer<typeof shopFileCommand>;
+export interface ShopFileVersion {
+  id: string;
+  filename: string;
+  updatedAt: string;
+  items: number;
+  kits: number;
+  sell: number;
+}
+export interface ShopFileInfo {
+  id: string;
+  name: string;
+  versions: ShopFileVersion[];
+}
+export interface ShopLibraryView {
+  revision: number;
+  files: (ShopFileInfo & { editable: boolean; shared: boolean })[];
+  scopes: {
+    id: string;
+    name: string;
+    maps: number;
+    key: ArkShopUiKey;
+    fileId?: string;
+    editable: boolean;
+  }[];
+}
+export function shopCounts(config: Record<string, Json>) {
+  return {
+    items: Object.keys(shopRecord(config.ShopItems)).length,
+    kits: Object.keys(shopRecord(config.Kits)).length,
+    sell: Object.keys(shopRecord(config.SellItems)).length,
+  };
+}

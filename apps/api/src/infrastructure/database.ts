@@ -198,6 +198,14 @@ export interface RecordMap {
   'management-tasks': ManagementTask;
   ledger: LedgerEntry;
   'shop-drafts': ShopDraft;
+  'shop-library': {
+    id: string;
+    revision: number;
+    files: (import('@ark-control/common').ShopFileInfo & { anchor?: string })[];
+    bindings: Record<string, string>;
+    keys: Record<string, import('@ark-control/common').ArkShopUiKey>;
+  };
+  'shop-files': { id: string; config: ShopDraft['config'] };
   'shop-history': ShopDraft & { operationId: string };
   'shop-publications': { id: string; publicationId?: string };
   'shop-sync-status': ShopSyncStatus;

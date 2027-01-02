@@ -1,4 +1,5 @@
 import { publishedCheckInTiers } from './check-in';
+import { shopLibrary } from './shop-library';
 import { Inject, Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -479,6 +480,9 @@ export class ManagementService {
       return { saved: true };
     });
   }
+  shopLibrary(operation?: Parameters<typeof shopLibrary>[2]) {
+    return shopLibrary(this.db, this.control, operation);
+  }
   async saveShop(
     scopeId: string,
     revision: number,
@@ -487,6 +491,8 @@ export class ManagementService {
   ) {
     return this.db.transaction(async (connection) => {
       await requireGameAccess(this.db, 'shop.write', scopeId, connection);
+      if (await this.db.get('shop-library', 'index', connection))
+        throw new BusinessError('SHOP_LIBRARY', '请在新版商城配置列表中上传 JSON。', 409);
       await this.scope(scopeId, connection);
       const safe = publicShopConfig(config);
       const errors = validateShopConfig(safe);
@@ -909,6 +915,8 @@ export class ManagementService {
   ): Promise<ShopPublishPreview> {
     return this.db.transaction(async (c) => {
       await requireGameAccess(this.db, 'shop.write', scopeId, c);
+      if (reason && (await this.db.get('shop-library', 'index', c)))
+        throw new BusinessError('SHOP_LIBRARY', '请在新版商城配置列表中发布。', 409);
       const mode = (await this.db.get('shop-publications', scopeId, c)) ?? {
         id: scopeId,
         publicationId: undefined,
@@ -980,7 +988,7 @@ export class ManagementService {
         id,
         scopeId: scope,
         config: publicShopConfig(published.config),
-        uiKey: published.uiKey,
+        uiKey: published.uiKey ?? 'F3',
       };
     });
   }

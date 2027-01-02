@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 export default defineConfig({
   resolve: {
     alias: {
+      '@/workspaces': fileURLToPath(new URL('./apps/api/src/workspaces', import.meta.url)),
+      '@/infrastructure': fileURLToPath(new URL('./apps/api/src/infrastructure', import.meta.url)),
       '@common': fileURLToPath(new URL('./common/src', import.meta.url)),
       '@/files': fileURLToPath(new URL('./apps/agent/src/files/index.ts', import.meta.url)),
       '@/runtime': fileURLToPath(new URL('./apps/agent/src/runtime', import.meta.url)),

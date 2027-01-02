@@ -13,6 +13,7 @@ import {
 import { z } from 'zod';
 import {
   arkShopUiKeySchema,
+  shopFileCommand,
   platformRequestSchema,
   platformReceiptSchema,
 } from '@ark-control/common';
@@ -165,6 +166,17 @@ export class ManagementController {
   }
   @Post('actions') action(@Body() body: unknown) {
     return this.management.enqueue(parse(actionSchema, body));
+  }
+  @Get('shop/files') files() {
+    return this.management.shopLibrary();
+  }
+  @Get('shop/files/:version') download(@Param('version') version: string) {
+    return this.management.shopLibrary({ download: parse(z.uuid(), version) });
+  }
+  @Post('shop/files') editFiles(@Body() body: unknown) {
+    return this.management.shopLibrary(
+      parse(z.object({ revision: z.number().int(), command: shopFileCommand }), body),
+    );
   }
   @Post('shop/platform') publishPlatform(@Body() body: unknown) {
     const input = parse(
