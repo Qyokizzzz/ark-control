@@ -59,6 +59,24 @@ it('retries a delivered sale with the same ID after expiry and accepts a zero ba
       await bridge.cycle([map]);
       expect(request.mock.calls.at(-1)?.[1]).toMatchObject(next);
     }
+    const pending = { ...sale, id: randomUUID() };
+    const prefix = join(directory, pending.occurredAt + '.' + pending.id + '.intent');
+    await writeFile(prefix + '.json', JSON.stringify(pending));
+    const calls = request.mock.calls.length;
+    await bridge.cycle([map]);
+    expect(request).toHaveBeenCalledTimes(calls);
+    const review = prefix + '.item.review.json';
+    await writeFile(review, JSON.stringify(pending));
+    request.mockRejectedValueOnce(new Error('offline'));
+    await bridge.cycle([map]);
+    expect(JSON.parse(await readFile(review, 'utf8'))).toEqual(pending);
+    await bridge.cycle([map]);
+    expect(request.mock.calls.at(-1)).toEqual([
+      '/management/platform/' + map.id + '/review',
+      { order: pending, error: 'item' },
+    ]);
+    await expect(readFile(review)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(JSON.parse(await readFile(prefix + '.json', 'utf8'))).toEqual(pending);
     const buy = { ...sale, id: randomUUID(), kind: 'buy', expiresAt: Date.now() + 25000 };
     await writeFile(join(directory, buy.id + '.request.json'), JSON.stringify(buy));
     request.mockResolvedValueOnce({ ok: true, balance: 0, localSales: true, groups: ['VIP'] });

@@ -29,6 +29,7 @@ struct Player {
   bool localSales{};
   bool localServices{};
   bool restricted{};
+  bool debt{};
   std::string restrictionId;
   bool ready{};
   std::vector<std::string> groups{"Default"};
@@ -54,7 +55,13 @@ int LocalDebit(const json& order) {
   return kind == "delivered-sell" || kind == "sell" ? -amount : amount;
 }
 std::deque<LocalSale> sales;
-std::set<uint64> uncertainSales;
+// Only the game process may retire an intent. The agent never reads live intents.
+void QueueReview(const std::filesystem::path& intent,const char* reason){
+  auto target=intent;
+  target.replace_extension(std::string(reason)+".review.json");
+  if(!MoveFileExW(intent.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH))
+    Log::GetLog()->error("Review pending restart: {}",intent.filename().string());
+}
 
 bool Pending(uint64 steam) {
   return std::ranges::any_of(sales, [steam](const auto& sale) { return sale.steam == steam; });
@@ -74,8 +81,13 @@ void CollectSales() {
       const auto version = ack.at("version").get<uint64>();
       if (version >= row.version) {
         row.version = version;
-        if (ack.value("restricted", false)) {
-          row.restricted = true;
+        if (ack.contains("debt")){
+          const bool wasDue=row.debt;
+          row.debt=ack.value("debt",false);
+          if(wasDue&&!row.debt){row.ready=false;row.retry=Clock::now();}
+        }
+        if (ack.value("restricted", false)||ack.value("corrected",false)) {
+          row.restricted = ack.value("restricted",false);
           row.restrictionId = ack.value("restrictionId", std::string{});
           long long corrected = ack.at("balance").get<int>();
           auto kits = ack.value("kits",json::object());
@@ -135,10 +147,17 @@ void Balance(RCONClientConnection* conn,RCONPacket* packet,UWorld*){
   int points;
   if(!(stream>>cmd>>steam>>points>>version)||stream>>extra)return;
   const bool found=online.contains(steam);
+  if(found&&Pending(steam)&&version>online.at(steam).version){
+    FString retry("ARKSHOP_PLATFORM_PENDING");
+    conn->SendMessageW(packet->Id,0,&retry);
+    return;
+  }
   if(found){
     auto& row = online.at(steam);
     const int before = row.points;
+    const bool refresh=version>row.version&&!Pending(steam);
     Apply(steam,points,version);
+    if(refresh){row.ready=false;row.retry=Clock::now();}
     if (before != row.points) ShopUI::CorrectBalance(steam, row.points);
   }
   FString reply(found?"ARKSHOP_PLATFORM_OK":"ARKSHOP_PLATFORM_OFFLINE");
@@ -194,6 +213,13 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
     return false;
   }
   const auto version=result.at("version").get<uint64>();
+  if(version>=row.version&&result.contains("debt")){
+    const bool wasDue=row.debt;
+    row.debt=result.value("debt",false);
+    if(wasDue&&!row.debt&&kind!="login"&&!row.restricted){
+      row.ready=false;row.retry=Clock::now();
+    }
+  }
   const bool currentBuy = kind=="buy" && version>=row.version && !Pending(steam);
   const bool refreshAccount = currentBuy && result.contains("localSales");
   const bool groupsChanged = refreshAccount && result.contains("groups") &&
@@ -235,7 +261,7 @@ bool Handle(Shop::Order& order, const Delivery& deliver){
     success=courier ? Courier::Execute(pc,order.request,result) : deliver(pc);
     delivering=0;
   }
-  if (refreshAccount && success && !uncertainSales.contains(steam)) {
+  if (refreshAccount && success) {
     const bool wasLocal = row.localSales && !row.restricted;
     row.restricted=result.value("restricted",row.restricted);
     if (!row.restricted) row.restrictionId.clear();
@@ -303,7 +329,7 @@ bool Delivering(uint64 steam){return steam && delivering==steam;}
 bool Ready(uint64 steam){return online.contains(steam) && online.at(steam).ready;}
 bool LocalSales(uint64 steam){
   return Ready(steam) && online.at(steam).localSales && !online.at(steam).restricted &&
-    !uncertainSales.contains(steam) && config.contains("ArkControlPublication") &&
+    !online.at(steam).debt && config.contains("ArkControlPublication") &&
     config.at("ArkControlPublication").is_string();
 }
 void Logout(uint64 steam){ShopUI::ForgetPlayer(steam);online.erase(steam);}
@@ -358,7 +384,7 @@ static bool DeliverLocal(AShooterPlayerController* pc, uint64 steam, json& reque
   const int total = LocalDebit(request);
   if (!pc || delivering || (!deliver && !(kit && total<0)) ||
       (kind=="buy" && total<=0) || (kind=="sell" && total>=0) ||
-      row.restricted || uncertainSales.contains(steam) ||
+      row.restricted || row.debt ||
       !pc->GetPlayerCharacter() || !pc->GetPlayerInventoryComponent() ||
       ArkApi::IApiUtils::IsPlayerDead(pc) || !IsStoreEnabled(pc) || ShouldPreventStoreUse(pc))
     return false;
@@ -392,8 +418,19 @@ static bool DeliverLocal(AShooterPlayerController* pc, uint64 steam, json& reque
     delivered = deliver ? deliver(pc) : kit && total < 0;
   } catch (...) {
     delivering = 0;
-    row.restricted = true;
-    uncertainSales.insert(steam);
+    row.points += total;
+    if (kit) row.kits.swap(nextKits);
+    row.localSales=false;
+    const char* reason="exception";
+    try { throw; } catch(const std::exception& e){
+      const std::string what=e.what();
+      if(what=="Incomplete item delivery")reason="item";
+      else if(what=="Incomplete stack delivery")reason="stack";
+      else if(what=="Item class unavailable")reason="class";
+      Log::GetLog()->error("Delivery exception {}: {}",id,what);
+    } catch(...) {}
+    QueueReview(intent,reason);
+    Whisper(pc,"交付结果待核实，请勿重复购买该商品。");
     Log::GetLog()->error("Uncertain local delivery, review intent {}", id);
     return false;
   }
@@ -406,8 +443,8 @@ static bool DeliverLocal(AShooterPlayerController* pc, uint64 steam, json& reque
     return false;
   }
   if (!MoveFileExW(intent.c_str(), ready.c_str(), MOVEFILE_WRITE_THROUGH)) {
-    row.restricted = true;
-    uncertainSales.insert(steam);
+    row.localSales=false;
+    QueueReview(intent,"journal");
     Log::GetLog()->error("Delivered sale pending journal recovery {}", id);
   } else sales.push_back({id, steam, total, kitId});
   if (complete) complete(true, row.points);
@@ -438,7 +475,7 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
     if(!product.empty())request["product"]=product;
     if(target)request["target"]=std::to_string(target);
     if (kind == "buy" || service) {
-      const auto& row = online.at(steam);
+      auto& row = online.at(steam);
       bool eligible = true;
       if (service) {
         if (product.empty() || product.size()>80 ||
@@ -462,7 +499,12 @@ bool Submit(uint64 steam,std::string kind,std::string product,int quantity,int a
           }
         }
       }
-      if (row.restricted || (completion && !row.localSales) ||
+      if (row.debt && kind=="buy"){
+        Whisper(pc,"有未结算订单，暂时无法购买。");
+        if(!Pending(steam)){row.ready=false;row.retry=Clock::now();}
+        return false;
+      }
+      if (row.debt || row.restricted || (completion && !row.localSales) ||
           (service && (!row.localServices || !eligible || row.points<0 || !LocalSales(steam)))) {
         if (Pending(steam)) return false;
         // Only UI orders have the client-side balance and permission checks.
@@ -512,7 +554,8 @@ void Start(){
     const auto record = json::parse(input);
     const auto steam = std::stoull(record.at("steamId").get<std::string>());
     if (path.string().ends_with(".intent.json")) {
-      uncertainSales.insert(steam);
+      input.close();
+      QueueReview(path,"interrupted");
       Log::GetLog()->error("Unresolved delivery intent {}", path.filename().string());
     } else {
       sales.push_back({record.at("id").get<std::string>(), steam, LocalDebit(record),
@@ -533,7 +576,7 @@ void Stop(){
   delete std::exchange(orders,nullptr);
   callbacks.clear();
   sales.clear();
-  uncertainSales.clear();
+
   online.clear();
 }
 }

@@ -8,6 +8,8 @@ import { atomicJson, inside } from '@/files';
 import { pluginDirectory } from './shop';
 
 const filename = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(request|reply|receipt)\.json$/;
+const review =
+  /^\d{13}\.([a-f0-9-]{36})\.intent\.(interrupted|exception|journal|item|stack|class)\.review\.json$/;
 const localSale = /^\d{13}\.([a-f0-9-]{36})\.sale\.json$/;
 
 async function fileInfo(path: string) {
@@ -106,7 +108,9 @@ export class PlatformBridge {
     )
       return;
     const files = (await readdir(directory, { withFileTypes: true })).filter(
-      (file) => file.isFile() && (filename.test(file.name) || localSale.test(file.name)),
+      (file) =>
+        file.isFile() &&
+        (filename.test(file.name) || localSale.test(file.name) || review.test(file.name)),
     );
     const endpoint = '/management/platform/' + instanceId;
     const sales = files
@@ -174,6 +178,26 @@ export class PlatformBridge {
         await atomicJson(inside(directory, `${request.data.id}.reply.json`), reply);
       }
       await remove(path);
+    }
+    if (folder === 'ArkShopPlatform') {
+      for (const file of files.filter((f) => review.test(f.name)).slice(0, 30)) {
+        const match = review.exec(file.name)!;
+        const path = inside(directory, file.name);
+        const info = await fileInfo(path);
+        if (!info?.isFile()) continue;
+        const order = platformRequestSchema.safeParse(await readRecord(path, info.size));
+        if (
+          !order.success ||
+          order.data.id !== match[1] ||
+          !order.data.kind.startsWith('delivered-')
+        )
+          continue;
+        const response = await this.client.request<{ ok: boolean }>(endpoint + '/review', {
+          order: order.data,
+          error: match[2],
+        });
+        if (response.ok) await remove(path);
+      }
     }
     for (const file of files.filter(({ name }) => name.endsWith('.reply.json'))) {
       const path = inside(directory, file.name);

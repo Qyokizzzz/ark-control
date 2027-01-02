@@ -25,6 +25,7 @@ import {
   ChartLineUpIcon,
   CaretRightIcon,
   DatabaseIcon,
+  WarningCircleIcon,
   GearSixIcon,
   HardDrivesIcon,
   ListIcon,
@@ -60,6 +61,12 @@ const navigation = [
   },
   { path: '/performance', label: '性能监控', icon: ChartLineUpIcon, permission: /^maps\.read$/ },
   { path: '/shop', label: '商店管理', icon: DatabaseIcon, permission: /^shop\./ },
+  {
+    path: '/shop-anomalies',
+    label: '异常订单',
+    icon: WarningCircleIcon,
+    permission: /^commerce\./,
+  },
   {
     path: '/players',
     label: '用户管理',

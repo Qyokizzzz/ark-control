@@ -22,49 +22,54 @@ export const playerTable = `CREATE TABLE IF NOT EXISTS arkshop_players (
 type Client = Pool | PoolConnection;
 
 export async function migrateSignedBalances(pool: Pool) {
-  // MySQL generated the name for the original anonymous CHECK. Preserve unrelated constraints.
-  const [constraints] = await pool.query<RowDataPacket[]>(`
-    SELECT c.CONSTRAINT_NAME AS name, c.CHECK_CLAUSE AS expressionText
-    FROM information_schema.CHECK_CONSTRAINTS c
-    JOIN information_schema.TABLE_CONSTRAINTS t
-      ON t.CONSTRAINT_SCHEMA=c.CONSTRAINT_SCHEMA AND t.CONSTRAINT_NAME=c.CONSTRAINT_NAME
-    WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='arkshop_players' AND t.CONSTRAINT_TYPE='CHECK'`);
-  for (const row of constraints) {
-    if (
-      String(row.expressionText)
-        .replace(/[\s`()]/g, '')
-        .toLowerCase() !== 'points>=0'
-    )
-      continue;
-    try {
-      await pool.query('ALTER TABLE arkshop_players DROP CHECK ??', [row.name]);
-    } catch (error) {
-      if ((error as { errno?: number }).errno !== 3940) throw error;
-    }
-  }
   // Keep the restriction and its order ID. Removing the legacy field in the same
   // transaction makes re-running this migration safe after a restart.
   const c = await pool.getConnection();
   try {
     await c.beginTransaction();
     const [rows] = await c.query<RowDataPacket[]>(`
-      SELECT workspace_id, id, JSON_UNQUOTE(JSON_EXTRACT(body,'$.debt')) AS debt
-      FROM resources WHERE kind='shop-restrictions'
-      AND JSON_CONTAINS_PATH(body,'one','$.debt') FOR UPDATE`);
-    for (const row of rows) {
-      const debt = Number(row.debt);
+      SELECT p.workspace_id,p.scope_id,p.SteamId,p.Points,p.player_id,
+        JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.debt')) AS debt
+      FROM arkshop_players p LEFT JOIN resources r
+      ON r.workspace_id=p.workspace_id AND r.kind='shop-restrictions' AND r.id=p.player_id
+      WHERE p.Points<0 OR JSON_CONTAINS_PATH(r.body,'one','$.debt') FOR UPDATE`);
+    for (const r of rows) {
+      const debt = Number(r.debt ?? 0);
       if (!Number.isSafeInteger(debt) || debt < 0) throw new Error('Invalid legacy shop debt');
-      if (debt) {
-        const [result] = await c.execute<import('mysql2/promise').ResultSetHeader>(
-          'UPDATE arkshop_players SET Points=Points-?, version=version+1 WHERE workspace_id=? AND player_id=?',
-          [debt, row.workspace_id, row.id],
+      const points = Math.max(0, Number(r.Points));
+      const due = debt + Math.max(0, -Number(r.Points));
+      if (r.debt != null)
+        await c.execute(
+          `UPDATE resources SET body=JSON_REMOVE(body,'$.debt'),revision=revision+1,updated_at=CURRENT_TIMESTAMP(3)
+       WHERE workspace_id=? AND kind='shop-restrictions' AND id=?`,
+          [r.workspace_id, r.player_id],
         );
-        if (!result.affectedRows) continue;
-      }
+      if (!due) continue;
+      // Prior purchases already contributed to TotalSpent. Keep positive credits intact until a full settlement.
+      const id = crypto.randomUUID();
+      const settled = points >= due;
+      const body = {
+        id,
+        scopeId: r.scope_id,
+        instanceId: '',
+        steamId: r.SteamId,
+        reason: 'legacy',
+        legacy: true,
+        status: settled ? 'settled' : 'due',
+        ...(settled ? { settledAt: new Date().toISOString(), settledBalance: points - due } : {}),
+        due,
+        createdAt: new Date().toISOString(),
+        restrictedAtAttempt: false,
+        balance: points,
+        request: { id, kind: 'adjust', steamId: r.SteamId, quantity: 1, amount: due, expiresAt: 1 },
+      };
       await c.execute(
-        `UPDATE resources SET body=JSON_REMOVE(body,'$.debt'),revision=revision+1,updated_at=CURRENT_TIMESTAMP(3)
-         WHERE workspace_id=? AND kind='shop-restrictions' AND id=?`,
-        [row.workspace_id, row.id],
+        "INSERT INTO resources(workspace_id,kind,id,body) VALUES(?,'shop-anomalies',?,?)",
+        [r.workspace_id, id, JSON.stringify(body)],
+      );
+      await c.execute(
+        'UPDATE arkshop_players SET Points=?, version=version+1 WHERE workspace_id=? AND scope_id=? AND SteamId=?',
+        [settled ? points - due : points, r.workspace_id, r.scope_id, r.SteamId],
       );
     }
     await c.commit();

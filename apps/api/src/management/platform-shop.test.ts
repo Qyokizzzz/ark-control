@@ -43,6 +43,20 @@ it('settles offline kits and recycling once, rejects fabricated credits and corr
   const wallet = { Points: 0, Reserved: 0, Kits: '{}', version: 0 };
   const connection = {
     execute: async (sql: string, args: unknown[]) => {
+      if (sql.includes('FROM resources'))
+        return [
+          [...records.entries()]
+            .filter(
+              ([k, v]) =>
+                k.startsWith('shop-anomalies') && (v as { status: string }).status === 'due',
+            )
+            .map(([, v]) => v),
+        ];
+      if (sql.startsWith('UPDATE resources')) {
+        if (sql.includes("kind='shop-anomalies'"))
+          Object.assign(records.get('shop-anomalies' + args[3]) as object, { status: 'settled' });
+        return [];
+      }
       if (sql.startsWith('SELECT')) return [[wallet]];
       wallet.Points = Number(args[0]);
       wallet.Kits = String(args[3]);
@@ -118,6 +132,20 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
   const wallet = { Points: 200, Reserved: 0, Kits: {}, version: 0 };
   const connection = {
     execute: async (sql: string, values: number[]) => {
+      if (sql.includes('FROM resources'))
+        return [
+          [...records.entries()]
+            .filter(
+              ([k, v]) =>
+                k.startsWith('shop-anomalies') && (v as { status: string }).status === 'due',
+            )
+            .map(([, v]) => v),
+        ];
+      if (sql.startsWith('UPDATE resources')) {
+        if (sql.includes("kind='shop-anomalies'"))
+          Object.assign(records.get('shop-anomalies' + values[3]) as object, { status: 'settled' });
+        return [];
+      }
       if (sql.startsWith('SELECT')) return [[wallet]];
       wallet.Points = values[0]!;
       wallet.version++;
@@ -148,9 +176,9 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
   expect(await send(sale.id)).toMatchObject({ balance: 0, version: 1 });
   expect(wallet.version).toBe(1);
   const overdrawn = randomUUID();
-  expect(await send(overdrawn)).toMatchObject({ balance: -200, restricted: true });
-  expect(await send(overdrawn)).toMatchObject({ balance: -200, version: 2 });
-  expect(wallet.Points).toBe(-200);
+  expect(await send(overdrawn)).toMatchObject({ balance: 0, restricted: true });
+  expect(await send(overdrawn)).toMatchObject({ balance: 0, version: 2 });
+  expect(wallet.Points).toBe(0);
   const key = 'shop-restrictions' + playerKey('cluster:demo', steamId);
   expect(records.get(key)).not.toHaveProperty('debt');
   records.set('instances', { id: map, hostId, clusterId: 'demo', status: 'running' });
@@ -164,13 +192,10 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
   };
   const verify = (req: typeof attempt) => platformMessage(db, hostId, map, req, vi.fn());
   const denied = await verify(attempt);
-  expect(denied).toMatchObject({ ok: false, balance: -200, restricted: true });
+  expect(denied).toMatchObject({ ok: false, balance: 0, debt: true });
   expect(await verify(attempt)).toEqual(denied);
-  expect(records.get('shop-anomalies' + attempt.id)).toMatchObject({
-    restrictedAtAttempt: true,
-    reason: 'insufficient',
-    request: { player: attempt.player },
-  });
+  expect(records.has('shop-anomalies' + attempt.id)).toBe(false);
+  expect(records.get('shop-anomalies' + overdrawn)).toMatchObject({ status: 'due', due: 200 });
   expect(wallet.version).toBe(2);
   const invalid = platformRequestSchema.parse({
     kind: 'restricted-attempt',
@@ -194,8 +219,11 @@ it('settles a delivered VIP purchase once, even after expiry, and records a shor
       amount,
     });
   await expect(credit(-1)).rejects.toThrow();
-  expect((await credit(100)).balance).toBe(-100);
-  expect((await credit(300)).balance).toBe(200);
+  expect((await credit(100)).balance).toBe(100);
+  await expect(credit(-1)).rejects.toThrow();
+  expect((await credit(100)).balance).toBe(0);
+  expect(records.get('shop-anomalies' + overdrawn)).toMatchObject({ status: 'settled' });
+  expect((await credit(200)).balance).toBe(200);
   const approved = { ...attempt, id: randomUUID(), supportsLocalSales: true };
   expect(await verify(approved)).toMatchObject({
     ok: true,
@@ -825,6 +853,77 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
             '最新商店',
           );
           expect((await read()).balance).toBe(0);
+          const report = request('delivered-buy', {
+            publicationId,
+            product: 'food',
+            quantity: 4,
+            amount: 200,
+            before: 200,
+            after: 0,
+            occurredAt: Date.now(),
+          });
+          const receive = () => management.reportDelivery(host, map, report, 'item');
+          await expect(
+            management.reportDelivery(randomUUID(), map, report, 'item'),
+          ).rejects.toThrow();
+          await receive();
+          await receive();
+          expect(
+            (await management.anomalies(scope)).rows.filter((o) => o.id === report.id),
+          ).toHaveLength(1);
+          expect(await db.get('shop-anomalies', report.id)).toMatchObject({
+            status: 'review',
+            counted: false,
+          });
+          expect((await read()).balance).toBe(0);
+          const confirm = () =>
+            management.reviewAnomaly(report.id, {
+              scopeId: scope,
+              action: 'confirm',
+              quantity: 2,
+              amount: 100,
+              note: '确认收到两件',
+            });
+          await confirm();
+          await expect(confirm()).rejects.toThrow();
+          expect(await send(request('login', { supportsLocalSales: true }))).toMatchObject({
+            debt: true,
+            localSales: false,
+          });
+          const next = { ...report, id: randomUUID() };
+          await management.reportDelivery(host, map, next, 'interrupted');
+          await management.reviewAnomaly(next.id, {
+            scopeId: scope,
+            action: 'confirm',
+            quantity: 1,
+            amount: 50,
+            note: '第二单',
+          });
+          const credit = (amount: number) =>
+            db.transaction((c) => applyChange(c, a, scope, steamId, { kind: 'adjust', amount }));
+          await credit(60);
+          expect((await read()).balance).toBe(60);
+          await expect(credit(-10)).rejects.toThrow('未结算');
+          await credit(50);
+          expect((await read()).balance).toBe(10);
+          expect(await db.get('shop-anomalies', report.id)).toMatchObject({
+            status: 'settled',
+            settledBalance: 10,
+          });
+          expect(await db.get('ledger', report.id)).toMatchObject({ status: 'succeeded' });
+          expect(await db.get('shop-anomalies', next.id)).toMatchObject({ status: 'due' });
+          await management.reviewAnomaly(next.id, {
+            scopeId: scope,
+            action: 'waive',
+            note: '免除余单',
+          });
+          expect(await send(request('login', { supportsLocalSales: true }))).toMatchObject({
+            debt: false,
+            localSales: true,
+            balance: 10,
+          });
+          await receive();
+          expect(await db.get('shop-anomalies', report.id)).toMatchObject({ status: 'settled' });
         },
       );
       await runInWorkspace(b, async () => {
@@ -836,10 +935,10 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
         await db.put('shop-restrictions', legacy);
         await migrateSignedBalances(db.pool);
         await migrateSignedBalances(db.pool);
-        expect((await read()).balance).toBe(-1000);
+        expect((await read()).balance).toBe(0);
         expect(await db.get('shop-restrictions', id)).toEqual({ id, orderId: legacy.orderId });
         expect(await send(request('login', { supportsLocalSales: true }))).toMatchObject({
-          balance: -1000,
+          balance: 0,
           restricted: true,
           localSales: false,
         });
@@ -858,12 +957,24 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
           occurredAt: Date.now(),
         });
         const receipt = await send(sale);
-        expect(receipt).toMatchObject({ balance: -1000, restricted: true });
+        expect(receipt).toMatchObject({ balance: 0, restricted: true });
         expect(await send(sale)).toEqual(receipt);
-        expect((await db.platformBalances(scope, [steamId]))[0]?.balance).toBe(-1000);
+        expect((await db.platformBalances(scope, [steamId]))[0]?.balance).toBe(0);
         expect(await db.get('shop-restrictions', id)).toMatchObject({
           strikes: 1,
           orderId: sale.id,
+        });
+        await db.transaction((c) =>
+          applyChange(c, b, scope, steamId, { kind: 'adjust', amount: 1000 }),
+        );
+        expect(await db.get('shop-anomalies', sale.id)).toMatchObject({
+          status: 'settled',
+          due: 1000,
+        });
+        expect(await send(request('login', { supportsLocalSales: true }))).toMatchObject({
+          debt: false,
+          restricted: true,
+          localSales: false,
         });
         const peer = randomUUID();
         const origin = (await db.get('instances', map))!;
@@ -888,8 +999,8 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
         const attempt = {
           product: 'food',
           amount: 100,
-          before: -1000,
-          after: -1100,
+          before: 0,
+          after: -100,
           player,
           restrictionId: sale.id,
           accountVersion: version,
@@ -957,7 +1068,7 @@ it.runIf(process.env.ARKSHOP_TEST_PORT)(
         expect((await db.list('management-tasks')).filter((t) => t.kind === 'unban')).toHaveLength(
           1,
         );
-        expect((await read()).balance).toBe(-1000);
+        expect((await read()).balance).toBe(0);
       });
     } finally {
       await db.pool.end();

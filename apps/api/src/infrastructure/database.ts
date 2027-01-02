@@ -124,6 +124,19 @@ export interface RecordMap {
   'courier-attempts': { id: string; since: number; count: number };
   'shop-restrictions': { id: string; orderId: string; strikes?: number; banId?: string };
   'shop-anomalies': {
+    status?: 'review' | 'due' | 'settled' | 'waived' | 'closed' | 'refunded';
+    due?: number;
+    settledAt?: string;
+    reviewedBy?: string;
+    reviewedAt?: string;
+    note?: string;
+    productName?: string;
+    actualQuantity?: number;
+    error?: string;
+    platformOrder?: boolean;
+    platformBefore?: number;
+    settledBalance?: number;
+    legacy?: boolean;
     id: string;
     location?: Pick<Instance, 'id' | 'hostId' | 'name' | 'map' | 'mapLabel' | 'gamePort'>;
     scopeId: string;

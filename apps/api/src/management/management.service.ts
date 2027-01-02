@@ -49,7 +49,7 @@ import { arkShopVipGroups, isAssignableVipGroup, preferredPlayerMap } from './ar
 import { mergePlayerMapProfile, onlineMapsByPlayer, survivorProfiles } from './player-profiles';
 import { platformMessage, finishPlatformOrder, type PushBalance } from './platform-shop';
 import { expireShopBan } from './shop-enforcement';
-import { applyChange } from './platform-wallet';
+import { account, invalid, applyChange } from './platform-wallet';
 import { shopTier, checkInReward } from '@ark-control/common';
 import { activeVipGroups } from './arkshop-players';
 
@@ -478,6 +478,210 @@ export class ManagementService {
       );
       await this.control.audit('修改 VIP 组', scopeId, vipGroups.join(', '), connection);
       return { saved: true };
+    });
+  }
+  async anomalies(scopeId?: string) {
+    const maps = await this.db.list('instances');
+    const targets = new Map(maps.map((map) => [playerScope(map), gameTarget(map)]));
+    const scopes = playerScopes(maps)
+      .filter(
+        (s) =>
+          allowed('commerce.read', targets.get(s.id)) ||
+          allowed('commerce.write', targets.get(s.id)),
+      )
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        editable: allowed('commerce.write', targets.get(s.id)),
+      }));
+    const selected = scopeId ?? scopes[0]?.id;
+    if (!selected) return { scopes, rows: [] };
+    if (!scopes.some((s) => s.id === selected)) return invalid('无法查看该互通组。');
+    const rows = await this.db.listBy('shop-anomalies', 'scopeId', selected);
+    return { scopes, rows: rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
+  }
+  async reportDelivery(
+    hostId: string,
+    mapId: string,
+    req: import('@ark-control/common').PlatformRequest,
+    error: string,
+  ) {
+    return this.db.transaction(async (c) => {
+      const map = await this.db.get('instances', mapId, c);
+      if (!map || map.hostId !== hostId || !req.kind.startsWith('delivered-'))
+        return invalid('无效的发货报告。');
+      const scopeId = playerScope(map);
+      const old = await this.db.get('shop-anomalies', req.id, c);
+      if (old) {
+        if (
+          old.instanceId !== mapId ||
+          old.scopeId !== scopeId ||
+          old.steamId !== req.steamId ||
+          old.reason !== 'delivery' ||
+          old.platformOrder ||
+          !isDeepStrictEqual(old.request, req)
+        )
+          return invalid('订单归属冲突。');
+        return { ok: true };
+      }
+      if (await this.db.get('platform-requests', req.id, c)) return invalid('订单已入账，请核对。');
+      const wallet = await account(c, this.db.workspaceId, scopeId, req.steamId);
+      const config = req.publicationId
+        ? await this.db.get('shop-history', req.publicationId, c)
+        : null;
+      const section =
+        req.kind === 'delivered-buy'
+          ? 'ShopItems'
+          : req.kind === 'delivered-kit'
+            ? 'Kits'
+            : 'SellItems';
+      const items = config?.scopeId === scopeId ? config.config[section] : null;
+      const item =
+        items && typeof items === 'object' && !Array.isArray(items)
+          ? items[req.product ?? '']
+          : null;
+      await this.db.put(
+        'shop-anomalies',
+        {
+          id: req.id,
+          instanceId: map.id,
+          scopeId,
+          steamId: req.steamId,
+          location: {
+            id: map.id,
+            hostId,
+            name: map.name,
+            map: map.map,
+            mapLabel: map.mapLabel,
+            gamePort: map.gamePort,
+          },
+          request: req,
+          createdAt: nowIso(),
+          balance: wallet.points,
+          restrictedAtAttempt: false,
+          counted: false,
+          productName: String(
+            item && typeof item === 'object' && !Array.isArray(item)
+              ? (item.Description ?? req.product)
+              : req.product,
+          ),
+          reason: 'delivery',
+          status: 'review',
+          error,
+        },
+        c,
+      );
+      return { ok: true };
+    });
+  }
+  async reviewAnomaly(
+    id: string,
+    input: {
+      scopeId: string;
+      action: 'confirm' | 'waive' | 'close' | 'refund' | 'delivered';
+      amount?: number;
+      quantity?: number;
+      note: string;
+    },
+  ) {
+    return this.db.transaction(async (c) => {
+      const { scopeId, action, note, amount, quantity } = input;
+      await requireGameAccess(this.db, 'commerce.write', scopeId, c);
+      const actor = workspaceContext.getStore()?.actor?.id;
+      const row = await this.db.get('shop-anomalies', id, c);
+      if (!actor || !row || row.scopeId !== scopeId) return invalid('未找到异常订单。');
+      const push = this.balancePush(randomUUID(), row.steamId);
+      const review = { reviewedAt: nowIso(), reviewedBy: actor, note };
+      if (
+        row.platformOrder &&
+        row.status === 'review' &&
+        (action === 'refund' || action === 'delivered')
+      ) {
+        await finishPlatformOrder(
+          this.db,
+          c,
+          {
+            id,
+            steamId: row.steamId,
+            outcome: action === 'refund' ? 'failed' : 'delivered',
+            reason: note,
+          },
+          push,
+          actor,
+        );
+      } else if (action === 'close' && !row.status) {
+        await this.db.put('shop-anomalies', { ...row, ...review, status: 'closed' }, c);
+      } else {
+        if (
+          row.platformOrder ||
+          !(row.status === 'review' || (row.status === 'due' && action === 'waive'))
+        )
+          return invalid('订单状态已改变。');
+        const key = [c, this.db.workspaceId, scopeId, row.steamId] as const;
+        await account(...key);
+        const ledger = await this.db.get('ledger', id, c);
+        if (action === 'confirm') {
+          if (
+            row.request.kind !== 'delivered-buy' ||
+            !amount ||
+            !quantity ||
+            quantity > row.request.quantity ||
+            amount > row.request.amount
+          )
+            return invalid('请核实实际发放数量和金额。');
+          await this.db.put(
+            'shop-anomalies',
+            { ...row, ...review, status: 'due', due: amount, actualQuantity: quantity },
+            c,
+          );
+          await this.db.put(
+            'ledger',
+            {
+              id,
+              scopeId,
+              steamId: row.steamId,
+              instanceId: row.instanceId,
+              operationId: id,
+              kind: 'platform-buy',
+              source: 'game',
+              createdAt: row.createdAt,
+              status: 'pending',
+              detail: {
+                ...ledger?.detail,
+                product: row.request.product ?? '',
+                quantity,
+                price: amount,
+                totalPrice: amount,
+                unitPrice: amount / quantity,
+                deferred: true,
+                reviewNote: note,
+                reviewedBy: actor,
+              },
+            },
+            c,
+          );
+        } else if (action === 'waive' || action === 'close') {
+          await this.db.put(
+            'shop-anomalies',
+            { ...row, ...review, status: action === 'waive' ? 'waived' : 'closed' },
+            c,
+          );
+          if (ledger)
+            await this.db.put(
+              'ledger',
+              {
+                ...ledger,
+                status: 'failed',
+                detail: { ...ledger.detail, reviewedBy: actor, reviewNote: note },
+              },
+              c,
+            );
+        } else return invalid('不支持的操作。');
+        const updated = await applyChange(...key, null);
+        await push(scopeId, row.steamId, updated.balance, updated.version, c);
+      }
+      await this.control.audit('处理商城异常订单', id, action + ' ' + note, c);
+      return { ok: true };
     });
   }
   shopLibrary(operation?: Parameters<typeof shopLibrary>[2]) {

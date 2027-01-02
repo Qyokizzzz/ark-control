@@ -9,6 +9,19 @@ import type { CoinChange } from '@ark-control/common';
 import { BusinessError } from '@/infrastructure';
 import type { Connection } from '@/infrastructure';
 
+type Due = { id: string; due: number; legacy?: boolean };
+export async function outstanding(c: Connection, workspace: string, scope: string, steam: string) {
+  const [rows] = await c.execute<RowDataPacket[]>(
+    `SELECT id, JSON_EXTRACT(body,'$.due') AS due, JSON_UNQUOTE(JSON_EXTRACT(body,'$.legacy')) AS legacy FROM resources
+ WHERE workspace_id=? AND kind='shop-anomalies' AND state='due'
+ AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.scopeId'))=? AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.steamId'))=?
+ ORDER BY JSON_UNQUOTE(JSON_EXTRACT(body,'$.createdAt')),id FOR UPDATE`,
+    [workspace, scope, steam],
+  );
+  return rows.map(
+    (r) => ({ id: String(r.id), due: Number(r.due), legacy: r.legacy === 'true' }) as Due,
+  );
+}
 type Account = {
   steamId: string;
   points: number;
@@ -67,7 +80,7 @@ export async function applyChange(
   let settlement;
   try {
     if (options.deliveredDebit !== undefined) {
-      // Only irrevocably delivered orders may overdraw the signed game wallet.
+      // Underfunded deliveries must be recorded for later settlement.
       const debit = options.deliveredDebit;
       if (
         change ||
@@ -75,7 +88,7 @@ export async function applyChange(
         debit <= 0 ||
         debit > maxCoinChange ||
         debit !== options.spent ||
-        owner.points - debit < -2147483648
+        owner.points < debit
       )
         return invalid('已发货订单扣款金额或余额超出范围。');
       settlement = { before: owner.points, amount: -debit, balance: owner.points - debit };
@@ -102,15 +115,33 @@ export async function applyChange(
   )
     return invalid('余额或待发货金额超出范围。');
   const update = async (row: Account, points: number, spent: number) => {
+    const queue = await outstanding(c, workspace, scope, row.steamId);
+    if (queue.length && points < row.points) return invalid('有未结算订单，暂时无法消费或转账。');
+    for (const order of queue) {
+      if (!Number.isSafeInteger(order.due) || order.due <= 0) return invalid('待结算金额异常。');
+      if (points < order.due) break;
+      points -= order.due;
+      if (!order.legacy) spent += order.due;
+      await c.execute(
+        `UPDATE resources SET body=JSON_SET(body,'$.status','settled','$.settledAt',?,'$.settledBalance',?),revision=revision+1,updated_at=CURRENT_TIMESTAMP(3)
+      WHERE workspace_id=? AND kind='shop-anomalies' AND id=? AND state='due'`,
+        [new Date().toISOString(), points, workspace, order.id],
+      );
+      await c.execute(
+        `UPDATE resources SET body=JSON_SET(body,'$.status','succeeded','$.detail.finalBalance',?,'$.detail.settledAt',?,'$.detail.deferred',false),revision=revision+1,updated_at=CURRENT_TIMESTAMP(3) WHERE workspace_id=? AND kind='ledger' AND id=? AND state='pending'`,
+        [points, new Date().toISOString(), workspace, order.id],
+      );
+    }
     await c.execute(
       'UPDATE arkshop_players SET Points=?,Reserved=?,TotalSpent=TotalSpent+?,Kits=?,version=version+1 WHERE ' +
         key,
       [points, row.reserved, spent, JSON.stringify(row.kits), workspace, scope, row.steamId],
     );
     row.version++;
+    return points;
   };
-  await update(owner, settlement.balance, options.spent ?? 0);
-  if (other) await update(other, settlement.targetBalance!, 0);
+  settlement.balance = await update(owner, settlement.balance, options.spent ?? 0);
+  if (other) settlement.targetBalance = await update(other, settlement.targetBalance!, 0);
   return {
     ...settlement,
     version: owner.version,

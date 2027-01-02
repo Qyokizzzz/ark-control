@@ -17,7 +17,7 @@ import {
 import type { Json, LedgerEntry } from '@ark-control/common';
 import { BusinessError } from '@/infrastructure';
 import type { Connection, Database } from '@/infrastructure';
-import { account, applyChange, invalid } from './platform-wallet';
+import { account, applyChange, invalid, outstanding } from './platform-wallet';
 import { enforceShopStrike, kickReason } from './shop-enforcement';
 
 const object = (v?: Json): Record<string, Json> =>
@@ -162,12 +162,14 @@ export async function platformMessage(
         c,
       );
       const row = await account(...key);
+      const debt = (await outstanding(...key)).length > 0;
       return {
         ok: true,
+        debt,
         balance: row.points,
         restricted: Boolean(restriction),
         ...(restriction ? { restrictionId: restriction.orderId } : {}),
-        localSales: !restriction && row.points >= 0 && req.supportsLocalSales === true,
+        localSales: !debt && !restriction && row.points >= 0 && req.supportsLocalSales === true,
         localServices: req.supportsLocalServices === true,
         version: row.version,
         kits: row.kits,
@@ -196,6 +198,7 @@ export async function platformMessage(
       restrictedAtAttempt: boolean,
       version: number,
       eligible: boolean,
+      fields: Partial<import('../infrastructure/database').RecordMap['shop-anomalies']> = {},
     ) => {
       const previous = await db.get('shop-restrictions', pid, c);
       const current = previous ?? { id: pid, orderId: id, strikes: 0 };
@@ -214,7 +217,7 @@ export async function platformMessage(
       const { action, banId } = counted
         ? await enforceShopStrike(db, c, map, steamId, id, strikes)
         : {};
-      if (!previous || counted)
+      if ((!previous || counted) && reason !== 'pending-order')
         await db.put('shop-restrictions', { ...current, strikes, ...(banId ? { banId } : {}) }, c);
       // Snapshot the order's authenticated source, not the player's latest presence
       // or a different map receiving the cluster-wide ban.
@@ -253,6 +256,7 @@ export async function platformMessage(
           reason,
           balance,
           request: req,
+          ...fields,
         },
         c,
       );
@@ -305,6 +309,9 @@ export async function platformMessage(
       return reply;
     }
     if (delivered) {
+      const existingReview = await db.get('shop-anomalies', id, c);
+      if (existingReview?.reason === 'delivery')
+        return invalid('订单已进入人工核实，不能重复入账。');
       const operation =
         req.kind === 'delivered-kit' ? 'kit' : req.kind === 'delivered-sell' ? 'sell' : 'buy';
       const owner = await account(...key);
@@ -342,23 +349,37 @@ export async function platformMessage(
         credit = 0;
         kit = undefined;
       }
-      const restricted =
-        Boolean(restriction) || !valid || before !== req.before || remainingMismatch;
+      const queue = await outstanding(...key);
+      const review = operation === 'buy' && !valid;
+      const due = operation === 'buy' && valid && (before < req.amount || queue.length > 0);
+      const mismatch = !valid || before !== req.before || remainingMismatch;
+      const restricted = Boolean(restriction) || mismatch;
+      const item = object(
+        object(
+          history?.scopeId === scope
+            ? history.config[
+                operation === 'buy' ? 'ShopItems' : operation === 'kit' ? 'Kits' : 'SellItems'
+              ]
+            : undefined,
+        )[req.product!],
+      );
       const result =
-        operation === 'buy'
+        operation === 'buy' && !due && !review
           ? await applyChange(...key, null, {
               deliveredDebit: req.amount,
               spent: req.amount,
             })
           : await applyChange(...key, credit ? { kind: 'adjust', amount: credit } : null, { kit });
       const balance = result.balance;
-      if (restricted) {
+      if (restricted || due) {
         await recordAnomaly(
-          !valid || remainingMismatch
-            ? 'catalog'
-            : before !== req.before
-              ? 'balance'
-              : 'late-delivery',
+          due && !restricted
+            ? 'pending-order'
+            : !valid || remainingMismatch
+              ? 'catalog'
+              : before !== req.before
+                ? 'balance'
+                : 'late-delivery',
           balance,
           false,
           owner.version,
@@ -366,11 +387,23 @@ export async function platformMessage(
             !restriction &&
             (before !== req.before || remainingMismatch || !valid) &&
             (await db.get('shop-publications', scope, c))?.publicationId === req.publicationId,
+          {
+            platformBefore: before,
+            productName: String(item.Description ?? req.product),
+            ...(review
+              ? { status: 'review' }
+              : due
+                ? { status: 'due', due: req.amount, actualQuantity: req.quantity }
+                : {}),
+          },
         );
       }
+      const debt = due || (queue.length > 0 && (await outstanding(...key)).length > 0);
       const reply = {
         ok: true,
         balance,
+        debt,
+        corrected: queue.length > 0 || due || review,
         version: result.version,
         restricted,
         ...(operation === 'kit' && restricted ? { kits: result.kits } : {}),
@@ -387,10 +420,11 @@ export async function platformMessage(
           operationId: id,
           source: 'game',
           createdAt: at,
-          status: !valid && operation !== 'buy' ? 'failed' : 'succeeded',
+          status: due ? 'pending' : review ? 'uncertain' : !valid ? 'failed' : 'succeeded',
           detail: {
             before,
             balance,
+            deferred: due || review,
             price: req.amount,
             totalPrice: req.amount,
             unitPrice: req.amount / req.quantity,
@@ -416,7 +450,7 @@ export async function platformMessage(
           reply,
           fingerprint,
           status: 'completed',
-          debit: operation === 'buy' ? req.amount : -credit,
+          debit: due || review ? 0 : operation === 'buy' ? req.amount : -credit,
           createdAt: at,
           player: req.player,
           occurredAt: req.occurredAt,
@@ -443,6 +477,32 @@ export async function platformMessage(
     if (req.kind === 'buy' || req.kind === 'sell' || req.kind === 'kit') {
       const owner = await account(...key);
       const restriction = await db.get('shop-restrictions', pid, c);
+      const dueOrders = await outstanding(...key);
+      if (dueOrders.length && req.kind === 'buy') {
+        const reply = {
+          ok: false,
+          balance: owner.points,
+          version: owner.version,
+          debt: true,
+          message: '有未结算订单，暂时无法购买。',
+        };
+        await db.put(
+          'platform-requests',
+          {
+            id,
+            scopeId: scope,
+            instanceId: mapId,
+            steamId,
+            reply,
+            fingerprint,
+            status: 'completed',
+            debit: 0,
+            createdAt: at,
+          },
+          c,
+        );
+        return reply;
+      }
       if (restriction) {
         verifyingRestricted = true;
         if (restriction.banId) {
@@ -471,7 +531,7 @@ export async function platformMessage(
                     : (req.kitPoints ?? 0)))
         )
           reason = 'balance';
-        if (reason) {
+        if (reason && !(dueOrders.length && reason === 'balance' && req.kind !== 'buy')) {
           const action = await recordAnomaly(
             reason,
             balance,
@@ -625,7 +685,9 @@ export async function platformMessage(
     if (kind === 'suicide') await push(scope, steamId, result.balance, result.version, c);
     const { kits, ...detail } = result;
     // Only a verified purchase can restore local delivery. Keep the anomaly history.
+    const debt = (await outstanding(...key)).length > 0;
     const resumeLocal =
+      !debt &&
       kind === 'buy' &&
       req.supportsLocalSales === true &&
       detail.balance >= 0 &&
@@ -637,6 +699,7 @@ export async function platformMessage(
     const reply = {
       ok: true,
       ...detail,
+      debt,
       ...(kind === 'buy' ? { localSales: resumeLocal } : {}),
       ...(verifyingRestricted ? { restricted: !resumeLocal } : {}),
       kits,
@@ -734,6 +797,61 @@ export async function finishPlatformOrder(
       ledger.detail.finalVersion = updated.version;
       if (amount || refund) await push(scope, steamId, updated.balance, updated.version, c);
     }
+  }
+  if (outcome === 'uncertain') {
+    const map = await db.get('instances', saved.instanceId, c);
+    if (map)
+      await db.put(
+        'shop-anomalies',
+        {
+          id,
+          instanceId: map.id,
+          scopeId: scope,
+          steamId,
+          createdAt: at,
+          location: {
+            id: map.id,
+            hostId: map.hostId,
+            map: map.map,
+            mapLabel: map.mapLabel,
+            name: map.name,
+            gamePort: map.gamePort,
+          },
+          reason: 'delivery',
+          status: 'review',
+          platformOrder: true,
+          error: req.reason,
+          restrictedAtAttempt: false,
+          counted: false,
+          balance: Number(saved.reply.balance ?? 0),
+          request: {
+            id,
+            steamId,
+            kind: ledger.kind.slice(9) as Request['kind'],
+            amount: saved.debit,
+            product: String(ledger.detail.product ?? ''),
+            quantity: Number(ledger.detail.quantity ?? 1),
+            player: saved.player,
+            occurredAt: saved.occurredAt,
+            expiresAt: 1,
+          },
+        },
+        c,
+      );
+  } else if (actorId) {
+    const row = await db.get('shop-anomalies', id, c);
+    if (row?.platformOrder)
+      await db.put(
+        'shop-anomalies',
+        {
+          ...row,
+          status: outcome === 'failed' ? 'refunded' : 'settled',
+          reviewedBy: actorId,
+          reviewedAt: at,
+          note: req.reason,
+        },
+        c,
+      );
   }
   await db.put('platform-requests', { ...saved, status: outcome }, c);
   await db.put(

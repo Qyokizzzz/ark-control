@@ -167,6 +167,24 @@ export class ManagementController {
   @Post('actions') action(@Body() body: unknown) {
     return this.management.enqueue(parse(actionSchema, body));
   }
+  @Get('shop/anomalies') anomalies(@Query('scopeId') scope?: string) {
+    return this.management.anomalies(scope ? parse(scopeId, scope) : undefined);
+  }
+  @Post('shop/anomalies/:id') reviewAnomaly(@Param('id') id: string, @Body() body: unknown) {
+    return this.management.reviewAnomaly(
+      parse(z.uuid(), id),
+      parse(
+        z.object({
+          scopeId,
+          action: z.enum(['confirm', 'waive', 'close', 'refund', 'delivered']),
+          amount: z.number().int().min(0).max(100000000).optional(),
+          quantity: z.number().int().min(0).max(10000).optional(),
+          note: z.string().trim().min(1).max(500),
+        }),
+        body,
+      ),
+    );
+  }
   @Get('shop/files') files() {
     return this.management.shopLibrary();
   }
@@ -255,6 +273,22 @@ export class AgentManagementController {
         }),
         body,
       ),
+    );
+  }
+  @Post('platform/:instanceId/review') deliveryReview(
+    @Req() request: AgentRequest,
+    @Param('instanceId') id: string,
+    @Body() body: unknown,
+  ) {
+    const input = parse(
+      z.object({ order: platformRequestSchema, error: z.string().max(500) }),
+      body,
+    );
+    return this.management.reportDelivery(
+      request.agentHostId,
+      parse(z.uuid(), id),
+      input.order,
+      input.error,
     );
   }
   @Post('platform/:instanceId/request') platformRequest(

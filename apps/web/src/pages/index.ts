@@ -3,6 +3,7 @@ export const PlayersPage = lazy(() => import('./Players'));
 export const PlayerGuardPage = lazy(() => import('./PlayerGuard'));
 export const StructuresKavPage = lazy(() => import('./StructuresKav'));
 export const PublicShopPage = lazy(() => import('./PublicShop'));
+export const AnomaliesPage = lazy(() => import('./Anomalies'));
 export const ShopPage = lazy(() => import('./Shop'));
 export const ConnectionsPage = lazy(() => import('./Connections'));
 export const DashboardPage = lazy(() => import('./Dashboard'));
